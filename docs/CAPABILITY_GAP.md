@@ -13,7 +13,7 @@ for the full parity matrix and platform status.
 | SMB against a real server | partial (untested) | code present, never run | Blocked: no libsmbclient / server in env |
 | Archive in-place editing of split sets | yes | refused (read-only) | Intentional: prevents flattening parts |
 | Properties on multiple files / recursive chmod | yes | multi-file editor with aggregate summary and recursive apply | Closed |
-| Undo / redo of file operations | yes (implied) | rename, mkdir, trash, copy, local move, uploads into an archive or server, moves out of one, and moves between two archives or servers (`edit.undo`, Ctrl+Z) | Closed |
+| Undo / redo of file operations | yes (implied) | undo reverses rename, mkdir, trash, copy, local move, uploads into an archive or server, moves out of one, and moves between two archives or servers (`edit.undo`, Ctrl+Z). Redo replays any of those undone operations (`edit.redo`, Ctrl+Shift+Z or Ctrl+Y), refusing rather than overwriting when a destination is taken or a source is gone | Closed, tested |
 | Cross-location move works in both directions | yes | moving local entries into an archive/server removes the local source after verification, and moving archive/server entries to a local folder removes the original member only after the download matches the backend's listing (size, listed digest or a read-back hash). Moving between two archives/servers stages each entry locally, verifies it against its source listing, uploads it with a read-back check and only then removes the original | Closed, tested; a truncated download, a truncated upload, or a backend that refuses delete keeps both copies and reports it |
 | Undo of a move between two archives/servers | yes (implied) | reads the destination copy back, checks the digest recorded at move time (SHA-256 for a file, a sorted manifest hash for a folder), uploads it back with read-back verification and removes the destination copy; refuses when the copy changed or the original name is taken | Closed, tested |
 | Undo of a move out of an archive/server | yes (implied) | checks the local copy against its fingerprint, puts it back through the verified upload path and removes the local copy; refuses if the copy changed or the name is taken again | Closed, tested |
@@ -52,7 +52,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 43 tests.
+  that proves it. The off-screen suite now has 44 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -155,12 +155,67 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Highest-impact missing capability selected and implemented
+## 4. Next slice: redo (28 November 2026)
 
-**Undo / redo of file operations** is the single highest-impact missing
-capability: it is a standard expectation for a file manager, Listi exposes
-reversible file operations, and the Qt port had no undo at all. Implementing
-it removes the "no undo" gap and makes destructive mistakes recoverable.
+After the move between two archives/servers landed, the largest remaining gap
+that a user would hit *daily* is **redo**. The table above labelled undo/redo
+as closed, but only undo existed: `Ctrl+Z` worked and `Ctrl+Shift+Z` did
+nothing. Redo is muscle memory in every file manager, it is what makes an
+accidental undo safe to try, and the journal already held everything needed to
+replay an operation. Closing it also removes an overstated parity claim.
+
+The other open items stay open for reasons outside this slice: archive writers
+for ARJ/CAB/LHA/RAR5 are blocked by libarchive, SMB needs a library and a
+server that are not available here, split-archive editing and permanent-delete
+undo remain deliberate refusals, and working sets are outside the tabbed scope.
+
+### What redo does
+
+- `src/redo.h` / `src/redo.cpp` (widget-free, like the undo path it mirrors).
+  `Redo::run()` replays the journal entry: rename, new folder, trash, copy,
+  move, upload, move-out and moves between two archives/servers. "New file" is
+  replayed as creating the same empty file again.
+- Preflight comes first for every type: every source must still exist, every
+  destination must be free, and the names must be the ones the operation used.
+  A refusal changes nothing and says why, and the entry stays on the redo branch
+  so it can be retried after the obstacle is removed.
+- Moves, uploads and archive/server transfers are replayed through the same
+  verified `FileOps` entry points as the first run (read-back checks, digests,
+  fingerprint refresh), and the refreshed records replace the old ones so a
+  later undo still verifies against what actually arrived.
+- A failure part-way is reported as partial: nothing is recorded as a
+  completed operation, and the entry is dropped rather than replayed onto a
+  half-changed tree.
+- `UndoStack` grows a redo branch: `push` (a new operation) clears it,
+  `pushRedo` records an undone operation, `pushBack` restores an entry after a
+  redo or a refused undo, and the branch is bounded by the same size limit.
+- UI: `edit.redo` in the Edit menu, command palette and shortcut sheet with
+  `Ctrl+Shift+Z` and `Ctrl+Y`. Undo now records what it reversed, transfers run
+  redo on the same worker as undo, and a refused undo no longer loses its
+  journal entry.
+- Tests: `tests/test_redo.cpp` (21 cases) drives every operation type through
+  `Redo::run` against real folders, real archives and in-memory servers, with
+  success plus refusals (name taken, source gone, missing local original,
+  backend refusing, stale-record case) and a partial/refused case that proves
+  no success record is written. `tests/test_undostack.cpp` covers the redo
+  branch itself (LIFO order, cleared by a new operation, size limit, clear).
+
+### Still unverified
+
+- No live FTP/SFTP/SMB server exists in this environment, so the archive/server
+  replays are tested against in-memory backends and real archives only.
+- The GUI was not clicked through; the tests call the same `Redo`, `FileOps` and
+  `UndoStack` entry points the commands use. The menu item, shortcuts and the
+  worker-thread branch were source-reviewed, not driven by a UI test harness.
+- Redo is session-only, like undo: the journal is not persisted across restarts.
+
+## 4a. Earlier slice: undo
+
+**Undo of file operations** was the single highest-impact missing capability at
+that point: it is a standard expectation for a file manager, Listi exposes
+reversible file operations, and the Qt port had no undo at all. Implementing it
+removed the "no undo" gap and made destructive mistakes recoverable. Redo
+followed in the slice above.
 
 Scope of this slice (reversible operations):
 - Rename: undo reverts the new name to the original.

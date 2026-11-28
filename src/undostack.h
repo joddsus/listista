@@ -48,19 +48,39 @@ class Stack
 public:
     explicit Stack(int maxSize = 64);
 
+    // A new operation: it becomes undoable and the redo branch is dropped,
+    // because redoing something recorded before it would build on a tree that
+    // no longer exists.
     void push(const Entry &entry);
+    // Puts an entry back on the undo list without touching the redo branch.
+    // Used after a redo succeeds and after an undo that could not be carried
+    // out (so a failed undo does not silently forget the operation).
+    void pushBack(const Entry &entry);
+
     bool canUndo() const;
     Entry pop();
+    // The most recent entry without removing it.
+    bool peek(Entry *entry) const;
+
+    // Redo branch. Only an undone operation can be redone, and each one is
+    // replayed at most once until it is undone again.
+    void pushRedo(const Entry &entry);
+    bool canRedo() const;
+    bool peekRedo(Entry *entry) const;
+    Entry popRedo();
+    void clearRedo();
+    int redoSize() const;
+
     void clear();
     int size() const;
     int maxSize() const;
     void setMaxSize(int size);
 
-    // Returns the most recent entry without removing it.
-    bool peek(Entry *entry) const;
-
 private:
+    void trim(QList<Entry> *entries) const;
+
     QList<Entry> m_entries;
+    QList<Entry> m_redo;
     int m_maxSize = 64;
 };
 

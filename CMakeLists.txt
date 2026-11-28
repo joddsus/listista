@@ -65,6 +65,7 @@ add_executable(listista
     src/transferplan.cpp
     src/treesnapshot.cpp
     src/undostack.cpp
+    src/redo.cpp
     src/mainwindow.cpp
     src/moverecheck.cpp
     src/pathsafety.cpp

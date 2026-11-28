@@ -334,8 +334,16 @@ already present.
     path-traversal and zip-slip style writes. Covered by
     `tests/test_pathsafety.cpp`.
 19. **Undo of file operations.** (implemented) `UndoStack` records rename,
-    mkdir, trash, copy and move operations; `edit.undo` (`Ctrl+Z`) reverses
-    the last one. Covered by `tests/test_undostack.cpp`.
+    mkdir, trash, copy and move operations, uploads into archives/servers,
+    moves out of them and moves between two of them; `edit.undo` (`Ctrl+Z`)
+    reverses the last one. Covered by `tests/test_undostack.cpp` and the
+    operation-specific tests.
+20. **Redo of file operations.** (implemented) `Redo::run` replays an undone
+    journal entry with a preflight (sources present, destinations free, names
+    unchanged), verified transfers for archives and servers, and no success
+    record for a run that stopped part-way; `edit.redo` (`Ctrl+Shift+Z` or
+    `Ctrl+Y`) drives it from the Edit menu, palette and shortcut sheet.
+    Covered by `tests/test_redo.cpp` and `tests/test_undostack.cpp`.
 
 ## Non-goals for now
 

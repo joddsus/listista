@@ -12,6 +12,7 @@
 #include "shortcutsheet.h"
 #include "listerview.h"
 #include "panel.h"
+#include "redo.h"
 #include "settingsafety.h"
 #include "shellwidget.h"
 #include "terminallauncher.h"
@@ -3191,12 +3192,13 @@ void MainWindow::registerCommands()
                                   break;
                               }
                               return result.failed;
-                          }, QString(), [this](const TaskOutcome &outcome) {
+                          }, QString(), [this, entry](const TaskOutcome &outcome) {
                               if (outcome.cancelled || !outcome.failed.isEmpty()
                                   || !outcome.error.isEmpty()) {
                                   return; // the entry stays so it can be retried
                               }
                               m_undoStack.pop();
+                              m_undoStack.pushRedo(entry);
                               m_source->model()->refresh();
                               m_dest->model()->refresh();
                               statusBar()->showMessage(tr("Undone."), 3000);
@@ -3211,6 +3213,53 @@ void MainWindow::registerCommands()
                       m_source->model()->refresh();
                       m_dest->model()->refresh();
                       statusBar()->showMessage(tr("Undone."), 3000);
+                  }});
+
+    registry.add({QStringLiteral("edit.redo"), tr("Redo"), tr("Edit"),
+                  [this](CommandContext &) {
+                      // Redoing an upload or a move between archives/servers
+                      // reads and writes through the VFS, so it runs on the
+                      // same worker as the original transfer.
+                      UndoStack::Entry top;
+                      if (m_undoStack.peekRedo(&top)
+                          && (top.type == UndoStack::OpType::Upload
+                              || top.type == UndoStack::OpType::MoveOut
+                              || top.type == UndoStack::OpType::RemoteMove)) {
+                          const UndoStack::Entry entry = top;
+                          auto applied = std::make_shared<UndoStack::Entry>(entry);
+                          auto status = std::make_shared<Redo::Status>(Redo::Status::Refused);
+                          startTask(tr("Redoing the transfer"),
+                                    [applied, status](FileOps::Progress &progress, QString *error) {
+                              *status = Redo::run(applied.get(), error, progress);
+                              // A failure is reported through `error`; the entry
+                              // stays on the redo branch until it succeeds.
+                              return QStringList();
+                          }, QString(), [this, applied, status](const TaskOutcome &outcome) {
+                              if (outcome.cancelled || !outcome.failed.isEmpty()
+                                  || !outcome.error.isEmpty()
+                                  || *status != Redo::Status::Done) {
+                                  // A partial redo drops the entry (it cannot be
+                                  // replayed safely); a flat refusal keeps it.
+                                  if (*status == Redo::Status::Partial)
+                                      m_undoStack.popRedo();
+                                  return;
+                              }
+                              UndoStack::Entry current;
+                              if (m_undoStack.peekRedo(&current))
+                                  m_undoStack.popRedo();
+                              m_undoStack.pushBack(*applied);
+                              refreshBoth();
+                              statusBar()->showMessage(tr("Redone."), 3000);
+                          });
+                          return;
+                      }
+                      QString error;
+                      if (!redoLast(&error)) {
+                          statusBar()->showMessage(error, 4000);
+                          return;
+                      }
+                      refreshBoth();
+                      statusBar()->showMessage(tr("Redone."), 3000);
                   }});
 
     registry.add({QStringLiteral("view.singlePanel"), tr("Single panel"), tr("View"),
@@ -3689,7 +3738,21 @@ bool MainWindow::undoLast(QString *error)
     }
 
     const UndoStack::Entry entry = m_undoStack.pop();
+    QString reason;
+    if (!applyUndo(entry, &reason)) {
+        // A refused undo must not erase the operation from the history.
+        m_undoStack.pushBack(entry);
+        if (error)
+            *error = reason.isEmpty() ? tr("Could not undo.") : reason;
+        return false;
+    }
+    // What was just undone can be redone from the same journal entry.
+    m_undoStack.pushRedo(entry);
+    return true;
+}
 
+bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
+{
     switch (entry.type) {
     case UndoStack::OpType::Rename: {
         if (entry.sources.size() != 1 || entry.destinations.size() != 1) {
@@ -3857,6 +3920,36 @@ bool MainWindow::undoLast(QString *error)
 
     if (error)
         *error = tr("Nothing to undo.");
+    return false;
+}
+
+bool MainWindow::redoLast(QString *error)
+{
+    if (!m_undoStack.canRedo()) {
+        if (error)
+            *error = tr("Nothing to redo.");
+        return false;
+    }
+
+    UndoStack::Entry entry = m_undoStack.popRedo();
+    QString reason;
+    const Redo::Status status = Redo::run(&entry, &reason, FileOps::Progress());
+    if (status == Redo::Status::Done) {
+        m_undoStack.pushBack(entry);
+        return true;
+    }
+    if (status == Redo::Status::Refused) {
+        // Nothing changed, so the operation stays redoable once the reason is
+        // dealt with (a name freed, a folder restored).
+        m_undoStack.pushRedo(entry);
+    }
+    if (error) {
+        *error = reason.isEmpty() ? (status == Redo::Status::Partial
+                                         ? tr("The redo did not finish; nothing was recorded as "
+                                              "complete.")
+                                         : tr("Could not redo."))
+                                 : reason;
+    }
     return false;
 }
 
@@ -4874,6 +4967,8 @@ void MainWindow::loadBindings()
         {QStringLiteral("file.copyPath"), QStringLiteral("Ctrl+Shift+C")},
         {QStringLiteral("panel.next"), QStringLiteral("Tab")},
         {QStringLiteral("edit.undo"), QStringLiteral("Ctrl+Z")},
+        {QStringLiteral("edit.redo"), QStringLiteral("Ctrl+Shift+Z")},
+        {QStringLiteral("edit.redo"), QStringLiteral("Ctrl+Y")},
         {QStringLiteral("app.palette"), QStringLiteral("Ctrl+K")},
         {QStringLiteral("app.preferences"), QStringLiteral("Ctrl+,")},
         {QStringLiteral("help.shortcuts"), QStringLiteral("Ctrl+Shift+K")},

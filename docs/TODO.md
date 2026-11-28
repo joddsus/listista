@@ -99,6 +99,13 @@ Last updated: 2026-11-28.
   the copy back with read-back verification after a fingerprint check
   (`FileOps::undoMovesOutResult`, `tests/test_moveout.cpp`). Remote-to-remote
   moves still keep the source and are presented as copies.
+- [x] Add redo: every undone operation can be repeated from its journal entry
+  (`edit.redo`, Ctrl+Shift+Z or Ctrl+Y). Redo preflights sources and free
+  destinations, reuses the verified transfer paths for archives and servers,
+  refreshes the recorded digests/fingerprints, restores the journal entry after
+  a refused undo, and never records a run that stopped part-way
+  (`src/redo.cpp`, `tests/test_redo.cpp`, redo branch in
+  `tests/test_undostack.cpp`).
 - [x] Make a move between two archives or servers a real move: stage each
   entry locally, verify it against its source listing, upload it with a
   read-back check, remove the original only after that, and support undo by

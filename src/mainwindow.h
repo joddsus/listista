@@ -116,6 +116,12 @@ private:
     void taskFinished(const TaskOutcome &outcome);
     int resolveConflict(const QString &source, const QString &target, int *mode = nullptr);
     bool undoLast(QString *error = nullptr);
+    // Repeats the operation at the top of the redo branch. Uploads and moves
+    // between archives/servers go through redoLast's worker path in edit.redo.
+    bool redoLast(QString *error = nullptr);
+    // The undo body, split out so the journal entry can be put back when it
+    // cannot be reversed.
+    bool applyUndo(const UndoStack::Entry &entry, QString *error);
 
     Panel *m_source = nullptr;
     Panel *m_dest = nullptr;

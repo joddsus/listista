@@ -50,11 +50,11 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 43 passing off-screen unit tests covering
+The current development build has 44 passing off-screen unit tests covering
 the pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
-MillerColumns, ClipboardToFile, ImageDrop, UndoStack, ShellSession, SshAuth,
+MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others).
@@ -196,6 +196,11 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 - Path-safety validation rejects unsafe names in New folder and Rename.
 - Undo (`Ctrl+Z`) reverses the last rename, new folder, trash, copy or move
   operation; permanent deletes are not undoable.
+- Redo (`Ctrl+Shift+Z` or `Ctrl+Y`) replays an undone operation, including
+  uploads into an archive or server and moves between two of them. It refuses
+  instead of overwriting when a destination is taken or a source is gone, and a
+  redo that stops part-way is reported as incomplete rather than recorded as a
+  success.
 - Remote and archive listings are sanitised at the boundary: entry names that
   are not a single safe path component (traversal, reserved device names,
   control characters) are dropped, and extracted/copied remote entries are

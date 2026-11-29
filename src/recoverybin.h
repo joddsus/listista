@@ -1,0 +1,80 @@
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include "fileops.h"
+
+// A recovery bin for operations that would otherwise destroy data for good.
+//
+// Listista cannot bring back a file it unlinked: the bytes are gone. Instead of
+// pretending otherwise, a "permanent" delete first moves the entry into a
+// private, per-session folder under the user's data directory (a rename when the
+// filesystem allows it, a verified copy otherwise) and records where it came
+// from, so Undo can put it back and "Empty deleted files" can really free the
+// space. Nothing is destroyed until that command runs.
+//
+// The module is widget-free so the whole path can be tested without a GUI.
+namespace RecoveryBin {
+
+struct Item
+{
+    QString originalPath; // where the entry lived
+    QString storedPath;   // where the bin keeps it
+    QString binRoot;      // the bin folder this item belongs to
+    // The entry's shape when it was taken: names, types, sizes, timestamps and
+    // link text. It is built without reading file contents, so taking a large
+    // folder is still a rename rather than a full read. Undo refuses a copy
+    // whose shape changed; a rewrite that keeps every one of those values would
+    // not be noticed, which is documented in docs/SAFETY_FIXES.md.
+    QString fingerprint;
+    bool storedByCopy = false; // the bin is on another filesystem
+};
+
+struct TakeResult
+{
+    QVector<Item> stored; // entries that really left their folder
+    QStringList failed;   // paths that stayed where they were
+    QStringList errors;   // one message per failed path
+    QString error;        // all messages, joined
+    bool cancelled = false;
+};
+
+struct RestoreResult
+{
+    QStringList failed;
+    QStringList errors;
+    QString error;
+};
+
+// The folder that holds every session bin, and this process's own bin inside it.
+QString baseRoot();
+QString sessionRoot();
+
+// Moves each local path into `root`. Everything is checked first: a missing or
+// unreadable path, a path inside the bin itself, or a bin that cannot be
+// created refuses the whole call and leaves every entry untouched.
+TakeResult take(const QStringList &paths, const QString &root,
+                const FileOps::Progress &progress = FileOps::Progress());
+
+// Puts one entry back where it came from. Idempotent: an entry that is already
+// back (and still matches its fingerprint) counts as success, so a retried undo
+// does not get stuck on the items a previous attempt restored.
+bool restore(const Item &item, QString *error,
+             const FileOps::Progress &progress = FileOps::Progress());
+
+// Restores a whole journal entry, deepest path first so a nested entry never
+// lands before the folder that holds it.
+RestoreResult restoreAll(const QVector<Item> &items, const QString &errorPrefix = QString(),
+                         const FileOps::Progress &progress = FileOps::Progress());
+
+// Deletes everything the bin holds, across all sessions. Returns how many
+// entries were removed.
+bool purge(QString *error, int *entriesRemoved = nullptr);
+
+// What the whole bin holds, for the confirmation dialog.
+int storedCount();
+qint64 storedBytes();
+
+} // namespace RecoveryBin

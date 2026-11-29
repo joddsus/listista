@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "fileops.h"
+#include "recoverybin.h"
 #include "redo.h"
 #include "undostack.h"
 #include "vfs.h"
@@ -169,6 +170,8 @@ private slots:
     void movesOutOfAnArchiveAgain();
     void movesBetweenServersAgain();
     void refusesAServerMoveWhenTheDestinationIsTaken();
+    void deletesIntoTheRecoveryBinAgain();
+    void refusesToRedoADeleteWhenTheEntryIsGone();
     void recordsOnlyEditsThatFinished();
 };
 
@@ -659,6 +662,64 @@ void TestRedo::refusesAServerMoveWhenTheDestinationIsTaken()
     QCOMPARE(destination->files.value(
                  VfsUri::childUri(targetRoot, QStringLiteral("remote.txt"))),
              QByteArray("somebody else"));
+}
+
+void TestRedo::deletesIntoTheRecoveryBinAgain()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString file = tmp.path() + QStringLiteral("/deleted.txt");
+    writeFile(file, "deleted text");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    UndoStack::Entry entry;
+    entry.type = UndoStack::OpType::Delete;
+    entry.removed = taken.stored;
+
+    // Undo puts it back; that is the state a redo starts from.
+    QString error;
+    QVERIFY2(RecoveryBin::restore(entry.removed.first(), &error), qPrintable(error));
+    QCOMPARE(readFile(file), QByteArray("deleted text"));
+
+    const Redo::Status status = Redo::run(&entry, &error, FileOps::Progress());
+    QVERIFY2(status == Redo::Status::Done, qPrintable(error));
+    QVERIFY(!QFile::exists(file));
+    QCOMPARE(entry.removed.size(), 1);
+    QVERIFY(QFile::exists(entry.removed.first().storedPath));
+    QCOMPARE(readFile(entry.removed.first().storedPath), QByteArray("deleted text"));
+    QCOMPARE(entry.removed.first().binRoot, QDir::cleanPath(bin));
+}
+
+void TestRedo::refusesToRedoADeleteWhenTheEntryIsGone()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString file = tmp.path() + QStringLiteral("/gone.txt");
+    writeFile(file, "gone");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    UndoStack::Entry entry;
+    entry.type = UndoStack::OpType::Delete;
+    entry.removed = taken.stored;
+
+    QString error;
+    QVERIFY2(RecoveryBin::restore(entry.removed.first(), &error), qPrintable(error));
+    QVERIFY(QFile::remove(file));
+
+    QCOMPARE(Redo::run(&entry, &error, FileOps::Progress()), Redo::Status::Refused);
+    QVERIFY2(error.contains(QStringLiteral("no longer there")), qPrintable(error));
+    // Nothing was recorded as a finished delete.
+    QCOMPARE(entry.removed.size(), 1);
+    QVERIFY(QDir(bin).exists());
+    QVERIFY(QDir(bin).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
 }
 
 void TestRedo::recordsOnlyEditsThatFinished()

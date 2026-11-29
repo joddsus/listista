@@ -2670,6 +2670,22 @@ bool emptyTrash(QString *error)
     return true;
 }
 
+bool removeTrashInfo(const QStringList &fileNames, QString *error)
+{
+    const QString infoDir = trashBaseDir() + QStringLiteral("/info");
+    for (const QString &name : fileNames) {
+        const QString infoPath = infoDir + QLatin1Char('/') + name + QStringLiteral(".trashinfo");
+        if (!QFileInfo::exists(infoPath))
+            continue;
+        if (!QFile::remove(infoPath)) {
+            if (error)
+                *error = QObject::tr("Could not remove %1 from the trash index").arg(name);
+            return false;
+        }
+    }
+    return true;
+}
+
 FileOps::CopyStatus copyRecursively(const QString &source, const QString &target, QString *error,
                      const Progress &progress)
 {

@@ -1,5 +1,6 @@
 #include "redo.h"
 
+#include "recoverybin.h"
 #include "vfs.h"
 
 #include <QDir>
@@ -218,6 +219,47 @@ Status redoTrash(UndoStack::Entry *entry, QString *error, const FileOps::Progres
         if (error)
             *error = trashed.errors.join(QLatin1Char('\n'));
         return Status::Partial;
+    }
+    return Status::Done;
+}
+
+Status redoDelete(UndoStack::Entry *entry, QString *error, const FileOps::Progress &progress)
+{
+    if (entry->removed.isEmpty()) {
+        if (error)
+            *error = QObject::tr("This delete cannot be repeated.");
+        return Status::Refused;
+    }
+
+    // The item has to be back where it was deleted from, and the redo has to use
+    // the same recovery bin, so the entry keeps describing one operation.
+    const QString bin = entry->removed.first().binRoot;
+    QStringList paths;
+    for (const RecoveryBin::Item &item : entry->removed) {
+        if (item.binRoot != bin) {
+            if (error) {
+                *error = QObject::tr("The delete used more than one recovery folder, so it cannot "
+                                     "be repeated automatically.");
+            }
+            return Status::Refused;
+        }
+        paths.append(item.originalPath);
+    }
+
+    const RecoveryBin::TakeResult taken = RecoveryBin::take(paths, bin, progress);
+    if (!taken.stored.isEmpty())
+        entry->removed = taken.stored;
+    if (taken.cancelled) {
+        if (error)
+            *error = QObject::tr("Redo cancelled.");
+        return taken.stored.isEmpty() ? Status::Refused : Status::Partial;
+    }
+    if (!taken.failed.isEmpty()) {
+        if (error) {
+            *error = taken.error.isEmpty() ? QObject::tr("Could not delete the entries again.")
+                                           : taken.error;
+        }
+        return taken.stored.isEmpty() ? Status::Refused : Status::Partial;
     }
     return Status::Done;
 }
@@ -567,6 +609,8 @@ Status run(UndoStack::Entry *entry, QString *error, const FileOps::Progress &pro
         return redoMoveOut(entry, error, progress);
     case UndoStack::OpType::RemoteMove:
         return redoRemoteMove(entry, error, progress);
+    case UndoStack::OpType::Delete:
+        return redoDelete(entry, error, progress);
     }
 
     if (error)

@@ -204,4 +204,8 @@ bool writeFileAtomically(const QString &path, const QByteArray &data, QString *e
 // Empties the trash completely.
 bool emptyTrash(QString *error);
 
+// Removes the .trashinfo records for entries that have left the trash files
+// folder, so an emptied item does not linger as a broken trash entry.
+bool removeTrashInfo(const QStringList &fileNames, QString *error);
+
 } // namespace FileOps

@@ -18,6 +18,7 @@ for the full parity matrix and platform status.
 | Undo of a move between two archives/servers | yes (implied) | reads the destination copy back, checks the digest recorded at move time (SHA-256 for a file, a sorted manifest hash for a folder), uploads it back with read-back verification and removes the destination copy; refuses when the copy changed or the original name is taken | Closed, tested |
 | Undo of a move out of an archive/server | yes (implied) | checks the local copy against its fingerprint, puts it back through the verified upload path and removes the local copy; refuses if the copy changed or the name is taken again | Closed, tested |
 | Undo of an upload into an archive/server | yes (implied) | reads each uploaded copy back, checks the SHA-256 recorded at upload time, restores moved files and empty folders atomically, then removes the uploaded copy | Closed, tested |
+| Undo of a permanent delete / emptied trash | yes (implied) | a local permanent delete and `Empty trash` move the entries into a per-session recovery bin under the data folder (a rename, or a verified copy across filesystems) and record where they came from plus their shape, so Undo puts them back, Redo deletes them again, and `Empty deleted files` finally frees the space | Closed, tested; remote/archive permanent deletes stay permanent |
 | Content (full-text) search | name/ext/size/date filters | optional search inside text files, on a worker thread (local files only) | Closed, tested (beyond Listi) |
 | Search inside archives and remote folders | recursive search in the current folder | the same name/extension/size/date filters walk the archive or server through the VFS, on a worker thread with Cancel; a result opens in the panel | Closed, tested; content search stays local-only |
 | Search, checksums and duplicate finding never block the window | file scans are short and UI-driven | `SearchScan`/`SearchTask`, `FileHash` jobs and `DuplicateFinder` run on `QtConcurrent` with progress, Cancel and partial results | Closed, tested |
@@ -52,7 +53,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 44 tests.
+  that proves it. The off-screen suite now has 45 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -98,6 +99,21 @@ Notes:
   a re-taken original name stops the undo with nothing changed. Moving a folder
   this way also carries empty folders; the digest is a hash of the whole tree,
   so any added, removed or edited member is detected before the undo starts.
+- Permanent deletes are recoverable within the session. A local delete that
+  cannot go to the freedesktop trash (no trash in the container, a network
+  home) now moves the entry into a private recovery bin instead of unlinking
+  it: a rename when the bin is on the same filesystem, a verified copy when it
+  is not. `Empty trash` uses the same path. The journal records the original
+  path, the stored path and the entry's shape (names, types, sizes,
+  timestamps, link text — no file contents are read, so deleting a large
+  folder stays a rename), which is what Undo and Redo check. Undo restores
+  deepest path first, refuses a copy whose shape changed or an original name
+  that is occupied again, and treats an entry that is already back as done so a
+  retried undo cannot get stuck. `file.emptyRecovery` ("Empty deleted files") is
+  the only thing that really frees the space; it covers every session's bin,
+  including ones left by earlier runs. A remote or archive entry has no local
+  bin, so such a delete stays permanent and is not journaled. Shredding also
+  stays permanent by definition.
 - Uploads are undoable. An upload records where each file and folder came
   from, where it went and the SHA-256 of every file. `edit.undo` reads the
   copies back on a worker thread, refuses the whole undo if a copy changed or
@@ -105,11 +121,18 @@ Notes:
   sibling and only then removes the uploaded copies. A copy whose source was
   deliberately kept is only removed after the same check. Restored files keep
   the permissions of the copy that came back; the original timestamp,
-  ownership and any folder permission bits are not restored. Undo of a
-  permanent delete is still not offered, because nothing is recorded for it.
+  ownership and any folder permission bits are not restored. A permanent
+  delete has its own recovery path (see the note below), so it is undoable too
+  while the recovery bin still holds the entry.
 - Remaining "partial" items are either Haiku-specific, blocked by missing
   libraries/servers, or deliberate safety choices (split archives stay
   read-only).
+- The recovery bin costs disk space until it is emptied, and a delete that
+  crosses filesystems costs a full copy. Its shape check notices edits and
+  replacements that change names, types, sizes, timestamps or link text; a
+  rewrite that preserves every one of those values would not be detected.
+  This is a deliberate trade: verifying contents instead would read every
+  byte of every deleted file.
 
 ## 2. Security advantages already present in the Qt port
 
@@ -155,7 +178,60 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Next slice: redo (28 November 2026)
+## 4. Next slice: undo of a permanent delete (28 November 2026)
+
+After redo, the largest remaining gap that a user would hit *daily* is the one
+irreversible command left: **permanent delete**. Every other destructive path
+has a journal (rename, new folder, trash, copy, move, uploads, move-out,
+cross-server moves), but a delete that cannot use the freedesktop trash — a
+container without one, a network home, a full trash — was unlinked for good,
+and `Empty trash` was equally final. The alternatives that remain are
+achievable-but-smaller or blocked: ARJ/CAB/LHA/RAR5 writers need libarchive
+writes, SMB needs a library and a server that are not in this environment,
+split-archive editing and shredding are deliberate refusals (a rewrite cannot
+be undone), and working sets conflict with the tabbed design. Permanent delete
+is therefore the highest-impact candidate that can actually be built here, and
+it reuses the journal and redo machinery that already exists.
+
+### What it does
+
+- `src/recoverybin.h` / `src/recoverybin.cpp` (widget-free): `take()` moves local
+  entries into `…/listista/recovery/session-<pid>-<time>`. A same-filesystem
+  rename is atomic and free; across filesystems the entry is copied, compared
+  with `TreeSnapshot` and only then removed, and a failed removal restores the
+  original instead of leaving a half state. Everything is preflighted first
+  (path present and readable, not inside the bin, bin creatable), so a refusal
+  changes nothing.
+- Nested selections (a folder and something inside it) are stored once; two
+  files with the same name get distinct stored names.
+- `UndoStack::OpType::Delete` records each entry's original path, stored path,
+  bin folder and shape. `applyUndo` restores deepest path first and is
+  idempotent per entry; `Redo::run` re-takes the entries into the same bin with
+  refreshed records.
+- UI: the permanent-delete confirmation in `file.trash`, `file.emptyTrash` and
+  the new `file.emptyRecovery` ("Empty deleted files", Files menu, palette and
+  shortcut sheet) are the three entry points. Undo/Redo for a delete run on the
+  same worker as the other transfers. `Empty trash` also removes the matching
+  `.trashinfo` records, so the trash listing stays truthful.
+- Tests: `tests/test_recoverybin.cpp` (18 cases: file, tree with empty folder
+  and link, duplicate names, nested selection, missing path, bin inside the
+  bin, bin that is a file, a mid-way failure, restore, idempotent restore,
+  changed copy, occupied original, vanished item, recreated parent, purge) and
+  two delete cases in `tests/test_redo.cpp`.
+
+### Still unverified
+
+- No live FTP/SFTP/SMB server exists here, so remote/archive deletes are only
+  covered by their existing permanent path; they are not journaled and the docs
+  say so.
+- The GUI was not clicked through: the three commands, the Undo/Redo wiring and
+  the worker branches are source-reviewed, while the module under them is driven
+  directly by the tests.
+- The cross-filesystem branch (copy, verify, then remove) has no test here: the
+  sandbox has a single writable filesystem for the test roots, so the rename
+  path is what the tests exercise. That branch is source-reviewed only.
+
+## 4a. Previous slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -209,7 +285,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4a. Earlier slice: undo
+## 4b. Earlier slice: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

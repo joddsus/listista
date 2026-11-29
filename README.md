@@ -50,11 +50,12 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 44 passing off-screen unit tests covering
+The current development build has 45 passing off-screen unit tests covering
 the pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
-MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, ShellSession, SshAuth,
+MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
+ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others).
@@ -196,6 +197,12 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 - Path-safety validation rejects unsafe names in New folder and Rename.
 - Undo (`Ctrl+Z`) reverses the last rename, new folder, trash, copy or move
   operation; permanent deletes are not undoable.
+- A permanent delete that cannot use the trash, and **Empty trash**, move the
+  entries into a session recovery bin instead of unlinking them, so Undo can
+  bring them back and Redo can delete them again. **Empty deleted files**
+  (`file.emptyRecovery`) is the command that really frees the space; until it
+  runs, deleted items keep using disk. A remote or archive delete, and
+  shredding, stay permanent.
 - Redo (`Ctrl+Shift+Z` or `Ctrl+Y`) replays an undone operation, including
   uploads into an archive or server and moves between two of them. It refuses
   instead of overwriting when a destination is taken or a source is gone, and a

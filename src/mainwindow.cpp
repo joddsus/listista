@@ -12,6 +12,7 @@
 #include "shortcutsheet.h"
 #include "listerview.h"
 #include "panel.h"
+#include "recoverybin.h"
 #include "redo.h"
 #include "settingsafety.h"
 #include "shellwidget.h"
@@ -2045,8 +2046,9 @@ void MainWindow::registerCommands()
                           // for the files that failed only.
                           const auto answer = QMessageBox::question(
                               this, tr("Trash"),
-                              tr("The trash is not available here.\n\n%1\n\nDelete %2 "
-                                 "permanently?")
+                              tr("The trash is not available here.\n\n%1\n\nDelete %2? The "
+                                 "items go to Listista's recovery bin, where Undo can bring "
+                                 "them back until it is emptied with \"Empty deleted files\".")
                                   .arg(trash.errors.join(QLatin1Char('\n')),
                                        itemCount(int(trash.failed.size()))),
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
@@ -2054,10 +2056,30 @@ void MainWindow::registerCommands()
                               return;
 
                           const QStringList doomed = trash.failed;
+                          auto stored = std::make_shared<QVector<RecoveryBin::Item>>();
                           startTask(tr("Deleting %1").arg(itemCount(int(doomed.size()))),
-                                    [doomed](FileOps::Progress &progress, QString *deleteError) {
-                                        FileOps::removePermanently(doomed, deleteError, progress);
-                                        return QStringList();
+                                    [doomed, stored](FileOps::Progress &progress,
+                                                     QString *deleteError) {
+                                        const RecoveryBin::TakeResult taken = RecoveryBin::take(
+                                            doomed, RecoveryBin::sessionRoot(), progress);
+                                        *stored = taken.stored;
+                                        if (!taken.error.isEmpty() && deleteError)
+                                            *deleteError = taken.error;
+                                        return taken.failed;
+                                    }, QString(), [this, stored](const TaskOutcome &outcome) {
+                                        if (outcome.cancelled || !outcome.failed.isEmpty()
+                                            || !outcome.error.isEmpty() || stored->isEmpty()) {
+                                            return;
+                                        }
+                                        UndoStack::Entry deleted;
+                                        deleted.type = UndoStack::OpType::Delete;
+                                        deleted.removed = *stored;
+                                        m_undoStack.push(deleted);
+                                        statusBar()->showMessage(
+                                            tr("%1 deleted; Undo can bring them back until the "
+                                               "recovery bin is emptied.")
+                                                .arg(itemCount(int(stored->size()))),
+                                            8000);
                                     });
                           return;
                       }
@@ -3090,18 +3112,94 @@ void MainWindow::registerCommands()
 
     registry.add({QStringLiteral("file.emptyTrash"), tr("Empty trash"), tr("Files"),
                   [this](CommandContext &) {
+                      const QString filesDir = FileOps::trashFolderPath();
+                      const QStringList names = QDir(filesDir).entryList(
+                          QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+                      if (names.isEmpty()) {
+                          statusBar()->showMessage(tr("The trash is already empty."), 3000);
+                          return;
+                      }
+
                       const auto answer = QMessageBox::question(
-                          this, tr("Empty trash"), tr("Permanently delete everything in the trash?"),
+                          this, tr("Empty trash"),
+                          tr("Remove %1 item(s) from the trash? They go to Listista's recovery "
+                             "bin, where Undo can bring them back until it is emptied with "
+                             "\"Empty deleted files\".")
+                              .arg(itemCount(int(names.size()))),
                           QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
                       if (answer != QMessageBox::Yes)
                           return;
+
+                      QStringList paths;
+                      for (const QString &name : names)
+                          paths.append(QDir(filesDir).filePath(name));
+
+                      auto stored = std::make_shared<QVector<RecoveryBin::Item>>();
+                      startTask(tr("Emptying the trash"),
+                                [paths, stored](FileOps::Progress &progress, QString *error) {
+                            const RecoveryBin::TakeResult taken = RecoveryBin::take(
+                                paths, RecoveryBin::sessionRoot(), progress);
+                            *stored = taken.stored;
+
+                            // The items that left the trash must stop being listed
+                            // there, so their .trashinfo records go too.
+                            QStringList removed;
+                            for (const RecoveryBin::Item &item : taken.stored)
+                                removed.append(QFileInfo(item.originalPath).fileName());
+                            QString infoError;
+                            if (!removed.isEmpty()
+                                && !FileOps::removeTrashInfo(removed, &infoError)) {
+                                if (error)
+                                    *error = infoError;
+                            } else if (!taken.error.isEmpty() && error) {
+                                *error = taken.error;
+                            }
+                            return taken.failed;
+                        }, QString(), [this, stored](const TaskOutcome &outcome) {
+                            refreshBoth();
+                            if (outcome.cancelled || !outcome.failed.isEmpty()
+                                || !outcome.error.isEmpty() || stored->isEmpty()) {
+                                return;
+                            }
+                            UndoStack::Entry deleted;
+                            deleted.type = UndoStack::OpType::Delete;
+                            deleted.removed = *stored;
+                            m_undoStack.push(deleted);
+                            statusBar()->showMessage(
+                                tr("Trash emptied; Undo can bring the items back until the "
+                                   "recovery bin is emptied."),
+                                8000);
+                        });
+                  }});
+
+    registry.add({QStringLiteral("file.emptyRecovery"), tr("Empty deleted files"), tr("Files"),
+                  [this](CommandContext &) {
+                      const int count = RecoveryBin::storedCount();
+                      if (count == 0) {
+                          statusBar()->showMessage(tr("The recovery bin is already empty."), 3000);
+                          return;
+                      }
+                      const qint64 bytes = RecoveryBin::storedBytes();
+                      const auto answer = QMessageBox::question(
+                          this, tr("Empty deleted files"),
+                          tr("Permanently delete %1 item(s) (%2 MiB) from the recovery bin?\n\n"
+                             "This cannot be undone.")
+                              .arg(itemCount(count))
+                              .arg(QString::number(double(bytes) / (1024.0 * 1024.0), 'f', 1)),
+                          QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                      if (answer != QMessageBox::Yes)
+                          return;
+
                       QString error;
-                      FileOps::emptyTrash(&error);
-                      activePanel()->model()->refresh();
-                      if (!error.isEmpty())
-                          QMessageBox::warning(this, tr("Empty trash"), error);
-                      else
-                          statusBar()->showMessage(tr("Trash emptied."), 4000);
+                      int removed = 0;
+                      if (!RecoveryBin::purge(&error, &removed)) {
+                          QMessageBox::warning(this, tr("Empty deleted files"), error);
+                          return;
+                      }
+                      statusBar()->showMessage(
+                          tr("Removed %1 item(s) from the recovery bin for good.")
+                              .arg(itemCount(removed)),
+                          6000);
                   }});
 
     registry.add({QStringLiteral("file.duplicate"), tr("Duplicate"), tr("Files"),
@@ -3174,7 +3272,8 @@ void MainWindow::registerCommands()
                       if (m_undoStack.peek(&top)
                           && (top.type == UndoStack::OpType::Upload
                               || top.type == UndoStack::OpType::MoveOut
-                              || top.type == UndoStack::OpType::RemoteMove)) {
+                              || top.type == UndoStack::OpType::RemoteMove
+                              || top.type == UndoStack::OpType::Delete)) {
                           const UndoStack::Entry entry = top;
                           startTask(tr("Undoing the transfer"),
                                     [entry](FileOps::Progress &progress, QString *error) {
@@ -3186,6 +3285,17 @@ void MainWindow::registerCommands()
                               case UndoStack::OpType::MoveOut:
                                   result = FileOps::undoMovesOutResult(entry.movesOut, error, progress);
                                   break;
+                              case UndoStack::OpType::Delete: {
+                                  const RecoveryBin::RestoreResult restored
+                                      = RecoveryBin::restoreAll(
+                                          entry.removed,
+                                          tr("The deleted entries were not all put back."),
+                                          progress);
+                                  result.failed = restored.failed;
+                                  if (!restored.error.isEmpty() && error)
+                                      *error = restored.error;
+                                  break;
+                              }
                               default:
                                   result = FileOps::undoRemoteMovesResult(entry.movesRemote, error,
                                                                          progress);
@@ -3224,7 +3334,8 @@ void MainWindow::registerCommands()
                       if (m_undoStack.peekRedo(&top)
                           && (top.type == UndoStack::OpType::Upload
                               || top.type == UndoStack::OpType::MoveOut
-                              || top.type == UndoStack::OpType::RemoteMove)) {
+                              || top.type == UndoStack::OpType::RemoteMove
+                              || top.type == UndoStack::OpType::Delete)) {
                           const UndoStack::Entry entry = top;
                           auto applied = std::make_shared<UndoStack::Entry>(entry);
                           auto status = std::make_shared<Redo::Status>(Redo::Status::Refused);
@@ -3912,6 +4023,20 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
         if (!result.failed.isEmpty() || !err.isEmpty()) {
             if (error)
                 *error = err.isEmpty() ? tr("Could not undo the move.") : err;
+            return false;
+        }
+        return true;
+    }
+    case UndoStack::OpType::Delete: {
+        // Every entry is checked before any of them moves, and one already
+        // put back counts as done, so a retried undo does not get stuck.
+        const RecoveryBin::RestoreResult restored
+            = RecoveryBin::restoreAll(entry.removed,
+                                      tr("The deleted entries were not all put back."));
+        if (!restored.failed.isEmpty() || !restored.error.isEmpty()) {
+            if (error)
+                *error = restored.error.isEmpty() ? tr("Could not undo the delete.")
+                                                  : restored.error;
             return false;
         }
         return true;

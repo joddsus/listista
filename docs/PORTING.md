@@ -338,7 +338,14 @@ already present.
     moves out of them and moves between two of them; `edit.undo` (`Ctrl+Z`)
     reverses the last one. Covered by `tests/test_undostack.cpp` and the
     operation-specific tests.
-20. **Redo of file operations.** (implemented) `Redo::run` replays an undone
+20. **Undo of a permanent delete.** (implemented) A local permanent delete that
+    cannot use the freedesktop trash, and `Empty trash`, move their entries into
+    a per-session recovery bin (`RecoveryBin`) and journal them as
+    `UndoStack::OpType::Delete`; Undo restores them deepest-first after a shape
+    check, Redo deletes them again, and `file.emptyRecovery` frees the space for
+    good. Remote/archive deletes and shredding stay permanent. Covered by
+    `tests/test_recoverybin.cpp` and the delete cases in `tests/test_redo.cpp`.
+21. **Redo of file operations.** (implemented) `Redo::run` replays an undone
     journal entry with a preflight (sources present, destinations free, names
     unchanged), verified transfers for archives and servers, and no success
     record for a run that stopped part-way; `edit.redo` (`Ctrl+Shift+Z` or

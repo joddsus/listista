@@ -99,6 +99,14 @@ Last updated: 2026-11-28.
   the copy back with read-back verification after a fingerprint check
   (`FileOps::undoMovesOutResult`, `tests/test_moveout.cpp`). Remote-to-remote
   moves still keep the source and are presented as copies.
+- [x] Make a permanent delete recoverable: a local delete that cannot use the
+  trash, and `Empty trash`, move entries into a session recovery bin
+  (`RecoveryBin::take`, a rename or a verified copy); Undo restores them
+  deepest-first after a shape check, Redo deletes them again, and
+  `file.emptyRecovery` ("Empty deleted files") frees the space. Preflight
+  refusals leave everything untouched, a mid-way failure keeps the entries it
+  could not take, and remote/archive deletes plus shredding stay permanent by
+  design (`tests/test_recoverybin.cpp`, `tests/test_redo.cpp`).
 - [x] Add redo: every undone operation can be repeated from its journal entry
   (`edit.redo`, Ctrl+Shift+Z or Ctrl+Y). Redo preflights sources and free
   destinations, reuses the verified transfer paths for archives and servers,

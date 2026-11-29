@@ -6,6 +6,7 @@
 
 #include <QList>
 
+#include "recoverybin.h"
 #include "uploadrecord.h"
 
 // Reversible operation journal for file-manager actions. Kept free of widgets
@@ -24,6 +25,7 @@ enum class OpType
     Upload,   // files/folders uploaded into an archive or remote folder
     MoveOut,  // archive/remote entries downloaded and removed from their source
     RemoteMove, // entries moved from one archive/remote folder to another
+    Delete,     // entries moved into the recovery bin (a permanent delete)
 };
 
 struct Entry
@@ -40,6 +42,7 @@ struct Entry
     QVector<UploadRecord::Item> uploads;
     QVector<UploadRecord::MoveOutItem> movesOut;
     QVector<UploadRecord::RemoteMoveItem> movesRemote;
+    QVector<RecoveryBin::Item> removed;
     bool undoable = true;
 };
 

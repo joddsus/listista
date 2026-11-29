@@ -59,14 +59,16 @@ Last updated: 2026-11-29.
   (`PropertiesBatch`, `tests/test_propertiesbatch.cpp`).
 - [x] Refresh local folders automatically when they change on disk, with a
   debounced watcher (`FolderWatcher`, `tests/test_folderwatcher.cpp`).
-- [x] Remember a folder's view: Details, Icons and Miller columns can be saved
-  per folder (`view.rememberView`), forgotten so the folder follows the default
-  again (`view.forgetView`), and the last view chosen from the View menu becomes
-  the default for everything else. A remembered mode is applied on navigation
-  and survives a restart; the old `ui/iconView` / `view/iconView/<uri>` flags
-  are read as a fallback (`src/folderviews.cpp`,
-  `tests/test_folderviews.cpp`). There are three modes, not Listi's five:
-  separate large-icon and thumbnail sizes remain open.
+- [x] Offer Listi's five views and remember a folder's view: Details, a 32 px
+  Icons grid, a 64 px Large-icons grid, a 128 px Thumbnails grid (real image
+  previews; the icon grids never decode pictures) and Miller columns. The grid
+  geometry is shared by the delegate and the view (`src/listergrid.cpp`), each
+  view can be chosen from the View menu and palette and becomes the default,
+  and any of them can be saved per folder (`view.rememberView`), forgotten
+  (`view.forgetView`) and restored on navigation and after a restart. The old
+  `ui/iconView` / `view/iconView/<uri>` flags are read as Thumbnails
+  (`src/folderviews.cpp`; tests: `test_folderviews`, `test_listergrid`,
+  `test_listerrender`).
 - [x] Run search on a worker thread with a working Cancel and optional
   content search (`SearchScan`, `SearchTask`, `tests/test_searchscan.cpp`,
   `tests/test_searchtask.cpp`); checksums and the duplicate finder use the

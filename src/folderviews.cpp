@@ -10,10 +10,11 @@ const QString kPrefix = QStringLiteral("view/mode/");
 const QString kDefaultKey = QStringLiteral("view/mode/default");
 
 // Older versions stored only the icon/details choice: one global boolean under
-// ui/iconView and one per folder under view/iconView/<uri>. Those keys are read
-// so an existing configuration keeps the look it was given; every new write
-// uses view/mode, and remembering or forgetting a folder clears the old record
-// so it cannot come back through the fallback.
+// ui/iconView and one per folder under view/iconView/<uri>. That boolean meant
+// the 96 px thumbnail grid this build calls Thumbnails, so a configuration
+// written before the other sizes existed keeps its look. Every new write uses
+// view/mode, and remembering or forgetting a folder clears the old record so it
+// cannot come back through the fallback.
 const QString kLegacyDefaultKey = QStringLiteral("ui/iconView");
 const QString kLegacyPrefix = QStringLiteral("view/iconView/");
 
@@ -39,7 +40,12 @@ QString encode(const QString &text)
 
 bool parse(const QString &text, FolderViews::Mode *mode)
 {
-    const QString clean = text.trimmed().toLower();
+    // Hand-edited settings should not be rejected over a space or a hyphen, so
+    // "large icons", "large-icons" and "largeIcons" all name one mode.
+    QString clean = text.trimmed().toLower();
+    clean.remove(QLatin1Char(' '));
+    clean.remove(QLatin1Char('-'));
+    clean.remove(QLatin1Char('_'));
     if (clean == QLatin1String("details")) {
         if (mode)
             *mode = FolderViews::Mode::Details;
@@ -48,6 +54,16 @@ bool parse(const QString &text, FolderViews::Mode *mode)
     if (clean == QLatin1String("icons")) {
         if (mode)
             *mode = FolderViews::Mode::Icons;
+        return true;
+    }
+    if (clean == QLatin1String("largeicons")) {
+        if (mode)
+            *mode = FolderViews::Mode::LargeIcons;
+        return true;
+    }
+    if (clean == QLatin1String("thumbnails")) {
+        if (mode)
+            *mode = FolderViews::Mode::Thumbnails;
         return true;
     }
     if (clean == QLatin1String("miller")) {
@@ -79,6 +95,10 @@ QString name(Mode mode)
     switch (mode) {
     case Mode::Icons:
         return QStringLiteral("icons");
+    case Mode::LargeIcons:
+        return QStringLiteral("large-icons");
+    case Mode::Thumbnails:
+        return QStringLiteral("thumbnails");
     case Mode::Miller:
         return QStringLiteral("miller");
     case Mode::Details:
@@ -99,7 +119,7 @@ Mode defaultMode()
     if (parse(settings.value(kDefaultKey).toString(), &mode))
         return mode;
     if (settings.contains(kLegacyDefaultKey))
-        return settings.value(kLegacyDefaultKey).toBool() ? Mode::Icons : Mode::Details;
+        return settings.value(kLegacyDefaultKey).toBool() ? Mode::Thumbnails : Mode::Details;
     return Mode::Details;
 }
 
@@ -128,7 +148,7 @@ bool storedMode(const QString &uri, Mode *mode)
         if (!settings.contains(key))
             continue;
         if (mode)
-            *mode = settings.value(key).toBool() ? Mode::Icons : Mode::Details;
+            *mode = settings.value(key).toBool() ? Mode::Thumbnails : Mode::Details;
         return true;
     }
     return false;

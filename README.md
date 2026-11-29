@@ -50,12 +50,12 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 46 passing off-screen unit tests covering
+The current development build has 48 passing off-screen unit tests covering
 the pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
 MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
-FolderViews, ShellSession, SshAuth,
+FolderViews, ListerGrid, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others).
@@ -188,12 +188,13 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   in the active panel's folder, keeps a separate transcript per panel, and can
   be dragged out of the window. It is a command field, not a terminal
   emulator: full-screen programs are not supported.
-- Icon view (`Ctrl+I`) with real thumbnails for local images, next to the
-  details view with sortable columns and the Miller column browser. A folder
-  can keep its own view (“Remember this folder's view”) and return to the
-  default (“Forget this folder's view”); the last view chosen from the View
-  menu is the default for every other folder, and remembered views survive a
-  restart.
+- Listi's five display modes: the sortable details view, an Icon view
+  (`Ctrl+I`, 32 px file-type icons), a Large icons view (64 px) and a
+  Thumbnails view (128 px, with real previews for local images loaded on
+  demand), next to the Miller column browser. A folder can keep its own view
+  (“Remember this folder's view”) and return to the default (“Forget this
+  folder's view”); the last view chosen from the View menu is the default for
+  every other folder, and remembered views survive a restart.
 - Checksums (`file.checksums`) copy SHA-256 digests of selected files to the
   clipboard, and `file.secureDelete` overwrites file contents before removal.
 - Duplicate-file finder (`tools.findDuplicates`) groups files by size and hash,
@@ -243,9 +244,11 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   checked; content differences require the SHA-256 option and read both files.
 - Clipboard works: `Ctrl+C`/`Ctrl+X`/`Ctrl+V` move files between folders and
   panels. `Alt+V` views a file and `Alt+E` edits it in the built-in editor.
-- Built-in text viewer/editor and preview panes in Smiðja. Icon view shows real
-  thumbnails for local images and, loaded in the background, for images inside
-  archives and on FTP/SFTP/SMB shares (files up to 8 MB, two at a time).
+- Built-in text viewer/editor and preview panes in Smiðja. The Thumbnails view
+  shows real previews for local images and, loaded in the background, for
+  images inside archives and on FTP/SFTP/SMB shares (files up to 8 MB, two at a
+  time); the Icon and Large-icon views deliberately stay file-type icons so a
+  huge photo folder lists instantly.
 - Tabs: one source/destination pair per tab, named after the folder it shows,
   with new/close/next/previous and “Open in new tab” in the Window menu and the
   context menus.

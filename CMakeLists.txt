@@ -49,6 +49,7 @@ add_executable(listista
     src/filetask.cpp
     src/foldercompare.cpp
     src/listerdelegate.cpp
+    src/listergrid.cpp
     src/listerview.cpp
     src/listerheader.cpp
     src/panel.cpp

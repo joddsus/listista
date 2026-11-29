@@ -15,6 +15,7 @@ private slots:
     void initTestCase();
     void init();
     void namesRoundTrip();
+    void sizeNamesAreTolerated();
     void unknownNamesAreRejected();
     void defaultIsDetailsWithNoSettings();
     void rememberedModeWinsOverTheDefault();
@@ -51,17 +52,43 @@ void TestFolderViews::init()
 
 void TestFolderViews::namesRoundTrip()
 {
-    const QVector<FolderViews::Mode> modes
-        = {FolderViews::Mode::Details, FolderViews::Mode::Icons, FolderViews::Mode::Miller};
+    const QVector<FolderViews::Mode> modes = {
+        FolderViews::Mode::Details, FolderViews::Mode::Icons, FolderViews::Mode::LargeIcons,
+        FolderViews::Mode::Thumbnails, FolderViews::Mode::Miller};
+    QStringList names;
     for (FolderViews::Mode mode : modes) {
         FolderViews::Mode parsed = FolderViews::Mode::Details;
         QVERIFY2(FolderViews::fromName(FolderViews::name(mode), &parsed),
                  qPrintable(FolderViews::name(mode)));
         QCOMPARE(int(parsed), int(mode));
+        names.append(FolderViews::name(mode));
     }
+    // Every mode has its own settings value; a shared name would make two modes
+    // load as the same one.
+    const QSet<QString> unique(names.cbegin(), names.cend());
+    QCOMPARE(unique.size(), modes.size());
     QCOMPARE(FolderViews::name(FolderViews::Mode::Details), QStringLiteral("details"));
     QCOMPARE(FolderViews::name(FolderViews::Mode::Icons), QStringLiteral("icons"));
+    QCOMPARE(FolderViews::name(FolderViews::Mode::LargeIcons), QStringLiteral("large-icons"));
+    QCOMPARE(FolderViews::name(FolderViews::Mode::Thumbnails), QStringLiteral("thumbnails"));
     QCOMPARE(FolderViews::name(FolderViews::Mode::Miller), QStringLiteral("miller"));
+}
+
+void TestFolderViews::sizeNamesAreTolerated()
+{
+    // A hand-edited setting may spell the two grids differently; all of these
+    // name the large-icon grid.
+    const QStringList forms = {QStringLiteral("large-icons"), QStringLiteral("large icons"),
+                               QStringLiteral("largeIcons"), QStringLiteral("Large_Icons"),
+                               QStringLiteral(" LARGEICONS ")};
+    for (const QString &form : forms) {
+        FolderViews::Mode parsed = FolderViews::Mode::Details;
+        QVERIFY2(FolderViews::fromName(form, &parsed), qPrintable(form));
+        QCOMPARE(int(parsed), int(FolderViews::Mode::LargeIcons));
+    }
+    FolderViews::Mode parsed = FolderViews::Mode::Details;
+    QVERIFY(FolderViews::fromName(QStringLiteral("THUMBNAILS"), &parsed));
+    QCOMPARE(int(parsed), int(FolderViews::Mode::Thumbnails));
 }
 
 void TestFolderViews::unknownNamesAreRejected()
@@ -70,6 +97,8 @@ void TestFolderViews::unknownNamesAreRejected()
     QVERIFY(!FolderViews::fromName(QString(), &parsed));
     QVERIFY(!FolderViews::fromName(QStringLiteral("grid"), &parsed));
     QVERIFY(!FolderViews::fromName(QStringLiteral("details x"), &parsed));
+    QVERIFY(!FolderViews::fromName(QStringLiteral("largeicon"), &parsed));
+    QVERIFY(!FolderViews::fromName(QStringLiteral("thumbnail"), &parsed));
     // A rejected name must not leave a half-written mode behind.
     QCOMPARE(int(parsed), int(FolderViews::Mode::Miller));
     // Case and surrounding spaces are tolerable for a hand-edited setting.
@@ -131,7 +160,7 @@ void TestFolderViews::unreadableRecordIsTreatedAsAbsent()
     const QString uri = QStringLiteral("file:///tmp/broken");
     QSettings settings;
     settings.setValue(FolderViews::settingsKey(uri), QStringLiteral("grid"));
-    settings.setValue(QStringLiteral("view/mode/default"), QStringLiteral("thumbnails"));
+    settings.setValue(QStringLiteral("view/mode/default"), QStringLiteral("grid"));
     settings.sync();
 
     FolderViews::Mode stored = FolderViews::Mode::Miller;
@@ -146,7 +175,8 @@ void TestFolderViews::legacyGlobalIconSettingIsHonoured()
     QSettings settings;
     settings.setValue(QStringLiteral("ui/iconView"), true);
     settings.sync();
-    QCOMPARE(int(FolderViews::defaultMode()), int(FolderViews::Mode::Icons));
+    // The old flag meant the 96 px thumbnail grid, which is now Thumbnails.
+    QCOMPARE(int(FolderViews::defaultMode()), int(FolderViews::Mode::Thumbnails));
 
     // An explicit default wins over the old boolean.
     FolderViews::setDefaultMode(FolderViews::Mode::Details);
@@ -162,7 +192,7 @@ void TestFolderViews::legacyPerFolderFlagIsHonouredThenReplaced()
 
     FolderViews::Mode stored = FolderViews::Mode::Details;
     QVERIFY(FolderViews::storedMode(uri, &stored));
-    QCOMPARE(int(stored), int(FolderViews::Mode::Icons));
+    QCOMPARE(int(stored), int(FolderViews::Mode::Thumbnails));
 
     // A new record replaces the old flag, and forgetting it must not let the
     // old flag resurface.

@@ -1,9 +1,11 @@
 #include "listerview.h"
 #include "command.h"
 #include "listerdelegate.h"
+#include "listergrid.h"
 
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
+#include <QItemSelectionModel>
 #include <QDropEvent>
 #include <QImage>
 #include <QKeyEvent>
@@ -37,39 +39,79 @@ ListerView::ListerView(QWidget *parent)
     connect(this, &QAbstractItemView::activated, this, &ListerView::itemActivated);
 }
 
-bool ListerView::iconView() const
+FolderViews::Mode ListerView::folderViewMode() const
 {
-    return m_delegate && m_delegate->isIconView();
+    if (!m_delegate || !m_delegate->isGrid())
+        return FolderViews::Mode::Details;
+    switch (m_delegate->gridStyle()) {
+    case ListerGrid::Style::LargeIcons:
+        return FolderViews::Mode::LargeIcons;
+    case ListerGrid::Style::Thumbnails:
+        return FolderViews::Mode::Thumbnails;
+    case ListerGrid::Style::Icons:
+        break;
+    }
+    return FolderViews::Mode::Icons;
 }
 
-void ListerView::setIconView(bool icons)
+void ListerView::setFolderViewMode(FolderViews::Mode mode)
 {
-    if (!m_delegate)
+    if (!m_delegate || mode == FolderViews::Mode::Miller)
         return;
 
-    m_delegate->setIconView(icons);
-    if (icons) {
-        setViewMode(QListView::IconMode);
-        setFlow(QListView::LeftToRight);
-        setWrapping(true);
-        setResizeMode(QListView::Adjust);
-        setMovement(QListView::Static);
-        setWordWrap(false);
-        setIconSize(QSize(ListerDelegate::thumbnailSize, ListerDelegate::thumbnailSize));
-        setGridSize(QSize(ListerDelegate::thumbnailSize + 24,
-                          ListerDelegate::thumbnailSize + fontMetrics().height() + 28));
-        setSpacing(4);
-        setUniformItemSizes(true);
-    } else {
-        setViewMode(QListView::ListMode);
+    // Changing the layout resets the view's own state; keep the selection and
+    // current row so choosing a size does not lose the file a command is about
+    // to act on.
+    const QString current = currentName();
+    QStringList selected;
+    if (selectionModel()) {
+        const QModelIndexList indexes = selectionModel()->selectedIndexes();
+        for (const QModelIndex &index : indexes)
+            selected.append(index.data(Qt::DisplayRole).toString());
+    }
+
+    if (mode == FolderViews::Mode::Details) {
+        m_delegate->clearGridStyle();
+        QListView::setViewMode(QListView::ListMode);
         setFlow(QListView::TopToBottom);
         setWrapping(false);
         setIconSize(QSize(ListerDelegate::iconSize, ListerDelegate::iconSize));
         setGridSize(QSize());
         setSpacing(0);
+    } else {
+        ListerGrid::Style style = ListerGrid::Style::Icons;
+        if (mode == FolderViews::Mode::LargeIcons)
+            style = ListerGrid::Style::LargeIcons;
+        else if (mode == FolderViews::Mode::Thumbnails)
+            style = ListerGrid::Style::Thumbnails;
+
+        m_delegate->setGridStyle(style);
+        QListView::setViewMode(QListView::IconMode);
+        setFlow(QListView::LeftToRight);
+        setWrapping(true);
+        setResizeMode(QListView::Adjust);
+        setMovement(QListView::Static);
+        setWordWrap(false);
+        setIconSize(QSize(ListerGrid::iconPixels(style), ListerGrid::iconPixels(style)));
+        setGridSize(ListerGrid::cellSize(style, fontMetrics().height()));
+        setSpacing(4);
+        setUniformItemSizes(true);
     }
 
     reset();
+
+    if (!model() || !selectionModel())
+        return;
+    for (int row = 0; row < model()->rowCount(); ++row) {
+        const QModelIndex index = model()->index(row, 0);
+        const QString name = index.data(Qt::DisplayRole).toString();
+        if (selected.contains(name))
+            selectionModel()->select(index, QItemSelectionModel::Select);
+        if (!current.isEmpty() && name == current)
+            setCurrentIndex(index);
+    }
+    if (!current.isEmpty() && currentIndex().isValid())
+        scrollTo(currentIndex());
 }
 
 QString ListerView::currentName() const

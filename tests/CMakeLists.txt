@@ -256,3 +256,18 @@ add_executable(test_folderviews test_folderviews.cpp ../src/folderviews.cpp)
 target_include_directories(test_folderviews PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_folderviews PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME FolderViews COMMAND test_folderviews)
+
+add_executable(test_listergrid test_listergrid.cpp ../src/listergrid.cpp ../src/folderviews.cpp)
+target_include_directories(test_listergrid PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_listergrid PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME ListerGrid COMMAND test_listergrid)
+
+# Painting the real delegate needs a window system; the offscreen platform keeps
+# the test headless and identical on a desktop and in CI.
+add_executable(test_listerrender test_listerrender.cpp ../src/listerdelegate.cpp
+    ../src/listergrid.cpp ../src/listerview.cpp ../src/command.cpp
+    ../src/thumbnails.cpp ../src/vfs.cpp)
+target_include_directories(test_listerrender PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_listerrender PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)
+add_test(NAME ListerRender COMMAND test_listerrender)
+set_tests_properties(ListerRender PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

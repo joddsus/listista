@@ -4,6 +4,8 @@
 #include <QListView>
 #include <QString>
 
+#include "folderviews.h"
+
 class ListerDelegate;
 
 // A lister. It holds no behaviour of its own: keys are translated into a
@@ -17,8 +19,10 @@ public:
     explicit ListerView(QWidget *parent = nullptr);
 
     QString currentName() const;
-    bool iconView() const;
-    void setIconView(bool icons);
+    // The lister's view of a folder mode. Miller columns are the panel's
+    // stacked body rather than this widget, so they are not accepted here.
+    FolderViews::Mode folderViewMode() const;
+    void setFolderViewMode(FolderViews::Mode mode);
 
 signals:
     void commandRequested(const QString &commandId);

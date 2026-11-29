@@ -11,11 +11,11 @@
 // can be tested without a window.
 namespace FolderViews {
 
-// The views a panel can have. Details is the sortable lister, Icons is its
-// thumbnail grid, and Miller columns replaces the lister with the column
-// browser. These are the modes Listista actually has: there is no separate
-// large-icon or thumbnail size to promise.
-enum class Mode { Details, Icons, Miller };
+// The views a panel can have, matching Listi's five: Details is the sortable
+// lister, Icons and Large icons are compact and large icon grids, Thumbnails
+// draws real image previews, and Miller columns replaces the lister with the
+// column browser. A folder can remember any of them.
+enum class Mode { Details, Icons, LargeIcons, Thumbnails, Miller };
 
 QString name(Mode mode);
 bool fromName(const QString &text, Mode *mode);

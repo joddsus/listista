@@ -197,8 +197,8 @@ adapted yet.
 | Workspace settings compatibility | yes | yes | Numeric and ASCII workspace ids, the legacy `ui/singlePanel` flag, and old `view.*` key bindings all load |
 | Live local folder refresh (file monitoring) | yes | yes | `FolderWatcher` watches the open local folder and coalesces a burst of changes into one reload; remote and archive locations still refresh on navigation or refresh |
 | Folder tree | yes | yes | Optional folder tree dock (view.toggleFolderTree) |
-| Details/icons/large icons/thumbnails | yes | three modes | Details, icon view (thumbnails for local files and, in the background, for archive and remote images) and Miller columns. There are no separate large-icon or thumbnail sizes: the grid has one fixed 96 px thumbnail size |
-| Remember a folder's view | yes | yes (Details, Icons or Miller per folder, forget to return to the default) | `FolderViews` stores `view/mode/<uri>` records and one `view/mode/default`; `view.rememberView`/`view.forgetView` drive it, `setUri()` applies a record on navigation, and the old `ui/iconView`/`view/iconView/<uri>` flags are migrated on read. Covered by `tests/test_folderviews.cpp` |
+| Details/icons/large icons/thumbnails | yes | all five modes | Details, a 32 px Icon grid, a 64 px Large-icons grid and a 128 px Thumbnails grid (real previews for local files and, in the background, for archive and remote images), plus Miller columns. The two icon grids never decode pictures. Cell geometry lives in `ListerGrid`; covered by `tests/test_listergrid.cpp` and `tests/test_listerrender.cpp` |
+| Remember a folder's view | yes | yes (any of Details, Icons, Large icons, Thumbnails or Miller per folder, forget to return to the default) | `FolderViews` stores `view/mode/<uri>` records and one `view/mode/default`; `view.rememberView`/`view.forgetView` drive it, `setUri()` applies a record on navigation, and the old `ui/iconView`/`view/iconView/<uri>` flags are migrated on read. Covered by `tests/test_folderviews.cpp` |
 | Image preview | yes | yes | Keep |
 | Name filter | yes | yes | Keep |
 | Copy/move/mkdir/rename/trash | yes | yes | Keep |
@@ -222,7 +222,7 @@ adapted yet.
 | Rebindable keys | partial | yes | Keep; default to Listi's actions |
 | Config | BMessage | INI | Keep; do not share the file format. Existing `Lister` settings are migrated to the `Listista` path on first launch |
 | Packaging | HPKG | CMake install + DEB/TGZ | `cmake --build build --target package` |
-| Miller columns pane view | yes (default in Einn) | yes (panel view mode) | `MillerColumns::Navigator` models the column stack; `MillerColumnsView` is embedded in the panel's stacked body, replacing the flat lister while keeping the path bar, filter and status line. Choose it with `view.millerColumns`; it is one of the three modes a folder can remember |
+| Miller columns pane view | yes (default in Einn) | yes (panel view mode) | `MillerColumns::Navigator` models the column stack; `MillerColumnsView` is embedded in the panel's stacked body, replacing the flat lister while keeping the path bar, filter and status line. Choose it with `view.millerColumns`; it is one of the five modes a folder can remember |
 | Session Shelf (collect entries) | yes | yes (store, dock, context-menu send, drag-and-drop, navigation, delete, and whole-Shelf copy/move through the operation queue) | `file.collectToShelf`, `view.showShelf` and `view.clearShelf` operate on a session Shelf store covered by tests/test_shelf.cpp; the file context menu has **Send to Shelf**, the Shelf accepts Listista and external URL drops via `Shelf::entriesFromMimeData`, Delete removes one, and double-click navigates to it. `shelf.copyToFolder` and `shelf.moveToFolder` send the whole Shelf through the operation queue |
 | Clipboard text/image to file | yes | yes | `file.clipboardToFile` saves clipboard text or images to the active local folder with a non-clobbering name; ClipboardToFile module covered by tests/test_clipboardtofile.cpp |
 | Named workspace layouts/tools | yes | yes (four named layouts, saved layouts, configurable external tools with editor dialog and menu rebuild) | `view.saveLayout` and `view.applyLayout` store named layouts (panel count, folder tree, Places, panel URIs) in QSettings; LayoutStore serialisation is covered by tests/test_layoutstore.cpp. `tools.external.*` commands are loaded from the `tools/external` settings list ("name|program|args") and launched with the active panel's folder as working directory |
@@ -355,11 +355,15 @@ already present.
     record for a run that stopped part-way; `edit.redo` (`Ctrl+Shift+Z` or
     `Ctrl+Y`) drives it from the Edit menu, palette and shortcut sheet.
     Covered by `tests/test_redo.cpp` and `tests/test_undostack.cpp`.
-22. **Remember a folder's view.** (implemented) `FolderViews` keeps a display
-    mode (Details, Icons or Miller columns) per folder, `view.rememberView` /
-    `view.forgetView` save and drop it, and folders without a record follow the
-    last view chosen from the View menu. The old global and per-folder icon
-    flags are read as a fallback. Covered by `tests/test_folderviews.cpp`.
+22. **Views and their sizes.** (implemented) `FolderViews` keeps a display
+    mode — Details, Icons, Large icons, Thumbnails or Miller columns — per
+    folder, `view.rememberView` / `view.forgetView` save and drop it, and folders
+    without a record follow the last view chosen from the View menu. `ListerGrid`
+    owns the 32/64/128 px cell geometry shared by the delegate and the view, and
+    the delegate only decodes previews for Thumbnails. The old global and
+    per-folder icon flags are read as Thumbnails, the look they used to mean.
+    Covered by `tests/test_folderviews.cpp`, `tests/test_listergrid.cpp` and
+    `tests/test_listerrender.cpp`.
 
 ## Non-goals for now
 

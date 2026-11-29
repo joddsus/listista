@@ -25,7 +25,8 @@ for the full parity matrix and platform status.
 | Remote/archive uploads are verified, not trusted | upload reports success after the server accepts bytes | every uploaded file is read back and compared (size and SHA-256); a local source is removed only after that check | Closed, tested |
 | SSH key authentication for SFTP | yes | private key, optional passphrase, known_hosts verification | Closed |
 | Live local folder refresh | yes (file monitoring) | debounced watcher on the open local folder | Closed for local folders; remote/archive refresh manually |
-| Remember a folder's view | yes (Details, Icons, Large icons, Thumbnails or Miller columns; save it for the folder or return it to the default) | Details, Icons and Miller columns can be remembered per folder (`view.rememberView`) and forgotten to follow the default (`view.forgetView`); the last chosen view becomes the default for unremembered folders, and the old global/per-folder icon flag is still read | Closed for the three views the Qt lister has, tested; no separate large-icon or thumbnail sizes (one fixed 96 px thumbnail grid) |
+| Remember a folder's view | yes (Details, Icons, Large icons, Thumbnails or Miller columns; save it for the folder or return it to the default) | Details, Icons, Large icons, Thumbnails and Miller columns can each be remembered per folder (`view.rememberView`) and forgotten to follow the default (`view.forgetView`); the last chosen view becomes the default for unremembered folders, and the old global/per-folder icon flag is still read (as Thumbnails, the look it used to mean) | Closed, tested for all five views |
+| Details / Icons / Large icons / Thumbnails display modes | yes | five panel modes: sortable details list, a 32 px icon grid, a 64 px large-icon grid, and a 128 px Thumbnails grid that decodes real previews for images; Miller columns is the fifth. Icons and Large icons use file-type icons and never read picture data | Closed, tested |
 | Icon-lookup device-open avoidance | Haiku-specific perf | n/a | Not applicable |
 | Move onto itself is a no-op; no folder into itself | yes | preflight `TransferPlan` before every local job | Closed, tested |
 | Symlinks/hard links never followed by delete, empty trash, shred | yes | link-safe removal and unlink-only shred | Closed, tested |
@@ -54,7 +55,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 46 tests.
+  that proves it. The off-screen suite now has 48 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -191,7 +192,81 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Next slice: remembering a folder's view (29 November 2026)
+## 4. Next slice: icon, large-icon and thumbnail displays (29 November 2026)
+
+Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
+Miller columns — and Listista only had three (Details, one fixed 96 px
+thumbnail grid, and Miller). That is the last visible difference in the main
+window: a folder of photographs could not be browsed at a larger size, and the
+one grid always decoded every image even when a plain icon listing would have
+been faster. Both are things a person notices every time they open a folder, so
+this was the highest-value open gap; SMB and the archive writers remain blocked
+by missing libraries, and split sets and shredding are deliberate refusals.
+
+### What it does
+
+- `src/listergrid.h` / `src/listergrid.cpp` (widget-free): the geometry of the
+  three grids. `Style` is `Icons`, `LargeIcons` or `Thumbnails`, the picture is
+  32, 64 or 128 px, `cellSize()` gives the cell the delegate paints and the view
+  lays out (so the two cannot drift), and `showsThumbnails()` says which style
+  pays for decoding pictures. Nothing here needs a window, so the sizes are
+  unit-tested without one.
+- `FolderViews::Mode` grew from three modes to Listi's five: `Details`,
+  `Icons`, `LargeIcons`, `Thumbnails`, `Miller`. Settings store the names
+  `details`, `icons`, `large-icons`, `thumbnails` and `miller`; parsing tolerates
+  spaces, hyphens and underscores, so a hand-edited `large icons` still works.
+  The old `ui/iconView` boolean and `view/iconView/<uri>` flags meant the 96 px
+  thumbnail grid, so they now read as `Thumbnails` and an existing
+  configuration keeps the look it had.
+- `ListerDelegate` paints from a grid style instead of an icon-view boolean:
+  Icons and Large icons draw the file-type icon at their size and never read
+  picture data, Thumbnails decodes image previews. The thumbnail cache is keyed
+  by file *and* requested size, and local pictures are decoded at twice the cell
+  size so a high-density screen stays sharp. A system without shared MIME data
+  no longer loses every preview: when the database returns no type at all, the
+  delegate asks the image readers to sniff the header once.
+- `ListerView::folderViewMode()` / `setFolderViewMode()` apply the mode: list
+  for Details, icon grid with that mode's cell and icon size for the three
+  grids. Changing size keeps the current file and the selection, so a command
+  that follows still has the right target. Miller columns are the panel's body,
+  not the lister, and the lister ignores that mode rather than pretending.
+- UI: `view.icons` (“Icon view”, still `Ctrl+I`), `view.largeIcons` (“Large
+  icons view”) and `view.thumbnails` (“Thumbnails view”) join `view.details` and
+  `view.millerColumns`; each is a choice that also sets the default, and all
+  five are in the View menu (generated from the command registry) and the
+  command palette. `view.rememberView` / `view.forgetView` now store and drop any
+  of the five modes without further change, and the panel hides its column header
+  in every grid.
+- Tests: `tests/test_listergrid.cpp` (5 cases) checks the pixel sizes, that the
+  three cells are genuinely different and fit picture plus label, that a taller
+  font only adds height, that only Thumbnails decodes previews, and that each
+  grid name survives a `FolderViews` round trip.
+  `tests/test_listerrender.cpp` (5 cases, off-screen `QApplication`) paints the
+  real delegate into a pixmap: the size hint equals the laid-out cell in all
+  three styles, the Thumbnails cell contains the decoded red test image while
+  the icon grids contain none of it, Details keeps the row height, every style
+  paints its name, and `setFolderViewMode` reaches the widget (grid size, icon
+  size, mode read-back, selection kept across a size change). The MIME fallback
+  above was found by that test in this sandbox, which has no shared MIME data.
+  `tests/test_folderviews.cpp` gained the two size names and the tolerant
+  spellings, and its legacy expectations now read as Thumbnails.
+
+### Still unverified
+
+- The window was not clicked through: the menu entries are registered in the
+  command registry and the app was started off-screen in each of the five modes
+  with an isolated configuration, but no person looked at the painted result.
+  Rendering is covered by the delegate test above, not by a screenshot.
+- Large-icon and thumbnail pictures are only as sharp as the platform icon
+  theme: a theme that ships a single 32 px file icon will be scaled up for the
+  64 and 128 px cells. Listi draws Haiku's vector icons, so its large icons can
+  look crisper.
+- There is one size per grid: a slider or preference for thumbnail pixels is
+  not implemented.
+- A remembered URI is stored verbatim, so renaming the folder on disk leaves
+  the record behind under the old path; the renamed folder follows the default.
+
+## 4a. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -216,7 +291,7 @@ deliberate refusals (split sets, shredding).
   unparsable value counts as absent, the old `ui/iconView` and
   `view/iconView/<uri>` flags are read as a fallback, and `remember()`/
   `forget()` clear the old flag so it cannot resurface after a forget.
-- `Panel::viewMode()`/`setViewMode()` expose the three views as one value;
+- `Panel::viewMode()`/`setViewMode()` expose the panel's views as one value;
   `setUri()` applies a remembered mode on a real navigation but not while
 descending inside Miller columns, where the column browser is the point.
 - UI: `view.details` (“Details view”), `view.icons` (“Icon view”) and
@@ -243,17 +318,12 @@ toggles, and each also becomes the default for folders nobody has remembered
 ### Still unverified
 
 - The GUI was not clicked through: the five commands and the startup/tab
-  ordering are source-reviewed, while `FolderViews` and the panel's three-mode
-  switch are unit-tested directly.
-- There are three modes, not Listi's five: the Qt lister has one fixed
-  thumbnail size (`thumbnailSize = 96` in the delegate) and no large-icon or
-  thumbnail-size choice, so offering those would be a setting that does
-  nothing. Adding them is a delegate/paint change rather than a memory change
-  and stays open.
+  ordering are source-reviewed, while `FolderViews`, the panel's mode switch and the
+  delegate's grids are unit-tested directly.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4a. Previous slice: undo of a permanent delete (28 November 2026)
+## 4b. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -320,7 +390,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4b. Earlier slice: redo (28 November 2026)
+## 4c. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -374,7 +444,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4c. Earlier still: undo
+## 4d. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

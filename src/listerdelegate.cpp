@@ -10,6 +10,7 @@
 #include <QIcon>
 #include <QImageReader>
 #include <QMimeDatabase>
+#include <QMimeType>
 #include <QPainter>
 #include <QPixmap>
 
@@ -52,10 +53,12 @@ QIcon iconFor(const QModelIndex &index)
 
 // A scaled thumbnail for image files. Reading at the final size keeps this
 // cheap even for camera-sized photos, and the cache means scrolling back is
-// free. Archive members and remote files are loaded by RemoteThumbnails in the
-// background, so the first paint shows the generic icon and a repaint follows
-// once the picture has been fetched.
-QIcon thumbnailFor(const QModelIndex &index)
+// free. The requested pixel size is part of the cache key, so the icon, large
+// icon and thumbnail grids each keep their own preview instead of scaling one
+// size up and down. Archive members and remote files are loaded by
+// RemoteThumbnails in the background, so the first paint shows the generic icon
+// and a repaint follows once the picture has been fetched.
+QIcon thumbnailFor(const QModelIndex &index, int pixels)
 {
     static QHash<QString, QIcon> cache;
 
@@ -73,12 +76,20 @@ QIcon thumbnailFor(const QModelIndex &index)
         return iconFor(index);
 
     QMimeDatabase db;
-    if (!db.mimeTypeForFile(path).name().startsWith(QStringLiteral("image/")))
+    const QMimeType mime = db.mimeTypeForFile(path);
+    bool isImage = mime.name().startsWith(QStringLiteral("image/"));
+    if (!isImage && !mime.isValid()) {
+        // A minimal system may ship no shared MIME data at all; the image
+        // readers can still recognise a header themselves, and losing every
+        // preview over a missing database would be worse than one small read.
+        isImage = !QImageReader::imageFormat(path).isEmpty();
+    }
+    if (!isImage)
         return iconFor(index);
 
     const QString key = path + QLatin1Char('|')
         + QString::number(info.lastModified().toSecsSinceEpoch()) + QLatin1Char('|')
-        + QString::number(info.size());
+        + QString::number(info.size()) + QLatin1Char('|') + QString::number(pixels);
 
     const auto cached = cache.constFind(key);
     if (cached != cache.constEnd())
@@ -90,9 +101,9 @@ QIcon thumbnailFor(const QModelIndex &index)
     if (!size.isValid())
         return iconFor(index);
 
-    reader.setScaledSize(size.scaled(QSize(ListerDelegate::thumbnailSize * 4,
-                                            ListerDelegate::thumbnailSize * 4),
-                                     Qt::KeepAspectRatio));
+    // Twice the painted size covers a high-density screen without decoding a
+    // camera image at full resolution for a 128 px cell.
+    reader.setScaledSize(size.scaled(QSize(pixels * 2, pixels * 2), Qt::KeepAspectRatio));
     const QImage image = reader.read();
     if (image.isNull())
         return iconFor(index);
@@ -110,6 +121,17 @@ QIcon thumbnailFor(const QModelIndex &index)
 ListerDelegate::ListerDelegate(QObject *parent)
     : QStyledItemDelegate(parent)
 {
+}
+
+void ListerDelegate::setGridStyle(ListerGrid::Style style)
+{
+    m_grid = true;
+    m_gridStyle = style;
+}
+
+void ListerDelegate::clearGridStyle()
+{
+    m_grid = false;
 }
 
 QRect ListerDelegate::columnRect(int column, int width, int height)
@@ -131,8 +153,8 @@ QRect ListerDelegate::columnRect(int column, int width, int height)
 QSize ListerDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
     Q_UNUSED(index)
-    if (m_iconView)
-        return QSize(thumbnailSize + 24, thumbnailSize + option.fontMetrics.height() + 28);
+    if (m_grid)
+        return ListerGrid::cellSize(m_gridStyle, option.fontMetrics.height());
     return QSize(0, option.fontMetrics.height() + 8);
 }
 
@@ -145,13 +167,17 @@ void ListerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
     const bool selected = option.state & QStyle::State_Selected;
     const bool isDir = index.data(DirModel::IsDirRole).toBool();
 
-    if (m_iconView) {
+    if (m_grid) {
         if (selected)
             painter->fillRect(rect.adjusted(1, 1, -1, -1), option.palette.highlight());
 
-        const QRect iconRect(rect.left() + 6, rect.top() + 6, rect.width() - 12,
-                             rect.height() - option.fontMetrics.height() - 16);
-        const QIcon icon = thumbnailFor(index);
+        const int pixels = ListerGrid::iconPixels(m_gridStyle);
+        const QRect iconRect(rect.left() + (rect.width() - pixels) / 2, rect.top() + 6,
+                             pixels, pixels);
+        // Only the thumbnail grid pays for decoding pictures; the two icon
+        // grids stay a quick listing even in a folder of raw photos.
+        const QIcon icon = ListerGrid::showsThumbnails(m_gridStyle) ? thumbnailFor(index, pixels)
+                                                                    : iconFor(index);
         if (!icon.isNull())
             icon.paint(painter, iconRect, Qt::AlignCenter,
                        selected ? QIcon::Selected : QIcon::Normal);

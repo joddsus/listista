@@ -34,8 +34,6 @@ public:
     void setActive(bool active);
     bool isActive() const { return m_active; }
 
-    bool iconView() const;
-    void setIconView(bool icons);
     void setPreviewVisible(bool visible);
 
     // The panel's view as one value, so the window can remember it, compare it

@@ -1548,7 +1548,7 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("view.filter"), tr("Filter this folder"), tr("View"),
                   [this](CommandContext &) { activePanel()->focusFilterBar(); }});
 
-    // The three view commands are choices, not toggles: a folder opens the way
+    // The view commands are choices, not toggles: a folder opens the way
     // it was last told to, and the chosen view also becomes the default for
     // folders nobody has remembered. "Remember this folder's view" is what
     // pins one folder, so choosing a view here no longer silently pins the two
@@ -1561,12 +1561,32 @@ void MainWindow::registerCommands()
                       statusBar()->showMessage(tr("Details view."), 2500);
                   }});
 
+    // Listi's five display modes. The three grids differ in picture size and in
+    // whether real previews are decoded: Icons and Large icons use file-type
+    // icons, Thumbnails reads pictures. Each also becomes the default for
+    // folders nobody has remembered.
     registry.add({QStringLiteral("view.icons"), tr("Icon view"), tr("View"),
                   [this](CommandContext &) {
                       m_source->setViewMode(FolderViews::Mode::Icons);
                       m_dest->setViewMode(FolderViews::Mode::Icons);
                       FolderViews::setDefaultMode(FolderViews::Mode::Icons);
                       statusBar()->showMessage(tr("Icon view."), 2500);
+                  }});
+
+    registry.add({QStringLiteral("view.largeIcons"), tr("Large icons view"), tr("View"),
+                  [this](CommandContext &) {
+                      m_source->setViewMode(FolderViews::Mode::LargeIcons);
+                      m_dest->setViewMode(FolderViews::Mode::LargeIcons);
+                      FolderViews::setDefaultMode(FolderViews::Mode::LargeIcons);
+                      statusBar()->showMessage(tr("Large icons view."), 2500);
+                  }});
+
+    registry.add({QStringLiteral("view.thumbnails"), tr("Thumbnails view"), tr("View"),
+                  [this](CommandContext &) {
+                      m_source->setViewMode(FolderViews::Mode::Thumbnails);
+                      m_dest->setViewMode(FolderViews::Mode::Thumbnails);
+                      FolderViews::setDefaultMode(FolderViews::Mode::Thumbnails);
+                      statusBar()->showMessage(tr("Thumbnails view."), 2500);
                   }});
 
     registry.add({QStringLiteral("view.rememberView"), tr("Remember this folder's view"),

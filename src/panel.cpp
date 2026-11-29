@@ -237,33 +237,24 @@ void Panel::setActive(bool active)
     updateStatus();
 }
 
-bool Panel::iconView() const
-{
-    return m_view->iconView();
-}
-
 FolderViews::Mode Panel::viewMode() const
 {
     if (millerView())
         return FolderViews::Mode::Miller;
-    return iconView() ? FolderViews::Mode::Icons : FolderViews::Mode::Details;
+    return m_view->folderViewMode();
 }
 
 void Panel::setViewMode(FolderViews::Mode mode)
 {
-    switch (mode) {
-    case FolderViews::Mode::Miller:
+    if (mode == FolderViews::Mode::Miller) {
         setMillerView(true);
-        break;
-    case FolderViews::Mode::Icons:
-        setMillerView(false);
-        setIconView(true);
-        break;
-    case FolderViews::Mode::Details:
-        setMillerView(false);
-        setIconView(false);
-        break;
+        return;
     }
+    setMillerView(false);
+    m_view->setFolderViewMode(mode);
+    // The column header belongs to the details list; every grid draws its own
+    // cells and ignores it.
+    m_header->setVisible(mode == FolderViews::Mode::Details);
 }
 
 bool Panel::millerView() const
@@ -289,16 +280,9 @@ void Panel::setMillerView(bool miller)
         return;
     m_viewStack->setCurrentWidget(miller ? static_cast<QWidget *>(m_miller)
                                          : static_cast<QWidget *>(m_view));
-    m_header->setVisible(!miller && !m_view->iconView());
+    m_header->setVisible(!miller && m_view->folderViewMode() == FolderViews::Mode::Details);
     if (miller)
         m_miller->setRootUri(uri());
-    updateEmptyState();
-}
-
-void Panel::setIconView(bool icons)
-{
-    m_view->setIconView(icons);
-    m_header->setVisible(!icons && !millerView());
     updateEmptyState();
 }
 

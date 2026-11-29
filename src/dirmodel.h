@@ -45,7 +45,12 @@ public:
 
     int sortColumn() const { return m_sortColumn; }
     Qt::SortOrder sortOrder() const { return m_sortOrder; }
+    // Sets the sort exactly; choosing the same key and direction again is a
+    // no-op, so a menu command is predictable instead of toggling.
     void setSort(int column, Qt::SortOrder order);
+    // A header click: a new key keeps the current direction, the same key
+    // flips it.
+    void setSortColumn(int column);
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;

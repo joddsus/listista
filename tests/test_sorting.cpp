@@ -1,0 +1,253 @@
+#include <QtTest/QtTest>
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QItemSelectionModel>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QUrl>
+
+#include "dirmodel.h"
+#include "folderviews.h"
+#include "listerview.h"
+#include "panel.h"
+#include "sortstate.h"
+#include "vfs.h"
+#include "vfs_local.h"
+
+namespace {
+
+// A listing with known names, sizes and modification times, so every sort key
+// has an unambiguous expected order.
+bool createListing(const QString &root)
+{
+    QDir dir(root);
+    const struct FileSpec
+    {
+        const char *name;
+        qint64 size;
+        QDateTime modified;
+    } files[] = {
+        {"a.txt", 10, QDateTime(QDate(2020, 1, 3), QTime(12, 0))},
+        {"b.txt", 30, QDateTime(QDate(2020, 1, 5), QTime(12, 0))},
+        {"c.txt", 20, QDateTime(QDate(2020, 1, 2), QTime(12, 0))},
+    };
+
+    for (const FileSpec &spec : files) {
+        const QString path = dir.filePath(QString::fromLatin1(spec.name));
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+        if (file.write(QByteArray(int(spec.size), 'x')) != spec.size)
+            return false;
+        file.close();
+        if (!file.open(QIODevice::ReadOnly))
+            return false;
+        if (!file.setFileTime(spec.modified, QFileDevice::FileModificationTime))
+            return false;
+        file.close();
+    }
+    return true;
+}
+
+QStringList names(const DirModel &model)
+{
+    QStringList result;
+    result.reserve(model.rowCount());
+    for (int row = 0; row < model.rowCount(); ++row)
+        result.append(model.entry(row).name);
+    return result;
+}
+
+QString localUri(const QString &path)
+{
+    return QUrl::fromLocalFile(path).toString();
+}
+
+} // namespace
+
+// Sorting is one of the few controls a user reaches for in every folder, and it
+// has to work where the column header does not exist: in the three grids. This
+// suite drives the real model and a real panel, so a sort that only changes a
+// member variable would fail here.
+class TestSorting : public QObject
+{
+    Q_OBJECT
+private slots:
+    void initTestCase();
+    void init();
+    void modelSortsByEachKeyInEitherDirection();
+    void identicalSortIsANoOpNotAToggle();
+    void headerClickFlipsTheSameKeyAndKeepsTheDirection();
+    void directoriesStayFirst();
+    void panelKeepsTheSelectionAndCurrentFileAcrossASort();
+    void gridModesSortToo();
+
+private:
+    QTemporaryDir m_config;
+};
+
+void TestSorting::initTestCase()
+{
+    QVERIFY(m_config.isValid());
+    QCoreApplication::setOrganizationName(QStringLiteral("LististaTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("SortingTest"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_config.path());
+    Vfs::instance().addBackend(std::make_shared<LocalBackend>());
+}
+
+void TestSorting::init()
+{
+    QSettings settings;
+    settings.clear();
+    settings.sync();
+}
+
+void TestSorting::modelSortsByEachKeyInEitherDirection()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createListing(folder.path()));
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 3, 10000);
+    QCOMPARE(names(model), QStringList({"a.txt", "b.txt", "c.txt"}));
+
+    model.setSort(DirModel::SizeColumn, Qt::DescendingOrder);
+    QCOMPARE(names(model), QStringList({"b.txt", "c.txt", "a.txt"}));
+    QCOMPARE(model.sortColumn(), int(DirModel::SizeColumn));
+    QCOMPARE(model.sortOrder(), Qt::DescendingOrder);
+
+    model.setSort(DirModel::DateColumn, Qt::AscendingOrder);
+    QCOMPARE(names(model), QStringList({"c.txt", "a.txt", "b.txt"}));
+
+    model.setSort(DirModel::NameColumn, Qt::DescendingOrder);
+    QCOMPARE(names(model), QStringList({"c.txt", "b.txt", "a.txt"}));
+}
+
+void TestSorting::identicalSortIsANoOpNotAToggle()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createListing(folder.path()));
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 3, 10000);
+
+    QSignalSpy changed(&model, &DirModel::sortChanged);
+    model.setSort(DirModel::SizeColumn, Qt::DescendingOrder);
+    QCOMPARE(changed.count(), 1);
+
+    // A menu command that asks for the order already in use must not flip it;
+    // only a header click does that.
+    model.setSort(DirModel::SizeColumn, Qt::DescendingOrder);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(model.sortOrder(), Qt::DescendingOrder);
+    QCOMPARE(names(model), QStringList({"b.txt", "c.txt", "a.txt"}));
+}
+
+void TestSorting::headerClickFlipsTheSameKeyAndKeepsTheDirection()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createListing(folder.path()));
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 3, 10000);
+
+    model.setSortColumn(DirModel::SizeColumn);
+    QCOMPARE(model.sortOrder(), Qt::AscendingOrder);
+    QCOMPARE(names(model), QStringList({"a.txt", "c.txt", "b.txt"}));
+
+    model.setSortColumn(DirModel::SizeColumn);
+    QCOMPARE(model.sortOrder(), Qt::DescendingOrder);
+    QCOMPARE(names(model), QStringList({"b.txt", "c.txt", "a.txt"}));
+
+    // A new key keeps the direction already chosen, the way the header did
+    // before the menu commands existed.
+    model.setSortColumn(DirModel::DateColumn);
+    QCOMPARE(model.sortColumn(), int(DirModel::DateColumn));
+    QCOMPARE(model.sortOrder(), Qt::DescendingOrder);
+    QCOMPARE(names(model), QStringList({"b.txt", "a.txt", "c.txt"}));
+}
+
+void TestSorting::directoriesStayFirst()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(QDir(folder.path()).mkdir(QStringLiteral("zdir")));
+    QVERIFY(QDir(folder.path()).mkdir(QStringLiteral("adir")));
+    QVERIFY(createListing(folder.path()));
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 5, 10000);
+    QCOMPARE(names(model), QStringList({"adir", "zdir", "a.txt", "b.txt", "c.txt"}));
+
+    model.setSort(DirModel::NameColumn, Qt::DescendingOrder);
+    QCOMPARE(names(model), QStringList({"zdir", "adir", "c.txt", "b.txt", "a.txt"}));
+}
+
+void TestSorting::panelKeepsTheSelectionAndCurrentFileAcrossASort()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createListing(folder.path()));
+
+    Panel panel;
+    panel.resize(640, 400);
+    panel.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(panel.model()->rowCount(), 3, 10000);
+
+    QItemSelectionModel *selection = panel.view()->selectionModel();
+    QVERIFY(selection);
+    selection->setCurrentIndex(panel.model()->index(1, 0),
+                               QItemSelectionModel::NoUpdate);                 // b.txt
+    selection->select(panel.model()->index(0, 0), QItemSelectionModel::Select); // a.txt
+    selection->select(panel.model()->index(2, 0), QItemSelectionModel::Select); // c.txt
+    QCOMPARE(panel.currentName(), QStringLiteral("b.txt"));
+    QCOMPARE(panel.selection().size(), 2);
+
+    panel.setSort(DirModel::SizeColumn, Qt::DescendingOrder);
+    QStringList selected = panel.selection();
+    selected.sort();
+    QCOMPARE(selected, QStringList({"a.txt", "c.txt"}));
+    QCOMPARE(panel.currentName(), QStringLiteral("b.txt"));
+    QCOMPARE(panel.sortColumn(), int(DirModel::SizeColumn));
+    QCOMPARE(panel.sortOrder(), Qt::DescendingOrder);
+    QCOMPARE(panel.model()->entry(0).name, QStringLiteral("b.txt"));
+}
+
+void TestSorting::gridModesSortToo()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createListing(folder.path()));
+
+    Panel panel;
+    panel.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(panel.model()->rowCount(), 3, 10000);
+
+    panel.setViewMode(FolderViews::Mode::Icons);
+    QCOMPARE(panel.viewMode(), FolderViews::Mode::Icons);
+
+    // There is no column header in a grid, so the only way to reach this is the
+    // menu/palette command path that calls Panel::setSort.
+    panel.setSort(DirModel::SizeColumn, Qt::AscendingOrder);
+    QCOMPARE(panel.model()->entry(0).name, QStringLiteral("a.txt"));
+    QCOMPARE(panel.model()->entry(1).name, QStringLiteral("c.txt"));
+    QCOMPARE(panel.model()->entry(2).name, QStringLiteral("b.txt"));
+
+    panel.setSortColumn(DirModel::SizeColumn);
+    QCOMPARE(panel.model()->entry(0).name, QStringLiteral("b.txt"));
+    QCOMPARE(panel.model()->entry(2).name, QStringLiteral("a.txt"));
+    QCOMPARE(panel.viewMode(), FolderViews::Mode::Icons);
+}
+
+QTEST_MAIN(TestSorting)
+#include "test_sorting.moc"

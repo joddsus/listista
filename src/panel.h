@@ -42,6 +42,13 @@ public:
     FolderViews::Mode viewMode() const;
     void setViewMode(FolderViews::Mode mode);
 
+    // Sorting is one value for the whole panel and applies in every view, not
+    // only the details list where the column header lives.
+    int sortColumn() const;
+    Qt::SortOrder sortOrder() const;
+    void setSort(int column, Qt::SortOrder order);
+    void setSortColumn(int column);
+
     bool millerView() const;
     void setMillerView(bool miller);
     bool flatView() const;

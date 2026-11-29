@@ -95,6 +95,10 @@ private:
     void saveSession();
 
     void navigateInto(Panel *panel);
+    // Sorting is a panel-wide choice: the commands set it for both visible
+    // panels, while the Details header can still leave the two sides different.
+    void applySort(int column, Qt::SortOrder order);
+    void applySortOrder(Qt::SortOrder order);
     void refreshBoth();
     void newTab(const QString &sourceUri = QString());
     void updateTabTitle(int index);

@@ -3,6 +3,7 @@
 #include "dirworker.h"
 #include "fileops.h"
 #include "format.h"
+#include "sortstate.h"
 #include "thumbnails.h"
 #include "vfs.h"
 
@@ -13,6 +14,12 @@
 #include <QUrl>
 
 #include <algorithm>
+
+// The saved sort format names these columns by number, so the two definitions
+// must not drift apart.
+static_assert(int(SortState::NameColumn) == int(DirModel::NameColumn), "sort column mismatch");
+static_assert(int(SortState::SizeColumn) == int(DirModel::SizeColumn), "sort column mismatch");
+static_assert(int(SortState::DateColumn) == int(DirModel::DateColumn), "sort column mismatch");
 
 DirModel::DirModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -101,15 +108,29 @@ void DirModel::setFlat(bool flat)
 
 void DirModel::setSort(int column, Qt::SortOrder order)
 {
-    if (m_sortColumn == column && m_sortOrder == order) {
-        // Clicking the same column flips the direction.
-        order = order == Qt::AscendingOrder ? Qt::DescendingOrder : Qt::AscendingOrder;
-    }
+    if (!SortState::isValidColumn(column))
+        column = SortState::NameColumn;
+    if (m_sortColumn == column && m_sortOrder == order)
+        return;
 
     m_sortColumn = column;
     m_sortOrder = order;
+    // The rows keep their indexes but change meaning. Without the reset the
+    // view would still paint the old order and any persistent index would point
+    // at a different file; the panel reselects by name afterwards.
+    beginResetModel();
     sortEntries();
+    endResetModel();
     emit sortChanged(m_sortColumn, m_sortOrder);
+}
+
+void DirModel::setSortColumn(int column)
+{
+    const Qt::SortOrder order =
+        column == m_sortColumn
+            ? (m_sortOrder == Qt::AscendingOrder ? Qt::DescendingOrder : Qt::AscendingOrder)
+            : m_sortOrder;
+    setSort(column, order);
 }
 
 void DirModel::startScan()

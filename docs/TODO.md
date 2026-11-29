@@ -36,7 +36,7 @@ Last updated: 2026-11-29.
 - [x] Report trash failures per file and restore by recorded original path.
 - [x] Per-job conflict mode; atomic replacement without a missing-name window;
   cancellable search with truthful result status; remote upload conflicts.
-- [x] Document all of it in `docs/SAFETY_FIXES.md`; 36 off-screen tests passed at that point (39 now).
+- [x] Document all of it in `docs/SAFETY_FIXES.md`; 36 off-screen tests passed at that point (51 now).
 
 ## Continues
 
@@ -44,6 +44,11 @@ Last updated: 2026-11-29.
   hidden-file handling and a tested `FlatScan` module. Toggle with `view.flat`.
 - [x] Add **Recent folders…** per panel, derived from that panel's navigation
   history, with tested ordering/deduplication (`RecentFolders`).
+- [x] Sort by name, size or modified in either direction from the View menu and
+  palette in all five views, keep the selection and current file across a
+  sort, and restore the last choice at startup (`SortState`;
+  `tests/test_sortstate.cpp`, `tests/test_sorting.cpp`,
+  `tests/test_sortcommands.cpp`).
 - [x] Add a per-panel shell dock: `view.toggleShell` keeps one command line and
   transcript per panel, follows the panel's local folder, and floats as a dock.
   `ShellSession` tracks a literal `cd` and passes a `cd` that needs shell

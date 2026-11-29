@@ -8,8 +8,10 @@
 #include "listerview.h"
 #include "millercolumnsview.h"
 #include "recentfolders.h"
+#include "sortstate.h"
 #include "vfs.h"
 
+#include <QAbstractItemView>
 #include <QDir>
 #include <QEvent>
 #include <QFileInfo>
@@ -108,25 +110,7 @@ Panel::Panel(QWidget *parent)
         m_status->setText(error);
     });
     connect(m_model, &DirModel::sortChanged, m_header, &ListerHeader::setSortIndicator);
-    connect(m_header, &ListerHeader::sortRequested, this, [this](int column) {
-        // Sorting reorders the rows; without this the same row numbers would
-        // stay selected and point at different files afterwards.
-        const QStringList selected = selection();
-        const QString current = currentName();
-        m_model->setSort(column, m_model->sortOrder());
-        m_header->setSortIndicator(m_model->sortColumn(), m_model->sortOrder());
-        if (!m_view->selectionModel())
-            return;
-        m_view->selectionModel()->clearSelection();
-        for (const QString &name : selected) {
-            const int row = m_model->indexOf(name);
-            if (row >= 0)
-                m_view->selectionModel()->select(m_model->index(row, 0),
-                                                 QItemSelectionModel::Select);
-        }
-        if (!current.isEmpty())
-            selectName(current);
-    });
+    connect(m_header, &ListerHeader::sortRequested, this, &Panel::setSortColumn);
     connect(m_view, &ListerView::commandRequested, this, &Panel::commandRequested);
     connect(m_view, &ListerView::itemActivated, this, [this](const QModelIndex &) {
         emit commandRequested(QStringLiteral("lister.open"));
@@ -255,6 +239,60 @@ void Panel::setViewMode(FolderViews::Mode mode)
     // The column header belongs to the details list; every grid draws its own
     // cells and ignores it.
     m_header->setVisible(mode == FolderViews::Mode::Details);
+}
+
+int Panel::sortColumn() const
+{
+    return m_model->sortColumn();
+}
+
+Qt::SortOrder Panel::sortOrder() const
+{
+    return m_model->sortOrder();
+}
+
+void Panel::setSort(int column, Qt::SortOrder order)
+{
+    if (column == m_model->sortColumn() && order == m_model->sortOrder())
+        return;
+
+    // Sorting reorders the rows; without this the same row numbers would stay
+    // selected and point at different files afterwards.
+    const QStringList selected = selection();
+    const QString current = currentName();
+    m_model->setSort(column, order);
+    if (m_miller)
+        m_miller->setSort(column, order);
+    if (!m_view->selectionModel())
+        return;
+    QItemSelectionModel *selection = m_view->selectionModel();
+    selection->clearSelection();
+    for (const QString &name : selected) {
+        const int row = m_model->indexOf(name);
+        if (row >= 0)
+            selection->select(m_model->index(row, 0), QItemSelectionModel::Select);
+    }
+    // Keep the current file current without letting setCurrentIndex replace the
+    // selection that was just restored: sorting must not collapse a
+    // multi-selection to one row.
+    if (!current.isEmpty()) {
+        const int row = m_model->indexOf(current);
+        if (row >= 0) {
+            const QModelIndex index = m_model->index(row, 0);
+            selection->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+            m_view->scrollTo(index, QAbstractItemView::EnsureVisible);
+        }
+    }
+    updateStatus();
+}
+
+void Panel::setSortColumn(int column)
+{
+    const Qt::SortOrder order =
+        column == sortColumn()
+            ? (sortOrder() == Qt::AscendingOrder ? Qt::DescendingOrder : Qt::AscendingOrder)
+            : sortOrder();
+    setSort(column, order);
 }
 
 bool Panel::millerView() const
@@ -499,6 +537,10 @@ void Panel::updateStatus()
             bytes += index.data(DirModel::SizeBytesRole).toLongLong();
         parts << tr("%1 selected · %2").arg(selected).arg(humanSize(bytes));
     }
+
+    // The column header only exists in Details, so the footer carries the sort
+    // into the grids where it would otherwise be invisible.
+    parts << SortState::indicator({m_model->sortColumn(), m_model->sortOrder()});
 
     if (!Vfs::instance().writable(uri()))
         parts << tr("read-only");

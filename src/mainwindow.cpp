@@ -16,6 +16,7 @@
 #include "recoverybin.h"
 #include "redo.h"
 #include "settingsafety.h"
+#include "sortstate.h"
 #include "shellwidget.h"
 #include "terminallauncher.h"
 #include "clipboardtofile.h"
@@ -697,6 +698,8 @@ void MainWindow::newTab(const QString &sourceUri)
     if (m_source && m_dest) {
         source->model()->setShowHidden(m_source->model()->showHidden());
         dest->model()->setShowHidden(m_dest->model()->showHidden());
+        source->setSort(m_source->sortColumn(), m_source->sortOrder());
+        dest->setSort(m_dest->sortColumn(), m_dest->sortOrder());
         // A new tab opens with the current view modes; a folder with its own
         // remembered view still wins, because setUri() runs after this.
         source->setViewMode(m_source->viewMode());
@@ -1631,6 +1634,30 @@ void MainWindow::registerCommands()
                               .arg(FolderViews::name(FolderViews::defaultMode())),
                           3000);
                   }});
+
+    // Listi sorts by name, size or modified, ascending or descending. The
+    // Details header is not the only way in: these commands work in every view
+    // and keep working on a grid, where no header is on screen at all.
+    registry.add({QStringLiteral("view.sortName"), tr("Sort by name"), tr("View"),
+                  [this](CommandContext &) {
+                      applySort(SortState::NameColumn, Qt::AscendingOrder);
+                  }});
+
+    registry.add({QStringLiteral("view.sortSize"), tr("Sort by size"), tr("View"),
+                  [this](CommandContext &) {
+                      applySort(SortState::SizeColumn, Qt::AscendingOrder);
+                  }});
+
+    registry.add({QStringLiteral("view.sortModified"), tr("Sort by modified"), tr("View"),
+                  [this](CommandContext &) {
+                      applySort(SortState::DateColumn, Qt::AscendingOrder);
+                  }});
+
+    registry.add({QStringLiteral("view.sortAscending"), tr("Sort ascending"), tr("View"),
+                  [this](CommandContext &) { applySortOrder(Qt::AscendingOrder); }});
+
+    registry.add({QStringLiteral("view.sortDescending"), tr("Sort descending"), tr("View"),
+                  [this](CommandContext &) { applySortOrder(Qt::DescendingOrder); }});
 
     registry.add({QStringLiteral("lister.toggleHidden"), tr("Show hidden"), tr("View"),
                   [this](CommandContext &) {
@@ -3900,6 +3927,26 @@ void MainWindow::registerExternalTools()
     }
 }
 
+void MainWindow::applySort(int column, Qt::SortOrder order)
+{
+    m_source->setSort(column, order);
+    m_dest->setSort(column, order);
+    statusBar()->showMessage(
+        tr("Sorted by %1.").arg(SortState::describe({column, order})), 3000);
+}
+
+void MainWindow::applySortOrder(Qt::SortOrder order)
+{
+    // Each panel keeps its own key here: the command changes the direction of
+    // what is already sorted, it does not force one panel's key onto the other.
+    m_source->setSort(m_source->sortColumn(), order);
+    m_dest->setSort(m_dest->sortColumn(), order);
+    statusBar()->showMessage(
+        tr("Sorted by %1.")
+            .arg(SortState::describe({activePanel()->sortColumn(), order})),
+        3000);
+}
+
 void MainWindow::copyToOtherPanel(bool moveFiles)
 {
     if (singlePaneWorkspace()) {
@@ -5163,6 +5210,12 @@ void MainWindow::restoreSession(const QString &startPath)
     m_source->model()->setShowHidden(showHidden);
     m_dest->model()->setShowHidden(showHidden);
 
+    // The last sort is a display preference like the hidden-file choice: it
+    // applies to the first listing instead of being forgotten each launch.
+    const SortState::State sort = SortState::load();
+    m_source->setSort(sort.column, sort.order);
+    m_dest->setSort(sort.column, sort.order);
+
     m_source->setUri(source);
     m_dest->setUri(dest);
 
@@ -5185,6 +5238,9 @@ void MainWindow::saveSession()
     updates.insert(QStringLiteral("startup/dest"),
                    VfsUri::redactCredentials(m_dest->uri()));
     updates.insert(QStringLiteral("view/showHidden"), m_source->model()->showHidden());
+    updates.insert(QStringLiteral("view/sortColumn"), m_source->sortColumn());
+    updates.insert(QStringLiteral("view/sortOrder"),
+                   SortState::orderName(m_source->sortOrder()));
     updates.insert(QStringLiteral("window/geometry"), saveGeometry());
 
     QString error;

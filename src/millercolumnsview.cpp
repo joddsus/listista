@@ -123,7 +123,18 @@ void MillerColumnsView::addColumn(const QString &uri)
 
     m_columns.append(column);
     m_layout->insertWidget(m_layout->count() - 1, column.view);
+    column.model->setSort(m_sortColumn, m_sortOrder);
     column.model->setUri(uri);
+}
+
+void MillerColumnsView::setSort(int column, Qt::SortOrder order)
+{
+    m_sortColumn = column;
+    m_sortOrder = order;
+    for (const Column &columnEntry : m_columns) {
+        if (columnEntry.model)
+            columnEntry.model->setSort(column, order);
+    }
 }
 
 void MillerColumnsView::navigate(int columnIndex, const QString &name)

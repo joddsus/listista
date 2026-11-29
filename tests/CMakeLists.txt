@@ -271,3 +271,92 @@ target_include_directories(test_listerrender PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_listerrender PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)
 add_test(NAME ListerRender COMMAND test_listerrender)
 set_tests_properties(ListerRender PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_sortstate test_sortstate.cpp ../src/sortstate.cpp)
+target_include_directories(test_sortstate PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_sortstate PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME SortState COMMAND test_sortstate)
+
+# The sort must be observable on the real panel, including in a grid where the
+# column header is not on screen.
+add_executable(test_sorting test_sorting.cpp ../src/panel.cpp ../src/dirmodel.cpp
+    ../src/dirworker.cpp ../src/flatscan.cpp ../src/listerview.cpp ../src/listerheader.cpp
+    ../src/listerdelegate.cpp ../src/listergrid.cpp ../src/millercolumnsview.cpp
+    ../src/millercolumns.cpp ../src/thumbnails.cpp ../src/vfs.cpp ../src/vfs_local.cpp
+    ../src/clipboardtofile.cpp ../src/folderwatcher.cpp ../src/folderviews.cpp
+    ../src/recentfolders.cpp ../src/command.cpp ../src/sortstate.cpp ../src/atomicfile.cpp)
+target_include_directories(test_sorting PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_sorting PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)
+add_test(NAME Sorting COMMAND test_sorting)
+set_tests_properties(Sorting PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# The real window, so the sort commands are exercised through the command ids
+# the View menu and palette use rather than only through Panel's API.
+add_executable(test_sortcommands test_sortcommands.cpp
+    ${CMAKE_SOURCE_DIR}/src/command.cpp
+    ${CMAKE_SOURCE_DIR}/src/commandpalette.cpp
+    ${CMAKE_SOURCE_DIR}/src/shortcutsheet.cpp
+    ${CMAKE_SOURCE_DIR}/src/dirworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/dirmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/clipboardtofile.cpp
+    ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
+    ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
+    ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
+    ${CMAKE_SOURCE_DIR}/src/filehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
+    ${CMAKE_SOURCE_DIR}/src/temporarycopy.cpp
+    ${CMAKE_SOURCE_DIR}/src/fileshred.cpp
+    ${CMAKE_SOURCE_DIR}/src/flatscan.cpp
+    ${CMAKE_SOURCE_DIR}/src/folderviews.cpp
+    ${CMAKE_SOURCE_DIR}/src/folderwatcher.cpp
+    ${CMAKE_SOURCE_DIR}/src/imagedrop.cpp
+    ${CMAKE_SOURCE_DIR}/src/jobreport.cpp
+    ${CMAKE_SOURCE_DIR}/src/layoutstore.cpp
+    ${CMAKE_SOURCE_DIR}/src/millercolumns.cpp
+    ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
+    ${CMAKE_SOURCE_DIR}/src/shelf.cpp
+    ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/filetask.cpp
+    ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
+    ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
+    ${CMAKE_SOURCE_DIR}/src/listergrid.cpp
+    ${CMAKE_SOURCE_DIR}/src/listerview.cpp
+    ${CMAKE_SOURCE_DIR}/src/listerheader.cpp
+    ${CMAKE_SOURCE_DIR}/src/panel.cpp
+    ${CMAKE_SOURCE_DIR}/src/renamebatch.cpp
+    ${CMAKE_SOURCE_DIR}/src/searchscan.cpp
+    ${CMAKE_SOURCE_DIR}/src/searchtask.cpp
+    ${CMAKE_SOURCE_DIR}/src/settingsmigration.cpp
+    ${CMAKE_SOURCE_DIR}/src/settingsafety.cpp
+    ${CMAKE_SOURCE_DIR}/src/sortstate.cpp
+    ${CMAKE_SOURCE_DIR}/src/shellsession.cpp
+    ${CMAKE_SOURCE_DIR}/src/shellwidget.cpp
+    ${CMAKE_SOURCE_DIR}/src/sshauth.cpp
+    ${CMAKE_SOURCE_DIR}/src/terminallauncher.cpp
+    ${CMAKE_SOURCE_DIR}/src/textdiff.cpp
+    ${CMAKE_SOURCE_DIR}/src/thumbnails.cpp
+    ${CMAKE_SOURCE_DIR}/src/transferplan.cpp
+    ${CMAKE_SOURCE_DIR}/src/treesnapshot.cpp
+    ${CMAKE_SOURCE_DIR}/src/undostack.cpp
+    ${CMAKE_SOURCE_DIR}/src/redo.cpp
+    ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
+    ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
+    ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
+    ${CMAKE_SOURCE_DIR}/src/propertiesbatch.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfolders.cpp
+    ${CMAKE_SOURCE_DIR}/src/remoteuri.cpp
+    ${CMAKE_SOURCE_DIR}/src/operationdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_local.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_archive.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_curl.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_smb.cpp)
+target_include_directories(test_sortcommands PRIVATE ${CMAKE_SOURCE_DIR}/src
+    "${ARCHIVE_INCLUDE_DIR}" "${CURL_INCLUDE_DIR}")
+target_link_libraries(test_sortcommands PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets
+    Qt6::Concurrent Qt6::Test "${ARCHIVE_LIBRARY}" "${CURL_LIBRARY}")
+target_compile_definitions(test_sortcommands PRIVATE LISTISTA_VERSION="test")
+add_test(NAME SortCommands COMMAND test_sortcommands)
+set_tests_properties(SortCommands PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

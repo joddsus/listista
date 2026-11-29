@@ -22,6 +22,10 @@ public:
 
     void setRootUri(const QString &uri);
 
+    // Every column is a DirModel of its own, so a sort has to be handed to all
+    // of them and remembered for columns opened later.
+    void setSort(int column, Qt::SortOrder order);
+
     // The selection in the deepest column that has one. Commands must act on
     // what the Miller browser shows, not on the hidden single-column view.
     QStringList selectedUris() const;
@@ -50,4 +54,7 @@ private:
     QVector<Column> m_columns;
     QString m_rootUri;
     MillerColumns::Navigator m_navigator;
+    // Mirrors DirModel's first column (Name), which is also the default sort.
+    int m_sortColumn = 0;
+    Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
 };

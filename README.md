@@ -50,16 +50,17 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 48 passing off-screen unit tests covering
-the pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
+The current development build has 51 passing off-screen tests covering the
+pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
 MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
-FolderViews, ListerGrid, ShellSession, SshAuth,
+FolderViews, ListerGrid, SortState, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others).
-No interactive GUI tests exist yet.
+No interactive GUI tests exist yet: the newest suite builds the real window
+and drives its commands off-screen, but nothing clicks through the widgets.
 
 ## Building
 
@@ -130,9 +131,12 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 
 ## What works today
 
-- Two panels with sortable columns (Name, Size, Modified), async scanning and
-  an empty state when a folder has nothing in it. Open local folders watch the
-  filesystem and reload themselves when files appear, change or disappear.
+- Two panels sorted by Name, Size or Modified in either direction. The View
+  menu and palette sort both panels in every view, including the icon grids
+  and Miller columns where there is no column header, and the choice is
+  restored at startup. Async scanning and an empty state when a folder has
+  nothing in it. Open local folders watch the filesystem and reload themselves
+  when files appear, change or disappear.
 - Copy, move, new folder, rename, trash (freedesktop trash, created on demand)
   and permanent delete, with a progress dialog and cancel for big operations.
   Further operations queue behind the current one instead of being refused.

@@ -199,6 +199,7 @@ adapted yet.
 | Folder tree | yes | yes | Optional folder tree dock (view.toggleFolderTree) |
 | Details/icons/large icons/thumbnails | yes | all five modes | Details, a 32 px Icon grid, a 64 px Large-icons grid and a 128 px Thumbnails grid (real previews for local files and, in the background, for archive and remote images), plus Miller columns. The two icon grids never decode pictures. Cell geometry lives in `ListerGrid`; covered by `tests/test_listergrid.cpp` and `tests/test_listerrender.cpp` |
 | Remember a folder's view | yes | yes (any of Details, Icons, Large icons, Thumbnails or Miller per folder, forget to return to the default) | `FolderViews` stores `view/mode/<uri>` records and one `view/mode/default`; `view.rememberView`/`view.forgetView` drive it, `setUri()` applies a record on navigation, and the old `ui/iconView`/`view/iconView/<uri>` flags are migrated on read. Covered by `tests/test_folderviews.cpp` |
+| Sort by name, size or modified, either direction | yes | yes (both panels, all five views, from the View menu or palette; last choice restored at startup) | `DirModel` sorts; `SortState` persists `view/sortColumn` and `view/sortOrder`, tolerates hand-written names and validates the column; `Panel` restores the selection and current file across a sort and shows the order in its status line; Miller columns pass the sort to every column model. Covered by `tests/test_sortstate.cpp`, `tests/test_sorting.cpp` and `tests/test_sortcommands.cpp` |
 | Image preview | yes | yes | Keep |
 | Name filter | yes | yes | Keep |
 | Copy/move/mkdir/rename/trash | yes | yes | Keep |
@@ -239,6 +240,11 @@ These are candidates, not a queue dictated by Listi's release schedule. The
 operation queue, trash restore, archive jobs and workspaces listed earlier are
 already present.
 
+0. **Sorting in every view.** (implemented) The View menu and palette sort both
+   panels by name, size or modified, ascending or descending, in all five
+   views; the choice is remembered across restarts and the panel's status line
+   names it. Covered by `tests/test_sortstate.cpp`, `tests/test_sorting.cpp`
+   and `tests/test_sortcommands.cpp`.
 1. **Select files of the same type.** (implemented) Context-menu action
    `selection.sameType` selects every file sharing the current file's extension.
 1a. **Select by pattern.** (implemented) Context-menu/command-palette action

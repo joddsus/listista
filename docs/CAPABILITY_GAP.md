@@ -27,6 +27,7 @@ for the full parity matrix and platform status.
 | Live local folder refresh | yes (file monitoring) | debounced watcher on the open local folder | Closed for local folders; remote/archive refresh manually |
 | Remember a folder's view | yes (Details, Icons, Large icons, Thumbnails or Miller columns; save it for the folder or return it to the default) | Details, Icons, Large icons, Thumbnails and Miller columns can each be remembered per folder (`view.rememberView`) and forgotten to follow the default (`view.forgetView`); the last chosen view becomes the default for unremembered folders, and the old global/per-folder icon flag is still read (as Thumbnails, the look it used to mean) | Closed, tested for all five views |
 | Details / Icons / Large icons / Thumbnails display modes | yes | five panel modes: sortable details list, a 32 px icon grid, a 64 px large-icon grid, and a 128 px Thumbnails grid that decodes real previews for images; Miller columns is the fifth. Icons and Large icons use file-type icons and never read picture data | Closed, tested |
+| Sort order (Name, Size, Modified; either direction) | yes | both panels, all five views, from the View menu or palette; the choice survives a restart | Closed, tested (`tests/test_sortstate.cpp`, `tests/test_sorting.cpp`, `tests/test_sortcommands.cpp`) |
 | Icon-lookup device-open avoidance | Haiku-specific perf | n/a | Not applicable |
 | Move onto itself is a no-op; no folder into itself | yes | preflight `TransferPlan` before every local job | Closed, tested |
 | Symlinks/hard links never followed by delete, empty trash, shred | yes | link-safe removal and unlink-only shred | Closed, tested |
@@ -55,7 +56,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 48 tests.
+  that proves it. The off-screen suite now has 51 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -192,7 +193,89 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Next slice: icon, large-icon and thumbnail displays (29 November 2026)
+## 4. Next slice: sorting from the menu, in every view, and remembered (29 November 2026)
+
+Listi sorts a pane by Name, Size or Modified, in either direction. Listista
+could only sort by clicking the Details column header: a user in the Icon,
+Large-icons, Thumbnails or Miller view had no sort control at all, the status
+line never said how the folder was ordered, and the next start went back to
+Name ascending because nothing remembered the choice. Sorting is a daily,
+every-folder action, more consequential than inverting a selection or opening
+the same folder in the other panel, so it was the highest-value open row. SMB
+and the archive writers are still blocked by libraries, and split sets and
+shredding remain deliberate refusals.
+
+### What it does
+
+- `src/sortstate.h` / `src/sortstate.cpp` (widget-free): `SortState::Column`
+  (Name, Size, Date), `State`, `load()`, names for settings, `describe()` and
+  `indicator()`. The column numbers are pinned to `DirModel::Column` by
+  `static_assert`s so the two enums cannot drift. Settings parsing tolerates
+  `size`, `Size`, `ascending`, `asc`, `0`/`1` and hyphen/underscore spellings;
+  an unknown column or direction falls back to Name ascending instead of
+  failing, so a hand-edited configuration still starts.
+- `DirModel::setSort()` now means exactly "sort this way": it returns early
+  when nothing changes and no longer flips the direction as a side effect.
+  `setSortColumn()` keeps the header's old click semantics (same column flips,
+  a new column keeps the current direction), and the header is connected to
+  it. Reordering emits a model reset, so the view repaints the new order and
+  no stale row index can select a different file afterwards.
+- `Panel::setSort()` / `setSortColumn()` sort the panel's model and every
+  Miller column model; columns opened later inherit the sort. In the flat
+  lister (details and the grids) the selected names and the current file are
+  captured before the sort and restored after it without collapsing a
+  multi-selection, and the status line gains a short
+  indicator such as `size ↓` because the grids have no header to show it.
+- UI: `view.sortName` ("Sort by name"), `view.sortSize` ("Sort by size"),
+  `view.sortModified` ("Sort by modified"), `view.sortAscending` ("Sort
+  ascending") and `view.sortDescending` ("Sort descending") apply to both
+  visible panels. The three key commands always sort ascending; the two
+  direction commands keep whichever key a panel already uses, so the pair can
+  express all six combinations. All five are in the View menu (generated from
+  the command registry) and the command palette, and are rebindable in
+  Preferences. No default shortcut was taken, since every obvious key already
+  means something in the lister.
+- The choice is global and survives a restart: `saveSession()` writes
+  `view/sortColumn` and `view/sortOrder`, and `restoreSession()` applies them
+  before the folders are opened, so the first listing is already sorted. A new
+  tab inherits the panels' current sort, and the details header still works as
+  before for people who use it.
+
+### Verified
+
+- `tests/test_sortstate.cpp` (6 cases): defaults, settings round trip, unknown
+  values falling back, tolerant names and legacy numbers, direction names, and
+  the labels/indicator text.
+- `tests/test_sorting.cpp` (6 cases) against the real `DirModel` and `Panel`
+  off-screen: each key in both directions, an identical sort being a no-op
+  rather than a toggle, a header click flipping the key and a new column
+  keeping the direction, folders staying first, the selection and current file
+  surviving a sort, and the same sorting in a grid. This test caught two real
+  bugs: reordering never reset the model (the view kept the old order and
+  stale row indexes), and restoring the selection with `setCurrentIndex()`
+  collapsed a multi-selection to one row.
+- `tests/test_sortcommands.cpp` (4 cases) inside the real `MainWindow`: a
+  saved size-descending choice is applied to both panels at startup, every
+  command sorts both panels including in Thumbnails/Icons and in Miller's own
+  column models, all five actions are present in the View menu with the View
+  category, and a sort chosen through the commands is written to settings and
+  reapplied after the window is closed and reopened.
+- The full off-screen suite is 51/51, and the built binary was started with
+  `QT_QPA_PLATFORM=offscreen`, an isolated `XDG_CONFIG_HOME` seeded with
+  `view/sortColumn=1`, `view/sortOrder=descending`, two folders and
+  `--screenshot`; it rendered a frame and exited 0.
+
+### Still unverified
+
+- No person clicked the menu: the actions, category, command ids and their
+  effect are asserted in `test_sortcommands.cpp` against the real window, but
+  the popup itself was not opened.
+- The sort is one global choice, not remembered per folder as the display mode
+  is. A per-folder order would be a sensible later slice.
+- Date sorting uses the modification time the backend reports; archive members
+  without a date sort as the oldest.
+
+## 4a. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
 
 Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
 Miller columns — and Listista only had three (Details, one fixed 96 px
@@ -266,7 +349,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4a. Previous slice: remembering a folder's view (29 November 2026)
+## 4b. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -324,7 +407,7 @@ toggles, and each also becomes the default for folders nobody has remembered
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4b. Previous slice: undo of a permanent delete (28 November 2026)
+## 4c. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -391,7 +474,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4c. Earlier slice: redo (28 November 2026)
+## 4d. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -445,7 +528,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4d. Earlier still: undo
+## 4e. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

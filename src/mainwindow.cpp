@@ -1498,7 +1498,7 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("lister.parent"), tr("Go up one level"), tr("Navigation"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      panel->setUri(VfsUri::parentUri(panel->uri()));
+                      panel->goUp();
                       panel->focusLister();
                   }});
 

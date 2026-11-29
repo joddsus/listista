@@ -50,7 +50,7 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 53 passing off-screen tests covering the
+The current development build has 54 passing off-screen tests covering the
 pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
@@ -168,6 +168,9 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   (`Ctrl+Shift+I`) act on the active panel's visible list, including the
   rightmost Miller column; the current filter and hidden-file setting decide
   what they can touch.
+- Back, Forward and Up return to the same file with the same selection. Up also
+  leaves the folder just left current and selected, and Miller columns restore
+  their whole open column stack, not only the top folder.
 - Flat View lists a local folder tree recursively with relative paths;
   “Recent folders…” revisits earlier locations per panel.
 - Command palette, shortcut sheet, menus and toolbar all generated from one

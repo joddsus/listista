@@ -191,7 +191,8 @@ adapted yet.
 | Area | Listi 0.31.1 | Listista | Next step |
 |---|---|---|---|
 | Two panels, source/destination roles | yes | yes | Keep |
-| Editable paths, back/forward, refresh | yes | yes | Keep |
+| Editable paths, back/forward, refresh | yes | yes | Keep; Back and Forward also return to the same file, selection and Miller column stack (`tests/test_navigationhistory.cpp`) |
+| Back/forward restore the cursor and selection; Up selects the folder just left | yes | yes (all five views, per panel) | `Panel` history entries store the current name, selected names and open Miller URIs; restoration waits for the real folder load and uses `NoUpdate`/`EnsureVisible` so a multi-selection survives. `Panel::goUp()` selects the child, and Miller columns rebuild the remembered column path and focus its rightmost column. Covered by `tests/test_navigationhistory.cpp` |
 | Places, saved locations | yes | yes | Bookmarks add/remove/rename; volumes and home |
 | Workspaces (Einn/Askr/Tvískipt/Smiðja) | yes | yes | Four named layouts over panels, folder tree and Places; Tvískipt keeps tall panels, Smiðja adds previews |
 | Workspace settings compatibility | yes | yes | Numeric and ASCII workspace ids, the legacy `ui/singlePanel` flag, and old `view.*` key bindings all load |
@@ -253,6 +254,12 @@ already present.
    Toggle, same-type and select-by-pattern now use that same visible column.
    Covered by `tests/test_selectionstate.cpp` and
    `tests/test_selectioncommands.cpp`.
+0b. **Navigation cursor restoration.** (implemented) `lister.historyBack`,
+   `lister.historyForward` and `lister.parent` now restore the current file and
+   selected names after the target folder finishes loading. Up also selects
+   the folder just left. Each panel keeps its own history state, and Miller
+   columns rebuild their open column path and focus the rightmost column.
+   Covered by `tests/test_navigationhistory.cpp`.
 1. **Select files of the same type.** (implemented) Context-menu action
    `selection.sameType` selects every file sharing the current file's extension.
 1a. **Select by pattern.** (implemented) Context-menu/command-palette action

@@ -36,7 +36,7 @@ Last updated: 2026-11-29.
 - [x] Report trash failures per file and restore by recorded original path.
 - [x] Per-job conflict mode; atomic replacement without a missing-name window;
   cancellable search with truthful result status; remote upload conflicts.
-- [x] Document all of it in `docs/SAFETY_FIXES.md`; 36 off-screen tests passed at that point (53 now).
+- [x] Document all of it in `docs/SAFETY_FIXES.md`; 36 off-screen tests passed at that point (54 now).
 
 ## Continues
 
@@ -54,6 +54,11 @@ Last updated: 2026-11-29.
   including Miller's rightmost column, and make the older toggle/same-type/
   pattern commands use that same column. Covered by
   `tests/test_selectionstate.cpp` and `tests/test_selectioncommands.cpp`.
+- [x] Make Back, Forward and Up restore the cursor and selection, and make Up
+  leave the folder just left current and selected. Each panel's history keeps
+  its own state; Miller columns remember and rebuild the whole open column
+  stack and give its rightmost column focus after a jump. Covered by
+  `tests/test_navigationhistory.cpp`.
 - [x] Add a per-panel shell dock: `view.toggleShell` keeps one command line and
   transcript per panel, follows the panel's local folder, and floats as a dock.
   `ShellSession` tracks a literal `cd` and passes a `cd` that needs shell

@@ -6,6 +6,7 @@
 #include "selectionstate.h"
 #include "vfs.h"
 
+#include <QAbstractItemView>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QLabel>
@@ -159,6 +160,60 @@ QString MillerColumnsView::currentName() const
     return QString();
 }
 
+QStringList MillerColumnsView::openUris() const
+{
+    QStringList uris;
+    uris.reserve(m_columns.size());
+    for (const Column &column : m_columns)
+        uris.append(column.uri);
+    return uris;
+}
+
+void MillerColumnsView::restorePath(const QStringList &uris)
+{
+    if (uris.isEmpty() || openUris() == uris)
+        return;
+
+    // Back can return to a folder with fewer columns than are open now, so
+    // rebuild from the remembered root instead of only appending to the stack.
+    m_rootUri = uris.first();
+    m_navigator.setRoot(m_rootUri);
+    rebuild();
+
+    for (int i = 1; i < uris.size(); ++i) {
+        if (i - 1 >= m_columns.size())
+            break;
+        navigate(i - 1, vfsLeafName(uris.at(i)));
+    }
+}
+
+void MillerColumnsView::restoreSelection(const QString &currentName,
+                                         const QStringList &selectedNames)
+{
+    Column *column = activeColumn();
+    if (!column || !column->model || !column->view || !column->view->selectionModel())
+        return;
+
+    QItemSelectionModel *selection = column->view->selectionModel();
+    selection->clearSelection();
+    for (const QString &name : selectedNames) {
+        const int row = column->model->indexOf(name);
+        if (row >= 0)
+            selection->select(column->model->index(row, 0), QItemSelectionModel::Select);
+    }
+
+    if (!currentName.isEmpty()) {
+        const int row = column->model->indexOf(currentName);
+        if (row >= 0) {
+            const QModelIndex index = column->model->index(row, 0);
+            selection->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+            column->view->scrollTo(index, QAbstractItemView::EnsureVisible);
+        }
+    }
+
+    emit selectionChanged();
+}
+
 void MillerColumnsView::setRootUri(const QString &uri)
 {
     if (uri == m_rootUri && !m_columns.isEmpty())
@@ -206,6 +261,10 @@ void MillerColumnsView::addColumn(const QString &uri)
     column.view->setMaximumWidth(260);
 
     const int index = m_columns.size();
+    connect(column.model, &DirModel::loaded, this, [this, index](int count) {
+        if (count > 0 && index == m_columns.size() - 1)
+            emit visibleListingLoaded();
+    });
     connect(column.view, &ListerView::itemActivated, this, [this, index](const QModelIndex &) {
         if (index < 0 || index >= m_columns.size())
             return;

@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <QWidget>
 
 #include "folderviews.h"
@@ -80,6 +81,9 @@ public:
     bool canGoForward() const;
     void goBack();
     void goForward();
+    // Up is also a place the user came from: entering the parent folder puts
+    // the cursor back on the folder that was just left.
+    void goUp();
     QStringList recentFolders(int maxEntries = 12) const;
 
     static QString displayFor(const QString &uri);
@@ -97,6 +101,22 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    // What the user was looking at in one folder. History keeps this per
+    // entry, so Back and Forward return to the same file, not just the path.
+    struct ListingState {
+        QString currentName;
+        QStringList selectedNames;
+        // The open Miller columns, root first. Empty for the flat views.
+        QStringList millerPath;
+    };
+
+    struct HistoryEntry : ListingState {
+        QString uri;
+    };
+
+    void navigateTo(const QString &uri, const ListingState *restore = nullptr);
+    void captureHistoryState();
+    void restorePendingState();
     void recordHistory(const QString &uri);
     void updateWatchPath();
     void updateStatus();
@@ -118,9 +138,12 @@ private:
     QLabel *m_status = nullptr;
     bool m_active = false;
 
-    QStringList m_history;
+    QVector<HistoryEntry> m_history;
     int m_historyIndex = -1;
     bool m_navigatingHistory = false;
+    bool m_hasPendingRestore = false;
+    QString m_pendingUri;
+    ListingState m_pendingState;
     bool m_syncingMiller = false;
     FolderWatcher *m_watcher = nullptr;
 };

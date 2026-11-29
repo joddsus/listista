@@ -36,6 +36,11 @@ public:
     QStringList selectedNames() const;
     QString currentName() const;
 
+    // Navigation history remembers the whole column stack, not only its root.
+    QStringList openUris() const;
+    void restorePath(const QStringList &uris);
+    void restoreSelection(const QString &currentName, const QStringList &selectedNames);
+
     // "The visible list" in Miller columns is the rightmost column, where the
     // user is reading and selecting. All/None/Invert act there rather than on
     // every open column at once.
@@ -56,6 +61,9 @@ signals:
     // The panel's status line follows the selection in whichever column has
     // one, even though the hidden single-column view knows nothing about it.
     void selectionChanged();
+    // The rightmost column has rows, so a pending history restore can now put
+    // its cursor and selection back.
+    void visibleListingLoaded();
 
 private:
     struct Column {

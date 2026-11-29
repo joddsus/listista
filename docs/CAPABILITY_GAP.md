@@ -29,6 +29,7 @@ for the full parity matrix and platform status.
 | Details / Icons / Large icons / Thumbnails display modes | yes | five panel modes: sortable details list, a 32 px icon grid, a 64 px large-icon grid, and a 128 px Thumbnails grid that decodes real previews for images; Miller columns is the fifth. Icons and Large icons use file-type icons and never read picture data | Closed, tested |
 | Sort order (Name, Size, Modified; either direction) | yes | both panels, all five views, from the View menu or palette; the choice survives a restart | Closed, tested (`tests/test_sortstate.cpp`, `tests/test_sorting.cpp`, `tests/test_sortcommands.cpp`) |
 | All / None / Invert selection over the visible list | yes | Select all (Ctrl+A), Select none (Ctrl+Shift+A) and Invert selection (Ctrl+Shift+I) act on the active panel's visible list, including the rightmost Miller column; filtered and hidden entries never join | Closed, tested (`tests/test_selectionstate.cpp`, `tests/test_selectioncommands.cpp`) |
+| Back / Forward / Up returns to the same file and selection | yes | every history entry stores the current name, the selected names and the open Miller columns; Back and Forward restore them after the folder loads, and Up selects the folder that was just left | Closed, tested (`tests/test_navigationhistory.cpp`) |
 | Icon-lookup device-open avoidance | Haiku-specific perf | n/a | Not applicable |
 | Move onto itself is a no-op; no folder into itself | yes | preflight `TransferPlan` before every local job | Closed, tested |
 | Symlinks/hard links never followed by delete, empty trash, shred | yes | link-safe removal and unlink-only shred | Closed, tested |
@@ -57,7 +58,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 53 tests.
+  that proves it. The off-screen suite now has 54 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -194,7 +195,79 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Current slice: All, None and Invert on the visible list (29 November 2026)
+## 4. Current slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
+
+The audit left navigation restoration, the unsplit status summary and
+all-column Miller selection as candidates. Reading the source changed the
+first one from "navigation history is missing" to a narrower, real gap:
+`lister.historyBack`, `lister.historyForward` and `lister.parent` already
+existed, but `Panel::goBack()` and `goForward()` only called `m_model->setUri()`
+on the target, and `lister.parent` only called `setUri(VfsUri::parentUri(...))`.
+No current row or selected name was stored anywhere, so every trip out of a
+folder and back dropped the user at the top of the listing with nothing
+selected. That is a daily action, and the loss changes the target of every
+following copy, move, rename, trash or properties command. The status summary
+is only text, and Miller all-column selection is a niche command whose action
+on several folders at once is ambiguous, so cursor restoration beat both. The
+archive writers and SMB are still blocked by libraries; split-set editing and
+shredding remain deliberate refusals.
+
+### What it does
+
+- `Panel` history entries now carry a `ListingState`: the current file's name,
+the selected names, and the open Miller column URIs. The state is captured
+before leaving a folder, so it describes the folder being left rather than the
+target. `setUri()`, `goBack()`, `goForward()` and the new `Panel::goUp()` all
+use that capture.
+- Restoration waits for the destination's real `DirModel::loaded(count > 0)`
+signal instead of the empty signal that starts a scan. It refuses a result for
+a different URI, then selects the saved names with `NoUpdate` and sets the
+current row with `EnsureVisible`, so a multi-selection stays a multi-selection
+and the saved row is scrolled into view. A file that disappeared meanwhile is
+simply not restored; nothing else in the folder is selected by accident.
+- Back and Forward copy the target history entry, navigate with it as the
+pending restore, and no longer record a second history entry for the jump. The
+same change updates the Miller root and folder watcher on history navigation,
+which previously kept watching the folder that was left.
+- Up computes the parent, leaves the child folder current and selected, and
+focuses the visible lister. In Miller columns it also collapses the open column
+stack to the parent, so Up does not leave deeper columns pointing at a folder
+the panel has left.
+- Miller columns expose `openUris()`, `restorePath()` and `restoreSelection()`.
+A history jump rebuilds the remembered root-plus-column path, then restores the
+rightmost column's cursor and selection and gives that column keyboard focus.
+The flat views restore their single list directly.
+- Navigation history remains session-only, exactly like the existing Back and
+Forward commands; no new setting was invented for it.
+
+### Verified
+
+- `tests/test_navigationhistory.cpp` (4 real-window cases): Back restores the
+current row, a two-file selection and lister focus; Forward restores them again;
+Up returns to the parent with the child folder current and selected; two panels
+keep independent history and rows while commands follow the active panel; and
+Miller columns restore a two-column path, the deep selection and focus, then
+collapse on Up. The test drives the same command ids and real widgets as the
+menus.
+- The full off-screen suite is **54/54**, with no skips or disabled tests.
+- The built binary was started with `QT_QPA_PLATFORM=offscreen`, an isolated
+`XDG_CONFIG_HOME`, a folder `/tmp/listista-nav-demo/root/alpha`, and
+`--screenshot` with `LISTER_SCREENSHOT_COMMAND=lister.parent`. The captured
+frame showed the parent folder with the `alpha` row highlighted and exited 0.
+
+### Still unverified
+
+- No person clicked the toolbar, menu or shortcuts: the commands, history
+entries and restoration are asserted against the real window, but the popup
+and toolbar buttons were not clicked.
+- History is not saved across a restart. A fresh process starts a fresh history,
+so there is nothing to restore until the user navigates during that session.
+- The status summary still does not split files, folders, links and unreadable
+entries into Listi's separate counts.
+- Miller selection commands still act on the rightmost column only, not on every
+open column at once.
+
+## 4a. Previous slice: All, None and Invert on the visible list (29 November 2026)
 
 The remaining candidates in the audit were quick filtering, navigation history
 with cursor restoration, the hidden-files toggle and multi-file selection
@@ -207,9 +280,9 @@ clicking, Space, same type and select-by-pattern. A user could not clear a
 large selection in one action or turn it inside out, and therefore could not
 say "everything except these" for copy, move, trash, properties or compress.
 That changes what every selection-based command can do, in every folder, every
-day. Cursor restoration after Back/Forward was the runner-up, but Listi does
-not document it and it changes one navigation detail rather than what a
-selection can express. The archive writers and SMB are still blocked by
+day. Cursor restoration after Back/Forward was the runner-up, but at that point
+it changed one navigation detail rather than what a selection can express. The
+archive writers and SMB are still blocked by
 libraries; split-set editing and shredding remain deliberate refusals.
 
 ### What it does
@@ -259,7 +332,7 @@ libraries; split-set editing and shredding remain deliberate refusals.
   work in Miller columns and act on the rightmost column; same-type and toggle
   use that same column; Ctrl+A goes to the focused lister; and all three
   actions are in the Selection menu with the Selection category.
-- The full off-screen suite is **53/53**, with no skips or disabled tests.
+- The full off-screen suite was **53/53** at that point, with no skips or disabled tests.
 - The built binary was started with `QT_QPA_PLATFORM=offscreen`, an isolated
   `XDG_CONFIG_HOME` seeded with `view/showHidden=false`, a folder of four
   visible files plus one dotfile, and `--screenshot` with
@@ -280,7 +353,7 @@ libraries; split-set editing and shredding remain deliberate refusals.
   does not split files, folders, links and unreadable entries into Listi's
   separate counts.
 
-## 4a. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
+## 4b. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
 
 Listi sorts a pane by Name, Size or Modified, in either direction. Listista
 could only sort by clicking the Details column header: a user in the Icon,
@@ -361,7 +434,7 @@ shredding remain deliberate refusals.
 - Date sorting uses the modification time the backend reports; archive members
   without a date sort as the oldest.
 
-## 4b. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
+## 4c. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
 
 Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
 Miller columns — and Listista only had three (Details, one fixed 96 px
@@ -435,7 +508,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4c. Previous slice: remembering a folder's view (29 November 2026)
+## 4d. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -493,7 +566,7 @@ toggles, and each also becomes the default for folders nobody has remembered
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4d. Previous slice: undo of a permanent delete (28 November 2026)
+## 4e. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -560,7 +633,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4e. Earlier slice: redo (28 November 2026)
+## 4f. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -614,7 +687,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4f. Earlier still: undo
+## 4g. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

@@ -106,7 +106,11 @@ Panel::Panel(QWidget *parent)
         recordHistory(uri);
         emit uriChanged(uri);
     });
-    connect(m_model, &DirModel::loaded, this, [this](int) { updateStatus(); });
+    connect(m_model, &DirModel::loaded, this, [this](int count) {
+        if (count > 0)
+            restorePendingState();
+        updateStatus();
+    });
     connect(m_model, &DirModel::loadFailed, this, [this](const QString &error) {
         m_status->setText(error);
     });
@@ -149,6 +153,12 @@ Panel::Panel(QWidget *parent)
     connect(m_miller, &MillerColumnsView::selectionChanged, this, [this]() {
         updateStatus();
         updatePreview();
+    });
+    connect(m_miller, &MillerColumnsView::visibleListingLoaded, this, [this]() {
+        if (m_hasPendingRestore) {
+            restorePendingState();
+            updateStatus();
+        }
     });
 
     // A lister with nothing in it should say so, not look broken.
@@ -197,6 +207,20 @@ QString Panel::uri() const
 
 void Panel::setUri(const QString &uri)
 {
+    captureHistoryState();
+    navigateTo(uri);
+}
+
+void Panel::navigateTo(const QString &uri, const ListingState *restore)
+{
+    // The restore is armed before the model clears: DirModel reports an empty
+    // load immediately and the real rows asynchronously, so restoring has to
+    // wait for the load that actually has the remembered names.
+    m_hasPendingRestore = restore != nullptr;
+    m_pendingUri = uri;
+    if (restore)
+        m_pendingState = *restore;
+
     m_model->setUri(uri);
     updateWatchPath();
     if (m_miller && !m_syncingMiller)
@@ -470,9 +494,14 @@ void Panel::focusPathBar()
 
 void Panel::focusLister()
 {
-    m_view->setFocus(Qt::OtherFocusReason);
-    if (!m_view->currentIndex().isValid() && m_model->rowCount() > 0)
-        m_view->setCurrentIndex(m_model->index(0, 0));
+    // In Miller mode the hidden single-column view must not take the focus;
+    // the rightmost column is where the user is reading and selecting.
+    ListerView *view = visibleListView();
+    if (!view)
+        return;
+    view->setFocus(Qt::OtherFocusReason);
+    if (!view->currentIndex().isValid() && view->model() && view->model()->rowCount() > 0)
+        view->setCurrentIndex(view->model()->index(0, 0));
 }
 
 void Panel::focusFilterBar()
@@ -498,14 +527,116 @@ void Panel::recordHistory(const QString &uri)
     if (m_navigatingHistory)
         return;
 
-    if (m_historyIndex >= 0 && m_history.value(m_historyIndex) == uri)
+    if (m_historyIndex >= 0 && m_history.value(m_historyIndex).uri == uri)
         return;
 
     while (m_history.size() > m_historyIndex + 1)
         m_history.removeLast();
 
-    m_history.append(uri);
+    HistoryEntry entry;
+    entry.uri = uri;
+    m_history.append(entry);
     m_historyIndex = m_history.size() - 1;
+}
+
+void Panel::captureHistoryState()
+{
+    if (m_historyIndex < 0 || m_historyIndex >= m_history.size())
+        return;
+
+    HistoryEntry &entry = m_history[m_historyIndex];
+    if (entry.uri != uri())
+        return;
+
+    entry.currentName = currentName();
+    entry.selectedNames = selection();
+    entry.millerPath.clear();
+    if (millerView() && m_miller)
+        entry.millerPath = m_miller->openUris();
+}
+
+void Panel::restorePendingState()
+{
+    if (!m_hasPendingRestore)
+        return;
+
+    if (m_model->uri() != m_pendingUri) {
+        m_hasPendingRestore = false;
+        return;
+    }
+
+    if (millerView()) {
+        const QStringList &path = m_pendingState.millerPath;
+        if (m_miller && !path.isEmpty() && m_miller->openUris() != path) {
+            m_miller->restorePath(path);
+            if (m_miller->openUris() != path)
+                return;
+        }
+
+        // Columns load independently; wait for the rightmost one before
+        // putting the cursor back into it.
+        if (!m_miller || m_miller->visibleRowCount() == 0)
+            return;
+
+        m_miller->restoreSelection(m_pendingState.currentName,
+                                   m_pendingState.selectedNames);
+        // The command focused the panel before its asynchronous restore, so
+        // focus the rightmost column that actually holds the restored cursor.
+        if (ListerView *visible = m_miller->visibleListView())
+            visible->setFocus(Qt::OtherFocusReason);
+        m_hasPendingRestore = false;
+
+        if (m_historyIndex >= 0 && m_historyIndex < m_history.size()
+            && m_history.at(m_historyIndex).uri == uri()) {
+            HistoryEntry &entry = m_history[m_historyIndex];
+            entry.currentName = m_pendingState.currentName;
+            entry.selectedNames = m_pendingState.selectedNames;
+            entry.millerPath = m_pendingState.millerPath;
+        }
+
+        updatePreview();
+        return;
+    }
+
+    // The empty signal that starts every scan is not the folder's final state;
+    // leave the restore armed until real rows arrive.
+    if (m_model->rowCount() == 0)
+        return;
+
+    QItemSelectionModel *selectionModel = m_view->selectionModel();
+    if (!selectionModel)
+        return;
+
+    selectionModel->clearSelection();
+    for (const QString &name : m_pendingState.selectedNames) {
+        const int row = m_model->indexOf(name);
+        if (row >= 0)
+            selectionModel->select(m_model->index(row, 0), QItemSelectionModel::Select);
+    }
+
+    if (!m_pendingState.currentName.isEmpty()) {
+        const int row = m_model->indexOf(m_pendingState.currentName);
+        if (row >= 0) {
+            const QModelIndex index = m_model->index(row, 0);
+            selectionModel->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+            m_view->scrollTo(index, QAbstractItemView::EnsureVisible);
+        }
+    }
+
+    m_hasPendingRestore = false;
+
+    // The freshly recorded entry stands for the folder the user returned to,
+    // so the cursor and selection just restored are also what Back/Forward
+    // should find there next time.
+    if (m_historyIndex >= 0 && m_historyIndex < m_history.size()
+        && m_history.at(m_historyIndex).uri == uri()) {
+        HistoryEntry &entry = m_history[m_historyIndex];
+        entry.currentName = m_pendingState.currentName;
+        entry.selectedNames = m_pendingState.selectedNames;
+        entry.millerPath = m_pendingState.millerPath;
+    }
+
+    updatePreview();
 }
 
 bool Panel::canGoBack() const
@@ -572,7 +703,11 @@ void Panel::updateEmptyState()
 
 QStringList Panel::recentFolders(int maxEntries) const
 {
-    return RecentFolders::mostRecent(m_history, maxEntries, uri());
+    QStringList uris;
+    uris.reserve(m_history.size());
+    for (const HistoryEntry &entry : m_history)
+        uris.append(entry.uri);
+    return RecentFolders::mostRecent(uris, maxEntries, uri());
 }
 
 void Panel::goBack()
@@ -580,9 +715,13 @@ void Panel::goBack()
     if (!canGoBack())
         return;
 
+    captureHistoryState();
+    const int target = m_historyIndex - 1;
+    const HistoryEntry entry = m_history.at(target);
+
     m_navigatingHistory = true;
-    --m_historyIndex;
-    m_model->setUri(m_history.at(m_historyIndex));
+    m_historyIndex = target;
+    navigateTo(entry.uri, &entry);
     m_navigatingHistory = false;
 }
 
@@ -591,10 +730,37 @@ void Panel::goForward()
     if (!canGoForward())
         return;
 
+    captureHistoryState();
+    const int target = m_historyIndex + 1;
+    const HistoryEntry entry = m_history.at(target);
+
     m_navigatingHistory = true;
-    ++m_historyIndex;
-    m_model->setUri(m_history.at(m_historyIndex));
+    m_historyIndex = target;
+    navigateTo(entry.uri, &entry);
     m_navigatingHistory = false;
+}
+
+void Panel::goUp()
+{
+    const QString current = uri();
+    const QString parent = VfsUri::parentUri(current);
+    if (parent.isEmpty() || parent == current)
+        return;
+
+    captureHistoryState();
+
+    const bool wasMiller = millerView();
+    ListingState restore;
+    restore.currentName = vfsLeafName(current);
+    restore.selectedNames = QStringList{restore.currentName};
+    if (wasMiller)
+        restore.millerPath = QStringList{parent};
+    navigateTo(parent, &restore);
+
+    // Going up leaves any deeper Miller columns behind; collapse them even
+    // when the parent is already the root column's folder.
+    if (wasMiller && millerView() && m_miller)
+        m_miller->restorePath(QStringList{parent});
 }
 
 void Panel::updateStatus()

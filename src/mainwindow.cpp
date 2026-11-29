@@ -61,7 +61,15 @@
 #include <QDirIterator>
 #include <QKeySequenceEdit>
 #include <QTableWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QHeaderView>
+#include <QPalette>
+
+#include <algorithm>
+#include <QLabel>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTextEdit>
@@ -3172,6 +3180,9 @@ void MainWindow::registerCommands()
                         });
                   }});
 
+    registry.add({QStringLiteral("file.recoveryBin"), tr("Deleted files…"), tr("Files"),
+                  [this](CommandContext &) { showRecoveryBin(); }});
+
     registry.add({QStringLiteral("file.emptyRecovery"), tr("Empty deleted files"), tr("Files"),
                   [this](CommandContext &) {
                       const int count = RecoveryBin::storedCount();
@@ -3838,6 +3849,119 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
     }
 
     runTransfer(items, to->uri(), moveFiles);
+}
+
+// The undo journal only lives for this session, so a delete from an earlier run
+// is reachable through its records in the bin instead. Everything shown here is
+// read from disk, with the same shape check the journal uses when restoring.
+void MainWindow::showRecoveryBin()
+{
+    const QVector<RecoveryBin::StoredEntry> entries = RecoveryBin::list();
+    if (entries.isEmpty()) {
+        QMessageBox::information(this, tr("Deleted files"),
+                                 tr("The recovery bin is empty.\n\nItems land here when a "
+                                    "folder has no trash and you delete them, or when you "
+                                    "empty the trash."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Deleted files"));
+    dialog.resize(760, 420);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *intro = new QLabel(
+        tr("These entries are still on disk. Restoring puts one back where it came from, if "
+           "that name is free and the entry has not changed here. \"Empty deleted files\" "
+           "removes them for good."),
+        &dialog);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    auto *tree = new QTreeWidget(&dialog);
+    tree->setColumnCount(4);
+    tree->setHeaderLabels({tr("Name"), tr("Deleted from"), tr("Size"), tr("Status")});
+    tree->setRootIsDecorated(false);
+    tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    tree->setSelectionBehavior(QAbstractItemView::SelectRows);
+
+    for (int i = 0; i < entries.size(); ++i) {
+        const RecoveryBin::StoredEntry &entry = entries.at(i);
+        auto *row = new QTreeWidgetItem(tree);
+        row->setText(0, entry.name);
+        row->setText(1, entry.restorable
+                            ? QFileInfo(entry.item.originalPath).absolutePath()
+                            : tr("(unknown)"));
+        row->setText(2, tr("%1 KiB").arg((entry.bytes + 1023) / 1024));
+        row->setText(3, entry.restorable ? tr("Ready") : entry.problem);
+        row->setToolTip(1, entry.restorable ? entry.item.originalPath : entry.problem);
+        row->setData(0, Qt::UserRole, i);
+        if (!entry.restorable)
+            row->setForeground(0, palette().color(QPalette::Disabled, QPalette::Text));
+    }
+    tree->resizeColumnToContents(0);
+    tree->resizeColumnToContents(2);
+    layout->addWidget(tree, 1);
+
+    auto *buttons = new QDialogButtonBox(&dialog);
+    auto *restoreButton = buttons->addButton(tr("Restore selected"), QDialogButtonBox::AcceptRole);
+    buttons->addButton(QDialogButtonBox::Close);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(restoreButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    QList<QTreeWidgetItem *> selected = tree->selectedItems();
+    if (selected.isEmpty()) {
+        statusBar()->showMessage(tr("Select an entry to restore first."), 4000);
+        return;
+    }
+
+    // Deepest original path first, so a nested entry never lands before the
+    // folder that should hold it.
+    QVector<RecoveryBin::Item> wanted;
+    QStringList refused;
+    for (QTreeWidgetItem *row : selected) {
+        const int index = row->data(0, Qt::UserRole).toInt();
+        if (index < 0 || index >= entries.size())
+            continue;
+        const RecoveryBin::StoredEntry &entry = entries.at(index);
+        if (!entry.restorable) {
+            refused.append(tr("%1: %2").arg(entry.name, entry.problem));
+            continue;
+        }
+        wanted.append(entry.item);
+    }
+    std::sort(wanted.begin(), wanted.end(), [](const RecoveryBin::Item &a,
+                                               const RecoveryBin::Item &b) {
+        return a.originalPath.size() > b.originalPath.size();
+    });
+
+    int restored = 0;
+    QStringList failures = refused;
+    for (const RecoveryBin::Item &item : wanted) {
+        QString failure;
+        if (RecoveryBin::restore(item, &failure, FileOps::Progress())) {
+            ++restored;
+            continue;
+        }
+        failures.append(failure.isEmpty()
+                            ? tr("%1 could not be restored.").arg(QFileInfo(item.originalPath).fileName())
+                            : failure);
+    }
+
+    refreshBoth();
+    if (!failures.isEmpty()) {
+        QMessageBox::warning(this, tr("Deleted files"),
+                             tr("%1 entry(s) were restored; these were left in the bin:\n\n%2")
+                                 .arg(restored)
+                                 .arg(failures.join(QLatin1Char('\n'))));
+    } else {
+        statusBar()->showMessage(tr("Restored %1 entry(s) from the recovery bin.").arg(restored),
+                                 6000);
+    }
 }
 
 bool MainWindow::undoLast(QString *error)

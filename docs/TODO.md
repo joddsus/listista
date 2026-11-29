@@ -106,7 +106,12 @@ Last updated: 2026-11-28.
   `file.emptyRecovery` ("Empty deleted files") frees the space. Preflight
   refusals leave everything untouched, a mid-way failure keeps the entries it
   could not take, and remote/archive deletes plus shredding stay permanent by
-  design (`tests/test_recoverybin.cpp`, `tests/test_redo.cpp`).
+  design (`tests/test_recoverybin.cpp`, `tests/test_redo.cpp`). Each stored
+  entry keeps a sidecar record (original path, shape), so `file.recoveryBin`
+  ("Deleted files…") lists the bin from disk and restores entries deleted
+  before a restart, with the same shape checks and refusals; an entry without a
+  record is shown as unrestorable and an already-restored entry counts as
+  success.
 - [x] Add redo: every undone operation can be repeated from its journal entry
   (`edit.redo`, Ctrl+Shift+Z or Ctrl+Y). Redo preflights sources and free
   destinations, reuses the verified transfer paths for archives and servers,

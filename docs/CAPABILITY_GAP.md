@@ -18,7 +18,7 @@ for the full parity matrix and platform status.
 | Undo of a move between two archives/servers | yes (implied) | reads the destination copy back, checks the digest recorded at move time (SHA-256 for a file, a sorted manifest hash for a folder), uploads it back with read-back verification and removes the destination copy; refuses when the copy changed or the original name is taken | Closed, tested |
 | Undo of a move out of an archive/server | yes (implied) | checks the local copy against its fingerprint, puts it back through the verified upload path and removes the local copy; refuses if the copy changed or the name is taken again | Closed, tested |
 | Undo of an upload into an archive/server | yes (implied) | reads each uploaded copy back, checks the SHA-256 recorded at upload time, restores moved files and empty folders atomically, then removes the uploaded copy | Closed, tested |
-| Undo of a permanent delete / emptied trash | yes (implied) | a local permanent delete and `Empty trash` move the entries into a per-session recovery bin under the data folder (a rename, or a verified copy across filesystems) and record where they came from plus their shape, so Undo puts them back, Redo deletes them again, and `Empty deleted files` finally frees the space | Closed, tested; remote/archive permanent deletes stay permanent |
+| Undo of a permanent delete / emptied trash | yes (implied) | a local permanent delete and `Empty trash` move the entries into a per-session recovery bin under the data folder (a rename, or a verified copy across filesystems) and write a record beside each entry with its original path and shape, so Undo puts them back, Redo deletes them again, `Deleted files…` browses and restores them even after a restart, and `Empty deleted files` finally frees the space | Closed, tested; remote/archive permanent deletes stay permanent |
 | Content (full-text) search | name/ext/size/date filters | optional search inside text files, on a worker thread (local files only) | Closed, tested (beyond Listi) |
 | Search inside archives and remote folders | recursive search in the current folder | the same name/extension/size/date filters walk the archive or server through the VFS, on a worker thread with Cancel; a result opens in the panel | Closed, tested; content search stays local-only |
 | Search, checksums and duplicate finding never block the window | file scans are short and UI-driven | `SearchScan`/`SearchTask`, `FileHash` jobs and `DuplicateFinder` run on `QtConcurrent` with progress, Cancel and partial results | Closed, tested |
@@ -111,9 +111,16 @@ Notes:
   that is occupied again, and treats an entry that is already back as done so a
   retried undo cannot get stuck. `file.emptyRecovery` ("Empty deleted files") is
   the only thing that really frees the space; it covers every session's bin,
-  including ones left by earlier runs. A remote or archive entry has no local
-  bin, so such a delete stays permanent and is not journaled. Shredding also
-  stays permanent by definition.
+  including ones left by earlier runs. The journal is session-only, so each
+  stored entry also carries a small record beside it (original path, shape,
+  whether it was copied) and `file.recoveryBin` ("Deleted files…", Files menu
+  and palette) lists the bin straight from disk: a delete from yesterday can be
+  restored without the journal, with the same shape check and the same honest
+  refusals. An entry whose record is missing or whose original name is taken is
+  listed and explained instead of being guessed at; an entry already back is
+  not listed, and restoring it again counts as success rather than a failure. A
+  remote or archive entry has no local bin, so such a delete stays permanent and
+  is not journaled. Shredding also stays permanent by definition.
 - Uploads are undoable. An upload records where each file and folder came
   from, where it went and the SHA-256 of every file. `edit.undo` reads the
   copies back on a worker thread, refuses the whole undo if a copy changed or
@@ -213,11 +220,14 @@ it reuses the journal and redo machinery that already exists.
   shortcut sheet) are the three entry points. Undo/Redo for a delete run on the
   same worker as the other transfers. `Empty trash` also removes the matching
   `.trashinfo` records, so the trash listing stays truthful.
-- Tests: `tests/test_recoverybin.cpp` (18 cases: file, tree with empty folder
+- Tests: `tests/test_recoverybin.cpp` (22 cases: file, tree with empty folder
   and link, duplicate names, nested selection, missing path, bin inside the
   bin, bin that is a file, a mid-way failure, restore, idempotent restore,
-  changed copy, occupied original, vanished item, recreated parent, purge) and
-  two delete cases in `tests/test_redo.cpp`.
+  changed copy, occupied original, vanished item, recreated parent, listing with
+  its original location, listing an entry with a missing record, refusing a
+  listed entry that changed, not listing an entry that is already back, purge)
+  and two delete cases in `tests/test_redo.cpp`. The listing is read from disk
+  exactly as a fresh process would, so the restart path is the tested path.
 
 ### Still unverified
 

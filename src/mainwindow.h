@@ -119,6 +119,9 @@ private:
     // Repeats the operation at the top of the redo branch. Uploads and moves
     // between archives/servers go through redoLast's worker path in edit.redo.
     bool redoLast(QString *error = nullptr);
+    // Browses and restores entries the recovery bin still holds, including
+    // those deleted before a restart (their records live next to the data).
+    void showRecoveryBin();
     // The undo body, split out so the journal entry can be put back when it
     // cannot be reversed.
     bool applyUndo(const UndoStack::Entry &entry, QString *error);

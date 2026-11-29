@@ -29,6 +29,10 @@ private slots:
     void restoreRefusesWhenTheOriginalPathIsTaken();
     void restoreRefusesWhenTheItemIsGone();
     void restoreCreatesAMissingParentFolder();
+    void listsWhatWasStoredWithItsOriginalLocation();
+    void listsAnEntryWhoseRecordIsMissingAsNotRestorable();
+    void refusesToRestoreAListedEntryThatChanged();
+    void doesNotListAnEntryThatIsAlreadyBack();
     void purgeRemovesEverything();
 
 private:
@@ -384,6 +388,108 @@ void TestRecoveryBin::restoreCreatesAMissingParentFolder()
     QString error;
     QVERIFY2(RecoveryBin::restore(taken.stored.first(), &error), qPrintable(error));
     QCOMPARE(readFile(file), QByteArray("child"));
+}
+
+void TestRecoveryBin::listsWhatWasStoredWithItsOriginalLocation()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString file = tmp.path() + QStringLiteral("/listed.txt");
+    writeFile(file, "listed content");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    // Reading the bin from disk is what a restart does: no journal required.
+    const QVector<RecoveryBin::StoredEntry> entries = RecoveryBin::list(bin);
+    QCOMPARE(entries.size(), 1);
+    const RecoveryBin::StoredEntry &entry = entries.first();
+    QVERIFY(entry.restorable);
+    QVERIFY2(entry.problem.isEmpty(), qPrintable(entry.problem));
+    QCOMPARE(entry.name, QStringLiteral("listed.txt"));
+    QCOMPARE(entry.item.originalPath, QFileInfo(file).absoluteFilePath());
+    QCOMPARE(entry.item.binRoot, QDir::cleanPath(bin));
+    QVERIFY(entry.bytes > 0);
+
+    // Restoring from a listed record puts it back and clears the listing.
+    QString error;
+    QVERIFY2(RecoveryBin::restore(entry.item, &error), qPrintable(error));
+    QCOMPARE(readFile(file), QByteArray("listed content"));
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+}
+
+void TestRecoveryBin::listsAnEntryWhoseRecordIsMissingAsNotRestorable()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    QVERIFY(QDir().mkpath(bin));
+    // An entry from a build that did not write records, or one copied in by hand.
+    writeFile(bin + QStringLiteral("/1-older.txt"), "no record");
+
+    const QVector<RecoveryBin::StoredEntry> entries = RecoveryBin::list(bin);
+    QCOMPARE(entries.size(), 1);
+    QVERIFY(!entries.first().restorable);
+    QVERIFY2(entries.first().problem.contains(QStringLiteral("no record")),
+             qPrintable(entries.first().problem));
+    QCOMPARE(entries.first().name, QStringLiteral("1-older.txt"));
+
+    QString error;
+    QVERIFY(!RecoveryBin::restore(entries.first().item, &error));
+    QVERIFY2(error.contains(QStringLiteral("no recorded original location")), qPrintable(error));
+    QCOMPARE(readFile(bin + QStringLiteral("/1-older.txt")), QByteArray("no record"));
+    // It still counts as something the bin holds, so purging can free it.
+    QVERIFY(!RecoveryBin::list(bin).isEmpty());
+}
+
+void TestRecoveryBin::refusesToRestoreAListedEntryThatChanged()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString file = tmp.path() + QStringLiteral("/edited.txt");
+    writeFile(file, "original");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    const QVector<RecoveryBin::StoredEntry> entries = RecoveryBin::list(bin);
+    QCOMPARE(entries.size(), 1);
+    writeFile(entries.first().item.storedPath, "edited after the delete, longer");
+
+    QString error;
+    QVERIFY(!RecoveryBin::restore(entries.first().item, &error));
+    QVERIFY2(error.contains(QStringLiteral("changed inside the recovery bin")), qPrintable(error));
+    QVERIFY(!QFile::exists(file));
+    // The entry stays listed so it can be inspected or purged.
+    QCOMPARE(RecoveryBin::list(bin).size(), 1);
+}
+
+void TestRecoveryBin::doesNotListAnEntryThatIsAlreadyBack()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString file = tmp.path() + QStringLiteral("/back.txt");
+    writeFile(file, "back again");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    const QVector<RecoveryBin::StoredEntry> entries = RecoveryBin::list(bin);
+    QCOMPARE(entries.size(), 1);
+
+    QString error;
+    QVERIFY2(RecoveryBin::restore(entries.first().item, &error), qPrintable(error));
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+
+    // Restoring the same record again is not a refusal: the entry is back and
+    // still what was deleted, so a retry must not look like a failure.
+    QVERIFY2(RecoveryBin::restore(entries.first().item, &error), qPrintable(error));
+    QCOMPARE(readFile(file), QByteArray("back again"));
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
 }
 
 void TestRecoveryBin::purgeRemovesEverything()

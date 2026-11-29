@@ -48,9 +48,26 @@ struct RestoreResult
     QString error;
 };
 
+// One entry as the bin can show it in a list. The undo journal is session-only,
+// so a browse dialog reads this instead: everything it needs is stored next to
+// the entry, which is what makes the bin usable after a restart.
+struct StoredEntry
+{
+    Item item;
+    QString name;        // the original leaf name, or the stored one when unknown
+    qint64 bytes = 0;
+    bool restorable = false;
+    QString problem;     // why it cannot be restored, when it cannot
+};
+
 // The folder that holds every session bin, and this process's own bin inside it.
 QString baseRoot();
 QString sessionRoot();
+
+// Everything the bin holds, newest folder first. With an empty `root` this
+// walks every session bin under baseRoot(), so entries deleted before a restart
+// are listed too; passing a folder lists just that one.
+QVector<StoredEntry> list(const QString &root = QString());
 
 // Moves each local path into `root`. Everything is checked first: a missing or
 // unreadable path, a path inside the bin itself, or a bin that cannot be

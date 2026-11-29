@@ -343,7 +343,9 @@ already present.
     a per-session recovery bin (`RecoveryBin`) and journal them as
     `UndoStack::OpType::Delete`; Undo restores them deepest-first after a shape
     check, Redo deletes them again, and `file.emptyRecovery` frees the space for
-    good. Remote/archive deletes and shredding stay permanent. Covered by
+    good. Every stored entry keeps a record beside it, so `file.recoveryBin`
+    ("Deleted files…") can list and restore entries deleted before a restart,
+    with the same shape checks and refusals. Remote/archive deletes and shredding stay permanent. Covered by
     `tests/test_recoverybin.cpp` and the delete cases in `tests/test_redo.cpp`.
 21. **Redo of file operations.** (implemented) `Redo::run` replays an undone
     journal entry with a preflight (sources present, destinations free, names

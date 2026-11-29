@@ -9,8 +9,10 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QObject>
 #include <QSet>
+#include <QUrl>
 
 #include <algorithm>
 #include <cerrno>
@@ -169,6 +171,93 @@ QString shapeOf(const QString &path, QString *error)
     if (!collectShape(path, QString(), &hash, error))
         return QString();
     return QString::fromLatin1(hash.result().toHex());
+}
+
+// Every stored entry gets a small record beside it, because the undo journal is
+// session-only: without this, a restart would leave data nobody can trace back
+// to a folder. The record holds the original path and the shape check value.
+QString sidecarPath(const QString &storedPath)
+{
+    return storedPath + QStringLiteral(".entry");
+}
+
+bool writeSidecar(const RecoveryBin::Item &item, QString *error)
+{
+    QFile file(sidecarPath(item.storedPath));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) {
+            *error = QObject::tr("Could not record where %1 came from, so it was not deleted.")
+                         .arg(QFileInfo(item.originalPath).fileName());
+        }
+        return false;
+    }
+
+    const QString text = QStringLiteral("listista-recovery 1\n")
+        + QStringLiteral("original=") + QString::fromLatin1(QUrl::toPercentEncoding(item.originalPath))
+        + QLatin1Char('\n') + QStringLiteral("fingerprint=") + item.fingerprint + QLatin1Char('\n')
+        + QStringLiteral("copied=") + (item.storedByCopy ? QLatin1Char('1') : QLatin1Char('0'))
+        + QLatin1Char('\n') + QStringLiteral("taken=")
+        + QDateTime::currentDateTimeUtc().toString(Qt::ISODate) + QLatin1Char('\n');
+
+    const bool written = file.write(text.toUtf8()) >= 0 && file.flush();
+    file.close();
+    if (!written) {
+        QFile::remove(sidecarPath(item.storedPath));
+        if (error) {
+            *error = QObject::tr("Could not record where %1 came from, so it was not deleted.")
+                         .arg(QFileInfo(item.originalPath).fileName());
+        }
+        return false;
+    }
+    return true;
+}
+
+// Reads the record beside a stored entry. A missing or unreadable record is not
+// an error: the entry is still listed and can be purged or moved by hand, but
+// the bin honestly says it does not know where it belongs.
+bool readSidecar(const QString &storedPath, RecoveryBin::Item *item, QString *problem)
+{
+    QFile file(sidecarPath(storedPath));
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (problem) {
+            *problem = QObject::tr("no record of where this entry came from, so it can only be "
+                                   "purged or moved by hand");
+        }
+        return false;
+    }
+
+    const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    if (lines.isEmpty() || lines.first() != QLatin1String("listista-recovery 1")) {
+        if (problem) {
+            *problem = QObject::tr("its record is not in a format this version understands");
+        }
+        return false;
+    }
+
+    QHash<QString, QString> values;
+    for (int i = 1; i < lines.size(); ++i) {
+        const int equals = lines.at(i).indexOf(QLatin1Char('='));
+        if (equals <= 0)
+            continue;
+        values.insert(lines.at(i).left(equals), lines.at(i).mid(equals + 1));
+    }
+
+    const QString original
+        = QUrl::fromPercentEncoding(values.value(QStringLiteral("original")).toUtf8());
+    if (original.isEmpty()) {
+        if (problem) {
+            *problem = QObject::tr("its record has no original location, so it can only be "
+                                   "purged or moved by hand");
+        }
+        return false;
+    }
+
+    item->originalPath = original;
+    item->storedPath = storedPath;
+    item->binRoot = QFileInfo(storedPath).absolutePath();
+    item->fingerprint = values.value(QStringLiteral("fingerprint"));
+    item->storedByCopy = values.value(QStringLiteral("copied")) == QLatin1String("1");
+    return true;
 }
 
 QString uniqueStoredName(const QString &root, const QString &name, int index)
@@ -344,6 +433,27 @@ TakeResult take(const QStringList &paths, const QString &root, const FileOps::Pr
         item.binRoot = bin;
         item.fingerprint = entry.fingerprint;
         item.storedByCopy = copied;
+
+        // Without the record beside it, a restart would leave this entry with no
+        // way back. Try to undo the move instead of keeping something nobody
+        // can find again.
+        QString recordError;
+        if (!writeSidecar(item, &recordError)) {
+            QString backError;
+            bool ignoredCopy = false;
+            if (moveEntry(entry.storedPath, entry.path, &ignoredCopy, &backError, progress)) {
+                result.failed.append(entry.path);
+                result.errors.append(recordError);
+                continue;
+            }
+            // Moving it back failed too: the data is safe in the bin, so this
+            // session's undo can still restore it even though a restart cannot.
+            result.failed.append(entry.path);
+            result.errors.append(recordError + QLatin1Char(' ') + backError);
+            result.stored.append(item);
+            continue;
+        }
+
         result.stored.append(item);
 
         if (progress.itemDone)
@@ -356,6 +466,14 @@ TakeResult take(const QStringList &paths, const QString &root, const FileOps::Pr
 
 bool restore(const Item &item, QString *error, const FileOps::Progress &progress)
 {
+    if (item.originalPath.trimmed().isEmpty()) {
+        if (error) {
+            *error = QObject::tr("This entry has no recorded original location, so it can only "
+                                 "be purged or moved by hand.");
+        }
+        return false;
+    }
+
     const QString original = cleanPath(item.originalPath);
     const QString stored = cleanPath(item.storedPath);
     const QString name = QFileInfo(original).fileName();
@@ -373,8 +491,10 @@ bool restore(const Item &item, QString *error, const FileOps::Progress &progress
             return false;
         }
         // A previous attempt already put it back: retrying must not fail.
-        if (item.fingerprint.isEmpty() || shapeOf(original, nullptr) == item.fingerprint)
+        if (item.fingerprint.isEmpty() || shapeOf(original, nullptr) == item.fingerprint) {
+            QFile::remove(sidecarPath(stored));
             return true;
+        }
         if (error) {
             *error = QObject::tr("%1 is gone from the recovery bin, and something else now sits "
                                  "at its original path.")
@@ -410,6 +530,9 @@ bool restore(const Item &item, QString *error, const FileOps::Progress &progress
     bool copied = false;
     if (!moveEntry(stored, original, &copied, error, progress))
         return false;
+
+    // The entry is back, so its record must not keep it listed.
+    QFile::remove(sidecarPath(stored));
 
     if (progress.itemDone)
         progress.itemDone();
@@ -447,6 +570,50 @@ RestoreResult restoreAll(const QVector<Item> &items, const QString &errorPrefix,
     return result;
 }
 
+QVector<StoredEntry> list(const QString &root)
+{
+    QVector<StoredEntry> entries;
+
+    QStringList folders;
+    if (!root.isEmpty()) {
+        folders.append(cleanPath(root));
+    } else {
+        const QFileInfoList sessions = QDir(baseRoot()).entryInfoList(
+            QDir::AllDirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
+        for (const QFileInfo &session : sessions) {
+            if (!session.isSymLink())
+                folders.append(session.absoluteFilePath());
+        }
+    }
+
+    for (const QString &folder : folders) {
+        const QFileInfoList stored = QDir(folder).entryInfoList(
+            QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
+        for (const QFileInfo &info : stored) {
+            const QString path = info.absoluteFilePath();
+            if (info.fileName().endsWith(QStringLiteral(".entry")))
+                continue;
+
+            StoredEntry entry;
+            entry.item.storedPath = path;
+            entry.item.binRoot = folder;
+            entry.bytes = treeSize(path);
+
+            QString problem;
+            if (readSidecar(path, &entry.item, &problem)) {
+                entry.restorable = true;
+                entry.name = QFileInfo(entry.item.originalPath).fileName();
+            } else {
+                entry.problem = problem;
+                entry.name = info.fileName();
+            }
+            entries.append(entry);
+        }
+    }
+
+    return entries;
+}
+
 bool purge(QString *error, int *entriesRemoved)
 {
     int removed = 0;
@@ -462,10 +629,13 @@ bool purge(QString *error, int *entriesRemoved)
         QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
     for (const QFileInfo &session : sessions) {
         if (session.isDir() && !session.isSymLink()) {
-            removed += int(QDir(session.absoluteFilePath())
-                               .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
-                                              | QDir::System)
-                               .size());
+            // Every stored entry is one item; its .entry record is not.
+            for (const QString &name : QDir(session.absoluteFilePath())
+                                           .entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                          | QDir::Hidden | QDir::System)) {
+                if (!name.endsWith(QStringLiteral(".entry")))
+                    ++removed;
+            }
         } else {
             ++removed;
         }
@@ -492,10 +662,12 @@ int storedCount()
             ++count;
             continue;
         }
-        count += int(QDir(session.absoluteFilePath())
-                         .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
-                                        | QDir::System)
-                         .size());
+        for (const QString &name : QDir(session.absoluteFilePath())
+                                       .entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                      | QDir::Hidden | QDir::System)) {
+            if (!name.endsWith(QStringLiteral(".entry")))
+                ++count;
+        }
     }
     return count;
 }

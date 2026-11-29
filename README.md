@@ -195,14 +195,17 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 - Duplicate-file finder (`tools.findDuplicates`) groups files by size and hash,
   and `tools.compareFiles` shows a unified diff of two text files.
 - Path-safety validation rejects unsafe names in New folder and Rename.
-- Undo (`Ctrl+Z`) reverses the last rename, new folder, trash, copy or move
-  operation; permanent deletes are not undoable.
+- Undo (`Ctrl+Z`) reverses the last rename, new folder, trash, copy, move or
+  permanent delete, within the session.
 - A permanent delete that cannot use the trash, and **Empty trash**, move the
-  entries into a session recovery bin instead of unlinking them, so Undo can
-  bring them back and Redo can delete them again. **Empty deleted files**
-  (`file.emptyRecovery`) is the command that really frees the space; until it
-  runs, deleted items keep using disk. A remote or archive delete, and
-  shredding, stay permanent.
+  entries into a recovery bin instead of unlinking them, so Undo can bring them
+  back and Redo can delete them again. Each stored entry keeps a small record of
+  where it came from, so **Deleted files…** (`file.recoveryBin`) lists the bin
+  from disk and restores an entry deleted before a restart, under the same
+  shape check; an entry whose record is gone is listed as unrestorable rather
+  than guessed at. **Empty deleted files** (`file.emptyRecovery`) is the
+  command that really frees the space; until it runs, deleted items keep using
+  disk. A remote or archive delete, and shredding, stay permanent.
 - Redo (`Ctrl+Shift+Z` or `Ctrl+Y`) replays an undone operation, including
   uploads into an archive or server and moves between two of them. It refuses
   instead of overwriting when a destination is taken or a source is gone, and a

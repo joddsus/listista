@@ -37,6 +37,7 @@ add_executable(listista
     src/temporarycopy.cpp
     src/fileshred.cpp
     src/flatscan.cpp
+    src/folderviews.cpp
     src/folderwatcher.cpp
     src/imagedrop.cpp
     src/jobreport.cpp

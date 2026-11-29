@@ -1,6 +1,7 @@
 #include "panel.h"
 #include "clipboardtofile.h"
 #include "dirmodel.h"
+#include "folderviews.h"
 #include "folderwatcher.h"
 #include "format.h"
 #include "listerheader.h"
@@ -20,7 +21,6 @@
 #include <QMimeDatabase>
 #include <QPixmap>
 #include <QStandardPaths>
-#include <QSettings>
 #include <QStackedWidget>
 #include <QStorageInfo>
 #include <QVBoxLayout>
@@ -213,12 +213,13 @@ void Panel::setUri(const QString &uri)
     if (m_miller && !m_syncingMiller)
         m_miller->setRootUri(uri);
 
-    QSettings settings;
-    const QString key = QStringLiteral("view/iconView/") + uri;
-    if (settings.contains(key)) {
-        const bool icons = settings.value(key).toBool();
-        if (icons != iconView())
-            setIconView(icons);
+    // A folder whose view was remembered opens that way. Descending inside
+    // Miller columns deliberately keeps the column browser, so this only
+    // applies to a real navigation.
+    FolderViews::Mode remembered = FolderViews::Mode::Details;
+    if (!m_syncingMiller && FolderViews::storedMode(uri, &remembered)
+        && remembered != viewMode()) {
+        setViewMode(remembered);
     }
 }
 
@@ -239,6 +240,30 @@ void Panel::setActive(bool active)
 bool Panel::iconView() const
 {
     return m_view->iconView();
+}
+
+FolderViews::Mode Panel::viewMode() const
+{
+    if (millerView())
+        return FolderViews::Mode::Miller;
+    return iconView() ? FolderViews::Mode::Icons : FolderViews::Mode::Details;
+}
+
+void Panel::setViewMode(FolderViews::Mode mode)
+{
+    switch (mode) {
+    case FolderViews::Mode::Miller:
+        setMillerView(true);
+        break;
+    case FolderViews::Mode::Icons:
+        setMillerView(false);
+        setIconView(true);
+        break;
+    case FolderViews::Mode::Details:
+        setMillerView(false);
+        setIconView(false);
+        break;
+    }
 }
 
 bool Panel::millerView() const

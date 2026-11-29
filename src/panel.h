@@ -4,6 +4,8 @@
 #include <QStringList>
 #include <QWidget>
 
+#include "folderviews.h"
+
 class DirModel;
 class ListerHeader;
 class ListerView;
@@ -35,6 +37,12 @@ public:
     bool iconView() const;
     void setIconView(bool icons);
     void setPreviewVisible(bool visible);
+
+    // The panel's view as one value, so the window can remember it, compare it
+    // and restore it without knowing how Miller columns and the icon grid are
+    // built.
+    FolderViews::Mode viewMode() const;
+    void setViewMode(FolderViews::Mode mode);
 
     bool millerView() const;
     void setMillerView(bool miller);

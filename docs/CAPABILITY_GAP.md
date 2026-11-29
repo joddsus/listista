@@ -25,6 +25,7 @@ for the full parity matrix and platform status.
 | Remote/archive uploads are verified, not trusted | upload reports success after the server accepts bytes | every uploaded file is read back and compared (size and SHA-256); a local source is removed only after that check | Closed, tested |
 | SSH key authentication for SFTP | yes | private key, optional passphrase, known_hosts verification | Closed |
 | Live local folder refresh | yes (file monitoring) | debounced watcher on the open local folder | Closed for local folders; remote/archive refresh manually |
+| Remember a folder's view | yes (Details, Icons, Large icons, Thumbnails or Miller columns; save it for the folder or return it to the default) | Details, Icons and Miller columns can be remembered per folder (`view.rememberView`) and forgotten to follow the default (`view.forgetView`); the last chosen view becomes the default for unremembered folders, and the old global/per-folder icon flag is still read | Closed for the three views the Qt lister has, tested; no separate large-icon or thumbnail sizes (one fixed 96 px thumbnail grid) |
 | Icon-lookup device-open avoidance | Haiku-specific perf | n/a | Not applicable |
 | Move onto itself is a no-op; no folder into itself | yes | preflight `TransferPlan` before every local job | Closed, tested |
 | Symlinks/hard links never followed by delete, empty trash, shred | yes | link-safe removal and unlink-only shred | Closed, tested |
@@ -53,7 +54,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 45 tests.
+  that proves it. The off-screen suite now has 46 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -190,7 +191,69 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Next slice: undo of a permanent delete (28 November 2026)
+## 4. Next slice: remembering a folder's view (29 November 2026)
+
+Listi lets a folder keep its own display mode: “choose Details, Icons, Large
+icons, Thumbnails or Miller columns, save that display mode for the folder, or
+return it to the default”. Listista had only half of that. `Panel::setUri` read
+a `view/iconView/<uri>` boolean, but the window overwrote it at startup from the
+global `ui/iconView`, so a remembered view never survived a restart; toggling
+Icon view quietly pinned both visible folders as a side effect; and Miller
+columns were never remembered at all. A folder's view is something a user sets
+up once and expects to find again, so this was the highest-value open gap; the
+remaining ones are blocked by the environment (archive writers, SMB) or
+deliberate refusals (split sets, shredding).
+
+### What it does
+
+- `src/folderviews.h` / `src/folderviews.cpp` (widget-free, QSettings-backed):
+  `Mode` (Details, Icons, Miller), `name()`/`fromName()`, `defaultMode()`/
+  `setDefaultMode()`, `storedMode()`, `remember()`, `forget()` and `modeFor()`.
+  Records live under `view/mode/default` and one `view/mode/<uri>` per folder,
+  with the URI percent-encoded so an archive member or a folder name containing
+  a slash or space stays one settings group. Locations are canonicalised, so a
+  typed `/tmp/x`, `file:///tmp/x` and `file:///tmp/x/` are one record. An
+  unparsable value counts as absent, the old `ui/iconView` and
+  `view/iconView/<uri>` flags are read as a fallback, and `remember()`/
+  `forget()` clear the old flag so it cannot resurface after a forget.
+- `Panel::viewMode()`/`setViewMode()` expose the three views as one value;
+  `setUri()` applies a remembered mode on a real navigation but not while
+descending inside Miller columns, where the column browser is the point.
+- UI: `view.details` (“Details view”), `view.icons` (“Icon view”) and
+  `view.millerColumns` (“Miller columns view”) are now choices rather than
+toggles, and each also becomes the default for folders nobody has remembered
+  (the old `ui/iconView` write did that too, but it also pinned the visible
+  folders). `view.rememberView` (“Remember this folder's view”) stores the
+  current mode for each visible folder and says how many it stored;
+  `view.forgetView` (“Forget this folder's view”) removes the active folder's
+  record, applies the default at once, and says honestly when the folder had no
+  record. All five are in the View menu (generated from the command registry)
+  and in the command palette.
+- Startup applies the default before `restoreSession()`, so a folder with a
+  remembered mode opens that way and everything else gets the default. A new
+  tab inherits the current tab's modes and still yields to the new folder's own
+  record.
+- Tests: `tests/test_folderviews.cpp` (13 cases) with an isolated QSettings
+  file: name round trip and rejection, default fallback, a stored mode
+  overriding the default, forget restoring it, an unreadable record ignored,
+  both legacy keys honoured and replaced, typed path vs file URI vs trailing
+  slash naming one folder, an empty location never stored, an archive URI
+  staying one settings group, and a fresh read seeing the same default.
+
+### Still unverified
+
+- The GUI was not clicked through: the five commands and the startup/tab
+  ordering are source-reviewed, while `FolderViews` and the panel's three-mode
+  switch are unit-tested directly.
+- There are three modes, not Listi's five: the Qt lister has one fixed
+  thumbnail size (`thumbnailSize = 96` in the delegate) and no large-icon or
+  thumbnail-size choice, so offering those would be a setting that does
+  nothing. Adding them is a delegate/paint change rather than a memory change
+  and stays open.
+- A remembered URI is stored verbatim, so renaming the folder on disk leaves
+  the record behind under the old path; the renamed folder follows the default.
+
+## 4a. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -228,7 +291,7 @@ it reuses the journal and redo machinery that already exists.
   shortcut sheet) are the three entry points. Undo/Redo for a delete run on the
   same worker as the other transfers. `Empty trash` also removes the matching
   `.trashinfo` records, so the trash listing stays truthful.
-- Tests: `tests/test_recoverybin.cpp` (29 cases: file, tree with empty folder
+- Tests: `tests/test_recoverybin.cpp` (32 cases: file, tree with empty folder
   and link, duplicate names, nested selection, missing path, bin inside the
   bin, bin that is a file, a mid-way failure, restore, idempotent restore,
   changed copy, occupied original, vanished item, recreated parent, listing with
@@ -237,7 +300,8 @@ it reuses the journal and redo machinery that already exists.
   one entry and its record, an idempotent single purge, a purge record pointing
   outside its bin, one count per entry for a restore batch and for a purge
   batch, a cancelled batch that stops after the entries it handled, the error
-  prefix the undo report relies on, purge)
+  prefix the undo report relies on, purge, and taking, restoring and purging
+  across two filesystems, which drives the copy-verify-delete branch)
   and two delete cases in `tests/test_redo.cpp`. The listing is read from disk
   exactly as a fresh process would, so the restart path is the tested path.
 
@@ -249,11 +313,14 @@ it reuses the journal and redo machinery that already exists.
 - The GUI was not clicked through: the three commands, the Undo/Redo wiring and
   the worker branches are source-reviewed, while the module under them is driven
   directly by the tests.
-- The cross-filesystem branch (copy, verify, then remove) has no test here: the
-  sandbox has a single writable filesystem for the test roots, so the rename
-  path is what the tests exercise. That branch is source-reviewed only.
+- The cross-filesystem branch is now covered by the three `…AcrossFilesystems`
+  cases in `tests/test_recoverybin.cpp`, which put the bin on a different
+  writable filesystem (`/dev/shm` here) and skip only on a machine with one
+  filesystem. A crash between the copy and the removal is still unverified:
+  the code turns a failed removal back into the original copy, but nothing
+  simulates a process dying in between.
 
-## 4a. Previous slice: redo (28 November 2026)
+## 4b. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -307,7 +374,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4b. Earlier slice: undo
+## 4c. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes
@@ -325,7 +392,7 @@ Scope of this slice (reversible operations):
 Not yet reversible in this slice: permanent delete and multi-step compound
 operations; these are recorded as "not undoable" and skipped by the stack.
 
-## 5. Implementation of this slice
+## 5. Implementation of the undo slice
 
 - New module `src/undostack.h` / `src/undostack.cpp`: an `UndoStack` with
   `push`, `pop`, `canUndo`, `clear`, `size`, `maxSize`, and an `UndoEntry`

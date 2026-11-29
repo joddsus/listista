@@ -1,6 +1,6 @@
 # Listista TODO
 
-Last updated: 2026-11-28.
+Last updated: 2026-11-29.
 
 ## Requested fixes
 
@@ -59,6 +59,14 @@ Last updated: 2026-11-28.
   (`PropertiesBatch`, `tests/test_propertiesbatch.cpp`).
 - [x] Refresh local folders automatically when they change on disk, with a
   debounced watcher (`FolderWatcher`, `tests/test_folderwatcher.cpp`).
+- [x] Remember a folder's view: Details, Icons and Miller columns can be saved
+  per folder (`view.rememberView`), forgotten so the folder follows the default
+  again (`view.forgetView`), and the last view chosen from the View menu becomes
+  the default for everything else. A remembered mode is applied on navigation
+  and survives a restart; the old `ui/iconView` / `view/iconView/<uri>` flags
+  are read as a fallback (`src/folderviews.cpp`,
+  `tests/test_folderviews.cpp`). There are three modes, not Listi's five:
+  separate large-icon and thumbnail sizes remain open.
 - [x] Run search on a worker thread with a working Cancel and optional
   content search (`SearchScan`, `SearchTask`, `tests/test_searchscan.cpp`,
   `tests/test_searchtask.cpp`); checksums and the duplicate finder use the

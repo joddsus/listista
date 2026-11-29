@@ -4,6 +4,10 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
+
 #include "fileops.h"
 #include "recoverybin.h"
 #include "treesnapshot.h"
@@ -41,6 +45,9 @@ private slots:
     void purgeEntryIsIdempotent();
     void purgeEntryRefusesAPathOutsideItsBin();
     void purgeRemovesEverything();
+    void takeAcrossFilesystemsCopiesInsteadOfRenaming();
+    void restoreAcrossFilesystemsCopiesBack();
+    void purgeAcrossFilesystemsRemovesTheStoredCopy();
 
 private:
     QTemporaryDir m_home;
@@ -69,6 +76,50 @@ static QStringList namesIn(const QString &path)
     names.sort();
     return names;
 }
+
+// A writable folder on a different filesystem from `source`, which forces the
+// rename in the bin to fall back to copy-verify-delete. Empty when the machine
+// only has one writable filesystem, so the test can skip honestly.
+static QString crossDeviceRoot(const QString &source)
+{
+#ifdef Q_OS_UNIX
+    struct stat from = {};
+    if (::stat(QFile::encodeName(source).constData(), &from) != 0)
+        return QString();
+    const QStringList candidates = {QStringLiteral("/dev/shm"), QStringLiteral("/run/shm")};
+    for (const QString &candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (!info.isDir() || !info.isWritable())
+            continue;
+        struct stat to = {};
+        if (::stat(QFile::encodeName(candidate).constData(), &to) == 0 && to.st_dev != from.st_dev)
+            return candidate;
+    }
+#else
+    Q_UNUSED(source);
+#endif
+    return QString();
+}
+
+// A uniquely named folder on another filesystem, removed even when a QVERIFY
+// below fails and returns early. A QTemporaryDir cannot be anchored elsewhere.
+class ScopedFolder
+{
+public:
+    explicit ScopedFolder(const QString &parent)
+    {
+        static int counter = 0;
+        m_path = parent + QStringLiteral("/listista-test-%1-%2")
+                               .arg(QCoreApplication::applicationPid())
+                               .arg(++counter);
+        QDir().mkpath(m_path);
+    }
+    ~ScopedFolder() { QDir(m_path).removeRecursively(); }
+    QString path() const { return m_path; }
+
+private:
+    QString m_path;
+};
 
 void TestRecoveryBin::initTestCase()
 {
@@ -716,6 +767,133 @@ void TestRecoveryBin::purgeRemovesEverything()
     QCOMPARE(RecoveryBin::storedCount(), 0);
     QVERIFY(!QDir(bin).exists());
     QVERIFY(!QFile::exists(first));
+}
+
+void TestRecoveryBin::takeAcrossFilesystemsCopiesInsteadOfRenaming()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString other = crossDeviceRoot(tmp.path());
+    if (other.isEmpty())
+        QSKIP("no second writable filesystem is available, so the copy path cannot run");
+    ScopedFolder binFolder(other);
+    const QString bin = binFolder.path() + QStringLiteral("/bin");
+
+    const QString tree = tmp.path() + QStringLiteral("/tree");
+    QVERIFY(QDir().mkpath(tree + QStringLiteral("/empty")));
+    writeFile(tree + QStringLiteral("/inner.txt"), "inner");
+    QVERIFY(QFile::link(QStringLiteral("inner.txt"), tree + QStringLiteral("/link")));
+    const QString loose = tmp.path() + QStringLiteral("/loose.bin");
+    writeFile(loose, QByteArray(4096, 'x'));
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({tree, loose}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+    QCOMPARE(taken.stored.size(), 2);
+    // The bin is on another filesystem, so every entry had to be copied and
+    // then checked before its original was removed.
+    for (const RecoveryBin::Item &item : taken.stored)
+        QVERIFY(item.storedByCopy);
+    QVERIFY(!QFileInfo::exists(tree));
+    QVERIFY(!QFile::exists(loose));
+
+    const QString storedTree = taken.stored.at(0).storedPath;
+    const QString storedLoose = taken.stored.at(1).storedPath;
+    QVERIFY(QFileInfo(storedTree).isDir());
+    QCOMPARE(readFile(storedTree + QStringLiteral("/inner.txt")), QByteArray("inner"));
+    QVERIFY(QFileInfo(storedTree + QStringLiteral("/empty")).isDir());
+    QVERIFY(QFileInfo(storedTree + QStringLiteral("/link")).isSymLink());
+    QCOMPARE(TreeSnapshot::readLinkTarget(storedTree + QStringLiteral("/link")),
+             QStringLiteral("inner.txt"));
+    QCOMPARE(readFile(storedLoose), QByteArray(4096, 'x'));
+
+    // The record next to the entry remembers that it was a copy, so the Deleted
+    // files dialog can still offer it after a restart.
+    const QVector<RecoveryBin::StoredEntry> listed = RecoveryBin::list(bin);
+    QCOMPARE(listed.size(), 2);
+    for (const RecoveryBin::StoredEntry &entry : listed) {
+        QVERIFY(entry.restorable);
+        QVERIFY(entry.item.storedByCopy);
+    }
+}
+
+void TestRecoveryBin::restoreAcrossFilesystemsCopiesBack()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString other = crossDeviceRoot(tmp.path());
+    if (other.isEmpty())
+        QSKIP("no second writable filesystem is available, so the copy path cannot run");
+    ScopedFolder binFolder(other);
+    const QString bin = binFolder.path() + QStringLiteral("/bin");
+
+    const QString tree = tmp.path() + QStringLiteral("/tree");
+    QVERIFY(QDir().mkpath(tree + QStringLiteral("/empty")));
+    writeFile(tree + QStringLiteral("/inner.txt"), "inner");
+    QVERIFY(QFile::link(QStringLiteral("inner.txt"), tree + QStringLiteral("/link")));
+    const QString file = tmp.path() + QStringLiteral("/notes.txt");
+    writeFile(file, "important text");
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({tree, file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+    QCOMPARE(taken.stored.size(), 2);
+    for (const RecoveryBin::Item &item : taken.stored)
+        QVERIFY(item.storedByCopy);
+
+    // Undo has to bring both entries back across the same filesystem boundary.
+    const RecoveryBin::BatchResult restored
+        = RecoveryBin::restoreEach(taken.stored, FileOps::Progress());
+    QVERIFY2(restored.failed.isEmpty(), qPrintable(restored.error));
+    QCOMPARE(restored.done, 2);
+    QCOMPARE(readFile(file), QByteArray("important text"));
+    QCOMPARE(readFile(tree + QStringLiteral("/inner.txt")), QByteArray("inner"));
+    QVERIFY(QFileInfo(tree + QStringLiteral("/empty")).isDir());
+    QVERIFY(QFileInfo(tree + QStringLiteral("/link")).isSymLink());
+    QCOMPARE(TreeSnapshot::readLinkTarget(tree + QStringLiteral("/link")),
+             QStringLiteral("inner.txt"));
+    // The stored copies and their records are gone, so nothing is offered twice.
+    for (const RecoveryBin::Item &item : taken.stored) {
+        QVERIFY(!QFileInfo::exists(item.storedPath));
+        QVERIFY(!QFile::exists(item.storedPath + QStringLiteral(".entry")));
+    }
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+}
+
+void TestRecoveryBin::purgeAcrossFilesystemsRemovesTheStoredCopy()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString other = crossDeviceRoot(tmp.path());
+    if (other.isEmpty())
+        QSKIP("no second writable filesystem is available, so the copy path cannot run");
+    ScopedFolder binFolder(other);
+    const QString bin = binFolder.path() + QStringLiteral("/bin");
+
+    const QString tree = tmp.path() + QStringLiteral("/tree");
+    QVERIFY(QDir().mkpath(tree));
+    writeFile(tree + QStringLiteral("/inner.txt"), "inner");
+    const QString file = tmp.path() + QStringLiteral("/notes.txt");
+    writeFile(file, "important text");
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({tree, file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+    QCOMPARE(taken.stored.size(), 2);
+
+    const RecoveryBin::BatchResult purged
+        = RecoveryBin::purgeEach(taken.stored, FileOps::Progress());
+    QVERIFY2(purged.failed.isEmpty(), qPrintable(purged.error));
+    QCOMPARE(purged.done, 2);
+    for (const RecoveryBin::Item &item : taken.stored) {
+        QVERIFY(!QFileInfo::exists(item.storedPath));
+        QVERIFY(!QFile::exists(item.storedPath + QStringLiteral(".entry")));
+    }
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+    // Emptying the bin never touches the original locations; they were deleted
+    // when the entries were taken.
+    QVERIFY(!QFileInfo::exists(tree));
+    QVERIFY(!QFile::exists(file));
 }
 
 QTEST_MAIN(TestRecoveryBin)

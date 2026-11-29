@@ -251,3 +251,8 @@ add_executable(test_folderwatcher test_folderwatcher.cpp ../src/folderwatcher.cp
 target_include_directories(test_folderwatcher PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_folderwatcher PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME FolderWatcher COMMAND test_folderwatcher)
+
+add_executable(test_folderviews test_folderviews.cpp ../src/folderviews.cpp)
+target_include_directories(test_folderviews PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_folderviews PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME FolderViews COMMAND test_folderviews)

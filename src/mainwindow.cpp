@@ -12,6 +12,7 @@
 #include "shortcutsheet.h"
 #include "listerview.h"
 #include "panel.h"
+#include "folderviews.h"
 #include "recoverybin.h"
 #include "redo.h"
 #include "settingsafety.h"
@@ -489,6 +490,10 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
 
     m_active = m_source;
     setActivePanel(m_source);
+    // Panels start in the default view; restoreSession() then lets a folder
+    // with a remembered view open the way it was left.
+    m_source->setViewMode(FolderViews::defaultMode());
+    m_dest->setViewMode(FolderViews::defaultMode());
     restoreSession(startPath);
 
     setArchivePasswordProvider(&archivePasswordPrompt);
@@ -499,10 +504,6 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     buildButtonBank();
     buildMenus();
     buildPlaces();
-
-    const bool icons = QSettings().value(QStringLiteral("ui/iconView"), false).toBool();
-    m_source->setIconView(icons);
-    m_dest->setIconView(icons);
 
     if (!QSettings().value(QStringLiteral("ui/welcomeShown"), false).toBool())
         QTimer::singleShot(400, this, &MainWindow::showWelcome);
@@ -696,10 +697,12 @@ void MainWindow::newTab(const QString &sourceUri)
     if (m_source && m_dest) {
         source->model()->setShowHidden(m_source->model()->showHidden());
         dest->model()->setShowHidden(m_dest->model()->showHidden());
+        // A new tab opens with the current view modes; a folder with its own
+        // remembered view still wins, because setUri() runs after this.
+        source->setViewMode(m_source->viewMode());
+        dest->setViewMode(m_dest->viewMode());
         source->setUri(sourceUri.isEmpty() ? m_source->uri() : sourceUri);
         dest->setUri(m_dest->uri());
-        source->setIconView(m_source->iconView());
-        dest->setIconView(m_dest->iconView());
     }
 
     const bool preview = m_workspace == Workspace::Smidja;
@@ -1545,17 +1548,68 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("view.filter"), tr("Filter this folder"), tr("View"),
                   [this](CommandContext &) { activePanel()->focusFilterBar(); }});
 
+    // The three view commands are choices, not toggles: a folder opens the way
+    // it was last told to, and the chosen view also becomes the default for
+    // folders nobody has remembered. "Remember this folder's view" is what
+    // pins one folder, so choosing a view here no longer silently pins the two
+    // visible folders.
+    registry.add({QStringLiteral("view.details"), tr("Details view"), tr("View"),
+                  [this](CommandContext &) {
+                      m_source->setViewMode(FolderViews::Mode::Details);
+                      m_dest->setViewMode(FolderViews::Mode::Details);
+                      FolderViews::setDefaultMode(FolderViews::Mode::Details);
+                      statusBar()->showMessage(tr("Details view."), 2500);
+                  }});
+
     registry.add({QStringLiteral("view.icons"), tr("Icon view"), tr("View"),
                   [this](CommandContext &) {
-                      const bool icons = !m_source->iconView();
-                      m_source->setIconView(icons);
-                      m_dest->setIconView(icons);
-                      QSettings settings;
-                      settings.setValue(QStringLiteral("ui/iconView"), icons);
-                      settings.setValue(QStringLiteral("view/iconView/") + m_source->uri(), icons);
-                      settings.setValue(QStringLiteral("view/iconView/") + m_dest->uri(), icons);
-                      statusBar()->showMessage(icons ? tr("Icon view.") : tr("Details view."),
-                                               2500);
+                      m_source->setViewMode(FolderViews::Mode::Icons);
+                      m_dest->setViewMode(FolderViews::Mode::Icons);
+                      FolderViews::setDefaultMode(FolderViews::Mode::Icons);
+                      statusBar()->showMessage(tr("Icon view."), 2500);
+                  }});
+
+    registry.add({QStringLiteral("view.rememberView"), tr("Remember this folder's view"),
+                  tr("View"),
+                  [this](CommandContext &) {
+                      QStringList keys;
+                      for (Panel *panel : {m_source, m_dest}) {
+                          const QString uri = panel->uri();
+                          if (uri.isEmpty() || keys.contains(FolderViews::settingsKey(uri)))
+                              continue;
+                          FolderViews::remember(uri, panel->viewMode());
+                          keys.append(FolderViews::settingsKey(uri));
+                      }
+                      if (keys.isEmpty()) {
+                          statusBar()->showMessage(
+                              tr("Open a folder first; there is no view to remember."), 4000);
+                          return;
+                      }
+                      statusBar()->showMessage(
+                          tr("This view is now remembered for %1 folder(s).").arg(keys.size()),
+                          4000);
+                  }});
+
+    registry.add({QStringLiteral("view.forgetView"), tr("Forget this folder's view"), tr("View"),
+                  [this](CommandContext &) {
+                      Panel *panel = activePanel();
+                      if (!panel)
+                          return;
+                      if (!FolderViews::forget(panel->uri())) {
+                          statusBar()->showMessage(
+                              tr("This folder has no remembered view; it already follows the "
+                                 "default (%1).")
+                                  .arg(FolderViews::name(FolderViews::defaultMode())),
+                              4000);
+                          return;
+                      }
+                      // Show the default at once instead of leaving the old mode
+                      // on screen as if the folder still owned it.
+                      panel->setViewMode(FolderViews::defaultMode());
+                      statusBar()->showMessage(
+                          tr("This folder follows the default view again (%1).")
+                              .arg(FolderViews::name(FolderViews::defaultMode())),
+                          3000);
                   }});
 
     registry.add({QStringLiteral("lister.toggleHidden"), tr("Show hidden"), tr("View"),
@@ -3554,10 +3608,9 @@ void MainWindow::registerCommands()
                       Panel *panel = activePanel();
                       if (!panel)
                           return;
-                      const bool miller = !panel->millerView();
-                      panel->setMillerView(miller);
-                      statusBar()->showMessage(miller ? tr("Miller columns view.")
-                                                      : tr("Details view."), 2500);
+                      panel->setViewMode(FolderViews::Mode::Miller);
+                      FolderViews::setDefaultMode(FolderViews::Mode::Miller);
+                      statusBar()->showMessage(tr("Miller columns view."), 2500);
                   }});
 
     registry.add({QStringLiteral("shelf.copyToFolder"), tr("Copy Shelf to this folder"), tr("View"),

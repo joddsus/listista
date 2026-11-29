@@ -50,12 +50,12 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 45 passing off-screen unit tests covering
+The current development build has 46 passing off-screen unit tests covering
 the pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
 MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
-ShellSession, SshAuth,
+FolderViews, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others).
@@ -189,7 +189,11 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   be dragged out of the window. It is a command field, not a terminal
   emulator: full-screen programs are not supported.
 - Icon view (`Ctrl+I`) with real thumbnails for local images, next to the
-  details view with sortable columns.
+  details view with sortable columns and the Miller column browser. A folder
+  can keep its own view (“Remember this folder's view”) and return to the
+  default (“Forget this folder's view”); the last view chosen from the View
+  menu is the default for every other folder, and remembered views survive a
+  restart.
 - Checksums (`file.checksums`) copy SHA-256 digests of selected files to the
   clipboard, and `file.secureDelete` overwrites file contents before removal.
 - Duplicate-file finder (`tools.findDuplicates`) groups files by size and hash,

@@ -8,6 +8,7 @@
 #include "listerview.h"
 #include "millercolumnsview.h"
 #include "recentfolders.h"
+#include "selectionstate.h"
 #include "sortstate.h"
 #include "vfs.h"
 
@@ -145,6 +146,10 @@ Panel::Panel(QWidget *parent)
     });
     connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this](const QItemSelection &, const QItemSelection &) { updateStatus(); updatePreview(); });
+    connect(m_miller, &MillerColumnsView::selectionChanged, this, [this]() {
+        updateStatus();
+        updatePreview();
+    });
 
     // A lister with nothing in it should say so, not look broken.
     m_empty = new QLabel(m_view->viewport());
@@ -319,9 +324,18 @@ void Panel::setMillerView(bool miller)
     m_viewStack->setCurrentWidget(miller ? static_cast<QWidget *>(m_miller)
                                          : static_cast<QWidget *>(m_view));
     m_header->setVisible(!miller && m_view->folderViewMode() == FolderViews::Mode::Details);
-    if (miller)
+    if (miller) {
+        m_miller->setShowHidden(m_model->showHidden());
         m_miller->setRootUri(uri());
+    }
     updateEmptyState();
+}
+
+void Panel::setShowHidden(bool show)
+{
+    m_model->setShowHidden(show);
+    if (m_miller)
+        m_miller->setShowHidden(show);
 }
 
 void Panel::setPreviewVisible(bool visible)
@@ -364,11 +378,15 @@ QString Panel::currentUri() const
 
 QStringList Panel::selection() const
 {
+    if (millerView() && m_miller)
+        return m_miller->selectedNames();
+
+    // One name per selected row, and no stale cell indexes.
     QStringList names;
-    const QModelIndexList indexes = m_view->selectionModel()->selectedIndexes();
-    names.reserve(indexes.size());
-    for (const QModelIndex &index : indexes)
-        names.append(index.data(Qt::DisplayRole).toString());
+    const QVector<int> rows = SelectionState::selectedRows(m_view->selectionModel());
+    names.reserve(rows.size());
+    for (int row : rows)
+        names.append(m_model->index(row, 0).data(Qt::DisplayRole).toString());
     return names;
 }
 
@@ -380,11 +398,68 @@ QStringList Panel::selectedUris() const
         return m_miller->selectedUris();
 
     QStringList uris;
-    const QModelIndexList indexes = m_view->selectionModel()->selectedIndexes();
-    uris.reserve(indexes.size());
-    for (const QModelIndex &index : indexes)
-        uris.append(index.data(DirModel::UriRole).toString());
+    const QVector<int> rows = SelectionState::selectedRows(m_view->selectionModel());
+    uris.reserve(rows.size());
+    for (int row : rows)
+        uris.append(m_model->index(row, 0).data(DirModel::UriRole).toString());
     return uris;
+}
+
+ListerView *Panel::visibleListView() const
+{
+    if (millerView() && m_miller)
+        return m_miller->visibleListView();
+    return m_view;
+}
+
+DirModel *Panel::visibleListModel() const
+{
+    if (millerView() && m_miller)
+        return m_miller->visibleListModel();
+    return m_model;
+}
+
+int Panel::visibleRowCount() const
+{
+    const DirModel *model = visibleListModel();
+    return model ? model->rowCount() : 0;
+}
+
+int Panel::visibleSelectionCount() const
+{
+    if (millerView() && m_miller)
+        return m_miller->visibleSelectionCount();
+    return SelectionState::selectedRows(m_view->selectionModel()).size();
+}
+
+void Panel::selectAllVisible()
+{
+    if (millerView() && m_miller) {
+        m_miller->selectAllVisible();
+        return;
+    }
+    SelectionState::apply(m_view->selectionModel(),
+                          SelectionState::allRows(m_model->rowCount()));
+}
+
+void Panel::clearVisibleSelection()
+{
+    if (millerView() && m_miller) {
+        m_miller->clearVisibleSelection();
+        return;
+    }
+    SelectionState::apply(m_view->selectionModel(), {});
+}
+
+void Panel::invertVisibleSelection()
+{
+    if (millerView() && m_miller) {
+        m_miller->invertVisibleSelection();
+        return;
+    }
+    const QVector<int> selected = SelectionState::selectedRows(m_view->selectionModel());
+    SelectionState::apply(m_view->selectionModel(),
+                          SelectionState::invertedRows(m_model->rowCount(), selected));
 }
 
 void Panel::focusPathBar()
@@ -524,19 +599,25 @@ void Panel::goForward()
 
 void Panel::updateStatus()
 {
-    const int count = m_model->rowCount();
-    const int selected = m_view->selectionModel()->selectedIndexes().size();
+    const int count = visibleRowCount();
+    int selected = 0;
+    qint64 bytes = 0;
+
+    if (millerView() && m_miller) {
+        selected = m_miller->visibleSelectionCount();
+        bytes = m_miller->visibleSelectionBytes();
+    } else {
+        const QVector<int> rows = SelectionState::selectedRows(m_view->selectionModel());
+        selected = rows.size();
+        for (int row : rows)
+            bytes += m_model->index(row, 0).data(DirModel::SizeBytesRole).toLongLong();
+    }
 
     QStringList parts;
     parts << tr("%1 items").arg(count);
 
-    if (selected > 0) {
-        qint64 bytes = 0;
-        const QModelIndexList indexes = m_view->selectionModel()->selectedIndexes();
-        for (const QModelIndex &index : indexes)
-            bytes += index.data(DirModel::SizeBytesRole).toLongLong();
+    if (selected > 0)
         parts << tr("%1 selected · %2").arg(selected).arg(humanSize(bytes));
-    }
 
     // The column header only exists in Details, so the footer carries the sort
     // into the grids where it would otherwise be invisible.

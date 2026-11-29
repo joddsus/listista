@@ -3,10 +3,11 @@
 #include "dirmodel.h"
 #include "millercolumns.h"
 #include "listerview.h"
-#include "vfs.h"
+#include "selectionstate.h"
 #include "vfs.h"
 
 #include <QHBoxLayout>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QScrollArea>
 #include <QVBoxLayout>
@@ -39,11 +40,111 @@ QStringList MillerColumnsView::selectedUris() const
         if (!column.view || !column.view->selectionModel())
             continue;
         QStringList uris;
-        const QModelIndexList indexes = column.view->selectionModel()->selectedIndexes();
-        for (const QModelIndex &index : indexes)
-            uris.append(index.data(DirModel::UriRole).toString());
+        const QVector<int> rows = SelectionState::selectedRows(column.view->selectionModel());
+        for (int row : rows)
+            uris.append(column.model->index(row, 0).data(DirModel::UriRole).toString());
         if (!uris.isEmpty())
             return uris;
+    }
+    return QStringList();
+}
+
+MillerColumnsView::Column *MillerColumnsView::activeColumn()
+{
+    return m_columns.isEmpty() ? nullptr : &m_columns.last();
+}
+
+const MillerColumnsView::Column *MillerColumnsView::activeColumn() const
+{
+    return m_columns.isEmpty() ? nullptr : &m_columns.last();
+}
+
+ListerView *MillerColumnsView::visibleListView() const
+{
+    const Column *column = activeColumn();
+    return column ? column->view : nullptr;
+}
+
+DirModel *MillerColumnsView::visibleListModel() const
+{
+    const Column *column = activeColumn();
+    return column ? column->model : nullptr;
+}
+
+int MillerColumnsView::visibleRowCount() const
+{
+    const DirModel *model = visibleListModel();
+    return model ? model->rowCount() : 0;
+}
+
+int MillerColumnsView::visibleSelectionCount() const
+{
+    for (int i = m_columns.size() - 1; i >= 0; --i) {
+        const Column &column = m_columns.at(i);
+        if (!column.view || !column.view->selectionModel())
+            continue;
+        const int count = SelectionState::selectedRows(column.view->selectionModel()).size();
+        if (count > 0)
+            return count;
+    }
+    return 0;
+}
+
+qint64 MillerColumnsView::visibleSelectionBytes() const
+{
+    for (int i = m_columns.size() - 1; i >= 0; --i) {
+        const Column &column = m_columns.at(i);
+        if (!column.view || !column.view->selectionModel() || !column.model)
+            continue;
+        const QVector<int> rows = SelectionState::selectedRows(column.view->selectionModel());
+        qint64 bytes = 0;
+        for (int row : rows)
+            bytes += column.model->index(row, 0).data(DirModel::SizeBytesRole).toLongLong();
+        if (!rows.isEmpty())
+            return bytes;
+    }
+    return 0;
+}
+
+void MillerColumnsView::selectAllVisible()
+{
+    const Column *column = activeColumn();
+    if (!column || !column->model || !column->view || !column->view->selectionModel())
+        return;
+    SelectionState::apply(column->view->selectionModel(),
+                          SelectionState::allRows(column->model->rowCount()));
+}
+
+void MillerColumnsView::clearVisibleSelection()
+{
+    const Column *column = activeColumn();
+    if (!column || !column->view || !column->view->selectionModel())
+        return;
+    SelectionState::apply(column->view->selectionModel(), {});
+}
+
+void MillerColumnsView::invertVisibleSelection()
+{
+    const Column *column = activeColumn();
+    if (!column || !column->model || !column->view || !column->view->selectionModel())
+        return;
+    const QVector<int> selected = SelectionState::selectedRows(column->view->selectionModel());
+    SelectionState::apply(column->view->selectionModel(),
+                          SelectionState::invertedRows(column->model->rowCount(), selected));
+}
+
+QStringList MillerColumnsView::selectedNames() const
+{
+    for (int i = m_columns.size() - 1; i >= 0; --i) {
+        const Column &column = m_columns.at(i);
+        if (!column.model || !column.view || !column.view->selectionModel())
+            continue;
+        const QVector<int> rows = SelectionState::selectedRows(column.view->selectionModel());
+        QStringList names;
+        for (int row : rows)
+            names.append(column.model->index(row, 0).data(Qt::DisplayRole).toString());
+        if (!names.isEmpty())
+            return names;
     }
     return QStringList();
 }
@@ -99,6 +200,8 @@ void MillerColumnsView::addColumn(const QString &uri)
     column.model = new DirModel(this);
     column.view = new ListerView(this);
     column.view->setModel(column.model);
+    connect(column.view->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, &MillerColumnsView::selectionChanged);
     column.view->setMinimumWidth(200);
     column.view->setMaximumWidth(260);
 
@@ -124,7 +227,17 @@ void MillerColumnsView::addColumn(const QString &uri)
     m_columns.append(column);
     m_layout->insertWidget(m_layout->count() - 1, column.view);
     column.model->setSort(m_sortColumn, m_sortOrder);
+    column.model->setShowHidden(m_showHidden);
     column.model->setUri(uri);
+}
+
+void MillerColumnsView::setShowHidden(bool show)
+{
+    m_showHidden = show;
+    for (const Column &column : m_columns) {
+        if (column.model)
+            column.model->setShowHidden(show);
+    }
 }
 
 void MillerColumnsView::setSort(int column, Qt::SortOrder order)

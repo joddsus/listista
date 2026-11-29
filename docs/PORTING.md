@@ -200,6 +200,7 @@ adapted yet.
 | Details/icons/large icons/thumbnails | yes | all five modes | Details, a 32 px Icon grid, a 64 px Large-icons grid and a 128 px Thumbnails grid (real previews for local files and, in the background, for archive and remote images), plus Miller columns. The two icon grids never decode pictures. Cell geometry lives in `ListerGrid`; covered by `tests/test_listergrid.cpp` and `tests/test_listerrender.cpp` |
 | Remember a folder's view | yes | yes (any of Details, Icons, Large icons, Thumbnails or Miller per folder, forget to return to the default) | `FolderViews` stores `view/mode/<uri>` records and one `view/mode/default`; `view.rememberView`/`view.forgetView` drive it, `setUri()` applies a record on navigation, and the old `ui/iconView`/`view/iconView/<uri>` flags are migrated on read. Covered by `tests/test_folderviews.cpp` |
 | Sort by name, size or modified, either direction | yes | yes (both panels, all five views, from the View menu or palette; last choice restored at startup) | `DirModel` sorts; `SortState` persists `view/sortColumn` and `view/sortOrder`, tolerates hand-written names and validates the column; `Panel` restores the selection and current file across a sort and shows the order in its status line; Miller columns pass the sort to every column model. Covered by `tests/test_sortstate.cpp`, `tests/test_sorting.cpp` and `tests/test_sortcommands.cpp` |
+| All / None / Invert selection | yes | yes (active panel's visible list, including the rightmost Miller column; filtered and hidden entries excluded) | `selection.all`, `selection.none` and `selection.invert` use `SelectionState` and `Panel::visibleList*`; Ctrl+A is routed by the focused lister so text fields keep their own select-all. Covered by `tests/test_selectionstate.cpp` and `tests/test_selectioncommands.cpp` |
 | Image preview | yes | yes | Keep |
 | Name filter | yes | yes | Keep |
 | Copy/move/mkdir/rename/trash | yes | yes | Keep |
@@ -245,6 +246,13 @@ already present.
    views; the choice is remembered across restarts and the panel's status line
    names it. Covered by `tests/test_sortstate.cpp`, `tests/test_sorting.cpp`
    and `tests/test_sortcommands.cpp`.
+0a. **All / None / Invert selection.** (implemented) `selection.all`,
+   `selection.none` and `selection.invert` replace the active panel's visible
+   selection (Ctrl+A, Ctrl+Shift+A, Ctrl+Shift+I) in all five views, with
+   filtered and hidden entries excluded; Miller acts on its rightmost column.
+   Toggle, same-type and select-by-pattern now use that same visible column.
+   Covered by `tests/test_selectionstate.cpp` and
+   `tests/test_selectioncommands.cpp`.
 1. **Select files of the same type.** (implemented) Context-menu action
    `selection.sameType` selects every file sharing the current file's extension.
 1a. **Select by pattern.** (implemented) Context-menu/command-palette action

@@ -48,6 +48,7 @@ public:
     Qt::SortOrder sortOrder() const;
     void setSort(int column, Qt::SortOrder order);
     void setSortColumn(int column);
+    void setShowHidden(bool show);
 
     bool millerView() const;
     void setMillerView(bool miller);
@@ -59,6 +60,16 @@ public:
     QStringList selectedUris() const;
     QString currentName() const;
     QString currentUri() const;
+
+    // The list the user is looking at: the single lister, or the rightmost
+    // column in Miller mode. Selection commands and their counts use these.
+    ListerView *visibleListView() const;
+    DirModel *visibleListModel() const;
+    int visibleRowCount() const;
+    int visibleSelectionCount() const;
+    void selectAllVisible();
+    void clearVisibleSelection();
+    void invertVisibleSelection();
 
     void focusPathBar();
     void focusLister();

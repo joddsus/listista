@@ -1,3 +1,4 @@
+#include "command.h"
 #include "mainwindow.h"
 #include "panel.h"
 #include "settingsmigration.h"
@@ -107,8 +108,22 @@ int main(int argc, char *argv[])
     // can be inspected without a compositor.
     if (!screenshotPath.isEmpty()) {
         bool ok = false;
-        const int delay = qEnvironmentVariableIntValue("LISTER_SCREENSHOT_DELAY", &ok);
-        QTimer::singleShot(ok ? delay : 200, &window, [&window, screenshotPath]() {
+        const int delay = ok ? qMax(100, qEnvironmentVariableIntValue("LISTER_SCREENSHOT_DELAY", &ok)) : 200;
+        // Verification hook: a command id can be run before the capture, so a
+        // menu command is demonstrable against the real binary without a
+        // compositor or a pointer. Only active together with --screenshot.
+        const QString command = qEnvironmentVariable("LISTER_SCREENSHOT_COMMAND");
+        if (!command.isEmpty()) {
+            QTimer::singleShot(delay / 2, &window, [&window, command]() {
+                CommandContext context;
+                context.sourcePath = window.sourcePanel()->uri();
+                context.destPath = window.destPanel()->uri();
+                context.selection = window.sourcePanel()->selection();
+                if (!CommandRegistry::instance().run(command, context))
+                    qWarning("could not run screenshot command %s", qPrintable(command));
+            });
+        }
+        QTimer::singleShot(delay, &window, [&window, screenshotPath]() {
             const QPixmap pixmap = window.grab();
             if (!pixmap.save(screenshotPath))
                 qWarning("could not save screenshot to %s", qPrintable(screenshotPath));

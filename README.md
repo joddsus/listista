@@ -50,12 +50,12 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 51 passing off-screen tests covering the
+The current development build has 53 passing off-screen tests covering the
 pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
 MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
-FolderViews, ListerGrid, SortState, ShellSession, SshAuth,
+FolderViews, ListerGrid, SelectionState, SortState, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others).
@@ -163,7 +163,11 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 - “Rename selected…” renames many files at once with find/replace, prefix,
   suffix, numbering and extension preservation, with a live preview.
 - “Select by pattern…” selects visible entries matching a wildcard pattern,
-  with a live match count before replacing the selection.
+  with a live match count before replacing the selection. Select all
+  (`Ctrl+A`), Select none (`Ctrl+Shift+A`) and Invert selection
+  (`Ctrl+Shift+I`) act on the active panel's visible list, including the
+  rightmost Miller column; the current filter and hidden-file setting decide
+  what they can touch.
 - Flat View lists a local folder tree recursively with relative paths;
   “Recent folders…” revisits earlier locations per panel.
 - Command palette, shortcut sheet, menus and toolbar all generated from one

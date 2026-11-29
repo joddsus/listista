@@ -26,16 +26,36 @@ public:
     // of them and remembered for columns opened later.
     void setSort(int column, Qt::SortOrder order);
 
+    // Each column owns a DirModel, so the panel's hidden-files choice must be
+    // handed to the existing columns and remembered for later ones.
+    void setShowHidden(bool show);
+
     // The selection in the deepest column that has one. Commands must act on
     // what the Miller browser shows, not on the hidden single-column view.
     QStringList selectedUris() const;
+    QStringList selectedNames() const;
     QString currentName() const;
+
+    // "The visible list" in Miller columns is the rightmost column, where the
+    // user is reading and selecting. All/None/Invert act there rather than on
+    // every open column at once.
+    ListerView *visibleListView() const;
+    DirModel *visibleListModel() const;
+    int visibleRowCount() const;
+    int visibleSelectionCount() const;
+    qint64 visibleSelectionBytes() const;
+    void selectAllVisible();
+    void clearVisibleSelection();
+    void invertVisibleSelection();
 
 signals:
     // Emitted when a folder is activated in a column.
     void directoryActivated(const QString &uri);
     // Emitted when a file (not a folder) is activated in a column.
     void fileActivated(const QString &uri);
+    // The panel's status line follows the selection in whichever column has
+    // one, even though the hidden single-column view knows nothing about it.
+    void selectionChanged();
 
 private:
     struct Column {
@@ -47,6 +67,8 @@ private:
     void rebuild();
     void addColumn(const QString &uri);
     void navigate(int columnIndex, const QString &name);
+    Column *activeColumn();
+    const Column *activeColumn() const;
 
     QScrollArea *m_scroll = nullptr;
     QWidget *m_container = nullptr;
@@ -57,4 +79,5 @@ private:
     // Mirrors DirModel's first column (Name), which is also the default sort.
     int m_sortColumn = 0;
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
+    bool m_showHidden = false;
 };

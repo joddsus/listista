@@ -33,6 +33,7 @@
 #include "fileshred.h"
 #include "imagedrop.h"
 #include "renamebatch.h"
+#include "selectionstate.h"
 #include "transferplan.h"
 #include "treesnapshot.h"
 #include "vfs.h"
@@ -1662,40 +1663,81 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("lister.toggleHidden"), tr("Show hidden"), tr("View"),
                   [this](CommandContext &) {
                       const bool show = !activePanel()->model()->showHidden();
-                      m_source->model()->setShowHidden(show);
-                      m_dest->model()->setShowHidden(show);
+                      m_source->setShowHidden(show);
+                      m_dest->setShowHidden(show);
+                  }});
+
+    registry.add({QStringLiteral("selection.all"), tr("Select all"), tr("Selection"),
+                  [this](CommandContext &) {
+                      Panel *panel = activePanel();
+                      panel->selectAllVisible();
+                      statusBar()->showMessage(tr("Selected %1 of %2 visible entries.")
+                                                   .arg(panel->visibleSelectionCount())
+                                                   .arg(panel->visibleRowCount()),
+                                               3000);
+                  }});
+
+    registry.add({QStringLiteral("selection.none"), tr("Select none"), tr("Selection"),
+                  [this](CommandContext &) {
+                      activePanel()->clearVisibleSelection();
+                      statusBar()->showMessage(tr("Selection cleared."), 3000);
+                  }});
+
+    registry.add({QStringLiteral("selection.invert"), tr("Invert selection"), tr("Selection"),
+                  [this](CommandContext &) {
+                      Panel *panel = activePanel();
+                      panel->invertVisibleSelection();
+                      if (panel->visibleSelectionCount() == 0)
+                          statusBar()->showMessage(tr("Selection cleared."), 3000);
+                      else
+                          statusBar()->showMessage(tr("Selected %1 of %2 visible entries.")
+                                                       .arg(panel->visibleSelectionCount())
+                                                       .arg(panel->visibleRowCount()),
+                                                   3000);
                   }});
 
     registry.add({QStringLiteral("selection.toggle"), tr("Select and move down"), tr("Selection"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      ListerView *view = panel->view();
+                      ListerView *view = panel->visibleListView();
+                      DirModel *model = panel->visibleListModel();
+                      if (!view || !model)
+                          return;
                       QItemSelectionModel *selection = view->selectionModel();
                       const QModelIndex current = view->currentIndex();
                       if (!current.isValid())
                           return;
 
-                      selection->select(current,
-                                        selection->isSelected(current)
-                                            ? QItemSelectionModel::Deselect
-                                            : QItemSelectionModel::Select);
+                      // Use the row in Miller's visible column as in the
+                      // lister; DirModel is a one-column list model.
+                      const QModelIndex row = model->index(current.row(), 0);
+                      selection->select(row, selection->isSelected(row)
+                                                 ? QItemSelectionModel::Deselect
+                                                 : QItemSelectionModel::Select);
 
-                      const QModelIndex next = view->model()->index(current.row() + 1, 0);
-                      if (next.isValid())
-                          view->setCurrentIndex(next);
+                      const QModelIndex next = model->index(current.row() + 1, 0);
+                      if (next.isValid()) {
+                          // Move the cursor without clearing the rows already
+                          // selected; setCurrentIndex() would select only next.
+                          selection->setCurrentIndex(next, QItemSelectionModel::NoUpdate);
+                          view->scrollTo(next);
+                      }
                   }});
 
     registry.add({QStringLiteral("selection.sameType"), tr("Select files of same type"), tr("Selection"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      ListerView *view = panel->view();
-                      DirModel *model = panel->model();
+                      ListerView *view = panel->visibleListView();
+                      DirModel *model = panel->visibleListModel();
+                      if (!view || !model)
+                          return;
                       const QModelIndex current = view->currentIndex();
                       int anchorRow = current.isValid() ? current.row() : -1;
                       if (anchorRow < 0) {
-                          const QModelIndexList sel = view->selectionModel()->selectedIndexes();
+                          const QVector<int> sel =
+                              SelectionState::selectedRows(view->selectionModel());
                           if (!sel.isEmpty())
-                              anchorRow = sel.first().row();
+                              anchorRow = sel.first();
                       }
                       if (anchorRow < 0 || anchorRow >= model->rowCount())
                           return;
@@ -1705,29 +1747,27 @@ void MainWindow::registerCommands()
                           return;
                       const QString suffix = QFileInfo(anchorName).suffix().toLower();
 
-                      // Clear the current selection, then select every file whose
-                      // extension matches the anchor. Directories are never
-                      // swept in, even when they share the suffix.
-                      view->selectionModel()->clearSelection();
+                      // Replace the selection with every file whose extension
+                      // matches the anchor. Directories are never swept in,
+                      // even when they share the suffix.
+                      QVector<int> rows;
                       for (int row = 0; row < model->rowCount(); ++row) {
                           const Entry &entry = model->entry(row);
                           if (entry.isDir)
                               continue;
                           if (QFileInfo(entry.name).suffix().toLower() != suffix)
                               continue;
-                          const QModelIndex index = model->index(row, 0);
-                          view->selectionModel()->select(index, QItemSelectionModel::Select);
+                          rows.append(row);
                       }
-                      if (current.isValid())
-                          view->setCurrentIndex(current);
+                      SelectionState::apply(view->selectionModel(), rows);
                   }});
 
     registry.add({QStringLiteral("selection.byPattern"), tr("Select by pattern…"), tr("Selection"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      ListerView *view = panel->view();
-                      DirModel *model = panel->model();
-                      if (model->rowCount() == 0)
+                      ListerView *view = panel->visibleListView();
+                      DirModel *model = panel->visibleListModel();
+                      if (!view || !model || model->rowCount() == 0)
                           return;
 
                       QDialog dialog(this);
@@ -1776,15 +1816,13 @@ void MainWindow::registerCommands()
                           return;
                       const QRegularExpression regex = compilePattern(pattern);
 
-                      view->selectionModel()->clearSelection();
+                      QVector<int> rows;
                       for (int row = 0; row < model->rowCount(); ++row) {
                           const QString name = model->data(model->index(row, 0), Qt::DisplayRole).toString();
-                          if (!regex.match(name).hasMatch())
-                              continue;
-                          view->selectionModel()->select(model->index(row, 0), QItemSelectionModel::Select);
+                          if (regex.match(name).hasMatch())
+                              rows.append(row);
                       }
-                      if (view->currentIndex().isValid())
-                          view->setCurrentIndex(view->currentIndex());
+                      SelectionState::apply(view->selectionModel(), rows);
                   }});
 
     registry.add({QStringLiteral("file.copy"), tr("Copy here"), tr("Files"),
@@ -5375,6 +5413,9 @@ void MainWindow::loadBindings()
         {QStringLiteral("tools.terminal"), QStringLiteral("Ctrl+T")},
         {QStringLiteral("tools.find"), QStringLiteral("Ctrl+Shift+F")},
         {QStringLiteral("bookmark.add"), QStringLiteral("Ctrl+D")},
+        {QStringLiteral("selection.all"), QStringLiteral("Ctrl+A")},
+        {QStringLiteral("selection.none"), QStringLiteral("Ctrl+Shift+A")},
+        {QStringLiteral("selection.invert"), QStringLiteral("Ctrl+Shift+I")},
         {QStringLiteral("selection.toggle"), QStringLiteral("Space")},
         {QStringLiteral("file.copy"), QStringLiteral("Alt+C")},
         {QStringLiteral("file.move"), QStringLiteral("Alt+M")},
@@ -5466,7 +5507,8 @@ void MainWindow::loadBindings()
         QStringLiteral("Delete"),     QStringLiteral("Space"),
         QStringLiteral("Ctrl+C"),     QStringLiteral("Ctrl+X"),
         QStringLiteral("Ctrl+V"),     QStringLiteral("Ctrl+H"),
-        QStringLiteral("Ctrl+L"),     QStringLiteral("Alt+Left"),
+        QStringLiteral("Ctrl+L"),     QStringLiteral("Ctrl+A"),
+        QStringLiteral("Alt+Left"),
         QStringLiteral("Alt+Right"),  QStringLiteral("Alt+Up"),
     };
 

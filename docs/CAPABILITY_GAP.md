@@ -28,6 +28,7 @@ for the full parity matrix and platform status.
 | Remember a folder's view | yes (Details, Icons, Large icons, Thumbnails or Miller columns; save it for the folder or return it to the default) | Details, Icons, Large icons, Thumbnails and Miller columns can each be remembered per folder (`view.rememberView`) and forgotten to follow the default (`view.forgetView`); the last chosen view becomes the default for unremembered folders, and the old global/per-folder icon flag is still read (as Thumbnails, the look it used to mean) | Closed, tested for all five views |
 | Details / Icons / Large icons / Thumbnails display modes | yes | five panel modes: sortable details list, a 32 px icon grid, a 64 px large-icon grid, and a 128 px Thumbnails grid that decodes real previews for images; Miller columns is the fifth. Icons and Large icons use file-type icons and never read picture data | Closed, tested |
 | Sort order (Name, Size, Modified; either direction) | yes | both panels, all five views, from the View menu or palette; the choice survives a restart | Closed, tested (`tests/test_sortstate.cpp`, `tests/test_sorting.cpp`, `tests/test_sortcommands.cpp`) |
+| All / None / Invert selection over the visible list | yes | Select all (Ctrl+A), Select none (Ctrl+Shift+A) and Invert selection (Ctrl+Shift+I) act on the active panel's visible list, including the rightmost Miller column; filtered and hidden entries never join | Closed, tested (`tests/test_selectionstate.cpp`, `tests/test_selectioncommands.cpp`) |
 | Icon-lookup device-open avoidance | Haiku-specific perf | n/a | Not applicable |
 | Move onto itself is a no-op; no folder into itself | yes | preflight `TransferPlan` before every local job | Closed, tested |
 | Symlinks/hard links never followed by delete, empty trash, shred | yes | link-safe removal and unlink-only shred | Closed, tested |
@@ -56,7 +57,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 51 tests.
+  that proves it. The off-screen suite now has 53 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -193,15 +194,100 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Next slice: sorting from the menu, in every view, and remembered (29 November 2026)
+## 4. Current slice: All, None and Invert on the visible list (29 November 2026)
+
+The remaining candidates in the audit were quick filtering, navigation history
+with cursor restoration, the hidden-files toggle and multi-file selection
+commands. Reading the source changed the list: `view.filter` (Ctrl+F) already
+filters the current folder live, `lister.historyBack` / `lister.historyForward`
+and `lister.parent` already navigate, and `lister.toggleHidden` already shows
+or hides dotfiles, so none of those was an open gap. Listi's guide explicitly
+promises All, None and Invert over the visible list, and Listista had only
+clicking, Space, same type and select-by-pattern. A user could not clear a
+large selection in one action or turn it inside out, and therefore could not
+say "everything except these" for copy, move, trash, properties or compress.
+That changes what every selection-based command can do, in every folder, every
+day. Cursor restoration after Back/Forward was the runner-up, but Listi does
+not document it and it changes one navigation detail rather than what a
+selection can express. The archive writers and SMB are still blocked by
+libraries; split-set editing and shredding remain deliberate refusals.
+
+### What it does
+
+- `src/selectionstate.h` / `src/selectionstate.cpp` (widget-free):
+  `SelectionState::allRows(model)`, `invertedRows(model, selection)`,
+  `selectedRows(selection)` and `apply(selection, rows)`. Rows are the unit,
+  so a name appears once even if a model ever selects several cells per row.
+  `apply` replaces the selection with whole-row ranges, clears without moving
+  the cursor, and keeps the current row when it is still valid.
+- `Panel` exposes the list the user is actually looking at:
+  `visibleListView()`, `visibleListModel()`, `visibleRowCount()`,
+  `visibleSelectionCount()`, plus `selectAllVisible()`,
+  `clearVisibleSelection()` and `invertVisibleSelection()`. In the four flat
+  views this is the lister; in Miller columns it is the rightmost column.
+  Name filtering therefore decides what All/None/Invert can touch, and hidden
+  entries never silently join either.
+- `selection.all` ("Select all"), `selection.none` ("Select none") and
+  `selection.invert` ("Invert selection") are in the Selection category, so
+  they appear in the Selection menu and command palette and are rebindable in
+  Preferences. Defaults are Ctrl+A, Ctrl+Shift+A and Ctrl+Shift+I. Ctrl+A is
+  routed by the focused lister instead of being a window-wide shortcut, so a
+  text field (path bar, filter, rename) still selects its own text.
+- The existing toggle, same-type and select-by-pattern commands now use the
+  same visible column as the new commands. Before this, they read the hidden
+  flat lister while Miller was showing, so in Miller they saw the wrong list
+  or none at all. The toggle command also moves the cursor with `NoUpdate`;
+  `setCurrentIndex()` selected only the new row and discarded the rest of a
+  multi-selection.
+- Miller columns' separate directory models now follow the panel's
+  hidden-files setting. They used to default to showing dotfiles even when the
+  flat lister hid them, so the two views of the same folder disagreed.
+- The status line and selection summary use the visible rows in both layouts.
+  In Miller they describe the rightmost column (the one the commands act on),
+  including its item count and selected sizes, instead of reporting the
+  hidden flat model.
+
+### Verified
+
+- `tests/test_selectionstate.cpp` (4 cases): All is the visible row count,
+  Invert is its complement, duplicate and out-of-range rows are ignored, and
+  both extremes (nothing selected, everything selected) are handled.
+- `tests/test_selectioncommands.cpp` (7 cases) against the real `MainWindow`
+  off-screen: All/None/Invert change the selected names and the visible
+  selection count; a filtered-out entry is not selected and does not come back
+  when the filter is cleared; one selected row is one name; all three commands
+  work in Miller columns and act on the rightmost column; same-type and toggle
+  use that same column; Ctrl+A goes to the focused lister; and all three
+  actions are in the Selection menu with the Selection category.
+- The full off-screen suite is **53/53**, with no skips or disabled tests.
+- The built binary was started with `QT_QPA_PLATFORM=offscreen`, an isolated
+  `XDG_CONFIG_HOME` seeded with `view/showHidden=false`, a folder of four
+  visible files plus one dotfile, and `--screenshot` with
+  `LISTER_SCREENSHOT_COMMAND=selection.all` (a hook that runs a palette
+  command against the real window only in screenshot mode). It selected all
+  four visible rows, left the dotfile out, left the other panel untouched and
+  exited 0.
+
+### Still unverified
+
+- No person clicked the Selection menu or pressed the keys: the actions,
+  category, command ids, shortcut routing and effects are asserted against the
+  real window, but the popup itself was not opened.
+- Miller commands act on the rightmost column only, not on every open column
+  at once. That matches the panel's current-folder role but is narrower than
+  "select everything visible in all columns".
+- The status summary still adds folder sizes as the backend reports them and
+  does not split files, folders, links and unreadable entries into Listi's
+  separate counts.
+
+## 4a. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
 
 Listi sorts a pane by Name, Size or Modified, in either direction. Listista
 could only sort by clicking the Details column header: a user in the Icon,
 Large-icons, Thumbnails or Miller view had no sort control at all, the status
 line never said how the folder was ordered, and the next start went back to
 Name ascending because nothing remembered the choice. Sorting is a daily,
-every-folder action, more consequential than inverting a selection or opening
-the same folder in the other panel, so it was the highest-value open row. SMB
+every-folder action, so it was the highest-value open row at that point. SMB
 and the archive writers are still blocked by libraries, and split sets and
 shredding remain deliberate refusals.
 
@@ -260,7 +346,7 @@ shredding remain deliberate refusals.
   column models, all five actions are present in the View menu with the View
   category, and a sort chosen through the commands is written to settings and
   reapplied after the window is closed and reopened.
-- The full off-screen suite is 51/51, and the built binary was started with
+- The then-current full off-screen suite was 51/51, and the built binary was started with
   `QT_QPA_PLATFORM=offscreen`, an isolated `XDG_CONFIG_HOME` seeded with
   `view/sortColumn=1`, `view/sortOrder=descending`, two folders and
   `--screenshot`; it rendered a frame and exited 0.
@@ -275,7 +361,7 @@ shredding remain deliberate refusals.
 - Date sorting uses the modification time the backend reports; archive members
   without a date sort as the oldest.
 
-## 4a. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
+## 4b. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
 
 Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
 Miller columns — and Listista only had three (Details, one fixed 96 px
@@ -349,7 +435,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4b. Previous slice: remembering a folder's view (29 November 2026)
+## 4c. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -407,7 +493,7 @@ toggles, and each also becomes the default for folders nobody has remembered
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4c. Previous slice: undo of a permanent delete (28 November 2026)
+## 4d. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -474,7 +560,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4d. Earlier slice: redo (28 November 2026)
+## 4e. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -528,7 +614,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4e. Earlier still: undo
+## 4f. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

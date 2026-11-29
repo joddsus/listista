@@ -225,14 +225,15 @@ it reuses the journal and redo machinery that already exists.
   shortcut sheet) are the three entry points. Undo/Redo for a delete run on the
   same worker as the other transfers. `Empty trash` also removes the matching
   `.trashinfo` records, so the trash listing stays truthful.
-- Tests: `tests/test_recoverybin.cpp` (25 cases: file, tree with empty folder
+- Tests: `tests/test_recoverybin.cpp` (28 cases: file, tree with empty folder
   and link, duplicate names, nested selection, missing path, bin inside the
   bin, bin that is a file, a mid-way failure, restore, idempotent restore,
   changed copy, occupied original, vanished item, recreated parent, listing with
   its original location, listing an entry with a missing record, refusing a
   listed entry that changed, not listing an entry that is already back, purging
   one entry and its record, an idempotent single purge, a purge record pointing
-  outside its bin, purge)
+  outside its bin, one count per entry for a restore batch and for a purge
+  batch, a cancelled batch that stops after the entries it handled, purge)
   and two delete cases in `tests/test_redo.cpp`. The listing is read from disk
   exactly as a fresh process would, so the restart path is the tested path.
 

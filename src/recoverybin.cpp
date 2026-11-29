@@ -606,6 +606,77 @@ bool purgeEntry(const Item &item, QString *error)
     return true;
 }
 
+namespace {
+
+// The one loop both batch calls use. The only difference is who reports the
+// finished item: restore() has the progress object and reports it, purgeEntry()
+// does not, so its success is counted here. Reporting it in both places would
+// double the item count in the progress dialog and the job report.
+RecoveryBin::BatchResult runEach(const QVector<RecoveryBin::Item> &items, bool purge,
+                                 const FileOps::Progress &progress)
+{
+    RecoveryBin::BatchResult result;
+
+    for (const RecoveryBin::Item &item : items) {
+        if (progress.cancelled && progress.cancelled())
+            break;
+
+        const QString shown
+            = QFileInfo(item.originalPath.isEmpty() ? item.storedPath : item.originalPath)
+                  .fileName();
+        if (progress.current)
+            progress.current(shown);
+
+        QString failure;
+        if (purge) {
+            if (!RecoveryBin::purgeEntry(item, &failure)) {
+                result.failed.append(item.originalPath.isEmpty() ? item.storedPath
+                                                                 : item.originalPath);
+                result.problems.append(failure.isEmpty()
+                                           ? QObject::tr("%1 could not be deleted.").arg(shown)
+                                           : failure);
+                continue;
+            }
+            ++result.done;
+            if (progress.itemDone)
+                progress.itemDone();
+            continue;
+        }
+
+        if (!RecoveryBin::restore(item, &failure, progress)) {
+            result.failed.append(item.originalPath.isEmpty() ? item.storedPath
+                                                             : item.originalPath);
+            result.problems.append(failure.isEmpty()
+                                       ? QObject::tr("%1 could not be restored.").arg(shown)
+                                       : failure);
+            continue;
+        }
+        ++result.done; // restore() already reported the item
+    }
+
+    return result;
+}
+
+} // namespace
+
+RecoveryBin::BatchResult restoreEach(const QVector<Item> &items,
+                                     const FileOps::Progress &progress)
+{
+    // Deepest path first: restoring "a" before "a/b" would put the child into a
+    // folder that does not exist yet.
+    QVector<Item> ordered = items;
+    std::sort(ordered.begin(), ordered.end(), [](const Item &a, const Item &b) {
+        return a.originalPath.size() > b.originalPath.size();
+    });
+    return runEach(ordered, false, progress);
+}
+
+RecoveryBin::BatchResult purgeEach(const QVector<Item> &items,
+                                   const FileOps::Progress &progress)
+{
+    return runEach(items, true, progress);
+}
+
 QVector<StoredEntry> list(const QString &root)
 {
     QVector<StoredEntry> entries;

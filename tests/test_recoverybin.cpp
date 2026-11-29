@@ -33,6 +33,9 @@ private slots:
     void listsAnEntryWhoseRecordIsMissingAsNotRestorable();
     void refusesToRestoreAListedEntryThatChanged();
     void doesNotListAnEntryThatIsAlreadyBack();
+    void restoreEachCountsEveryEntryOnce();
+    void purgeEachCountsEveryEntryOnce();
+    void restoreEachStopsAndReportsWhenCancelled();
     void purgeEntryRemovesOneEntryAndItsRecord();
     void purgeEntryIsIdempotent();
     void purgeEntryRefusesAPathOutsideItsBin();
@@ -493,6 +496,99 @@ void TestRecoveryBin::doesNotListAnEntryThatIsAlreadyBack()
     QVERIFY2(RecoveryBin::restore(entries.first().item, &error), qPrintable(error));
     QCOMPARE(readFile(file), QByteArray("back again"));
     QVERIFY(RecoveryBin::list(bin).isEmpty());
+}
+
+void TestRecoveryBin::restoreEachCountsEveryEntryOnce()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QStringList files;
+    for (int i = 0; i < 3; ++i) {
+        const QString path = tmp.path() + QStringLiteral("/each-%1.txt").arg(i);
+        writeFile(path, QByteArray("entry ") + QByteArray::number(i));
+        files.append(path);
+    }
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take(files, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+    QCOMPARE(taken.stored.size(), 3);
+
+    int reported = 0;
+    FileOps::Progress progress;
+    progress.itemDone = [&reported]() { ++reported; };
+
+    const RecoveryBin::BatchResult batch = RecoveryBin::restoreEach(taken.stored, progress);
+    QCOMPARE(batch.done, 3);
+    QVERIFY2(batch.problems.isEmpty(), qPrintable(batch.problems.join(QLatin1Char('\n'))));
+    // restore() reports the item it finished, and the batch must not report it
+    // again: the progress dialog and the job report count the same three.
+    QCOMPARE(reported, batch.done);
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+    for (const QString &file : files)
+        QVERIFY(QFile::exists(file));
+}
+
+void TestRecoveryBin::purgeEachCountsEveryEntryOnce()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QStringList files;
+    for (int i = 0; i < 2; ++i) {
+        const QString path = tmp.path() + QStringLiteral("/drop-%1.txt").arg(i);
+        writeFile(path, QByteArray("drop ") + QByteArray::number(i));
+        files.append(path);
+    }
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take(files, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    int reported = 0;
+    FileOps::Progress progress;
+    progress.itemDone = [&reported]() { ++reported; };
+
+    const RecoveryBin::BatchResult batch = RecoveryBin::purgeEach(taken.stored, progress);
+    QCOMPARE(batch.done, 2);
+    QVERIFY2(batch.problems.isEmpty(), qPrintable(batch.problems.join(QLatin1Char('\n'))));
+    // purgeEntry() has no progress object, so the batch is the only reporter.
+    QCOMPARE(reported, 2);
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+    for (const QString &file : files)
+        QVERIFY(!QFile::exists(file));
+}
+
+void TestRecoveryBin::restoreEachStopsAndReportsWhenCancelled()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QStringList files;
+    for (int i = 0; i < 3; ++i) {
+        const QString path = tmp.path() + QStringLiteral("/stop-%1.txt").arg(i);
+        writeFile(path, QByteArray("stop ") + QByteArray::number(i));
+        files.append(path);
+    }
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take(files, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    int reported = 0;
+    bool stopped = false;
+    FileOps::Progress progress;
+    progress.itemDone = [&reported, &stopped]() {
+        ++reported;
+        stopped = true; // ask for a stop as soon as one entry is back
+    };
+    progress.cancelled = [&stopped]() { return stopped; };
+
+    const RecoveryBin::BatchResult batch = RecoveryBin::restoreEach(taken.stored, progress);
+    // One entry handled, and the report says exactly one rather than claiming
+    // everything was restored.
+    QCOMPARE(batch.done, 1);
+    QCOMPARE(reported, 1);
+    QVERIFY2(batch.failed.isEmpty(), qPrintable(batch.failed.join(QLatin1Char('\n'))));
+    QCOMPARE(RecoveryBin::list(bin).size(), 2);
 }
 
 void TestRecoveryBin::purgeEntryRemovesOneEntryAndItsRecord()

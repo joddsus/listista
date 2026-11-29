@@ -86,6 +86,25 @@ bool restore(const Item &item, QString *error,
 // folder is refused instead of followed.
 bool purgeEntry(const Item &item, QString *error);
 
+// What a batch of restores or purges did. `done` counts entries that fully
+// succeeded, not attempts, and `failed` holds one path per entry left behind so
+// a job report can show what stayed in the bin.
+struct BatchResult
+{
+    int done = 0;
+    QStringList failed;
+    QStringList problems;
+};
+
+// Restores each item, deepest path first, stopping when progress.cancelled().
+// restore() reports the finished item itself through progress.itemDone, so this
+// never reports it a second time.
+BatchResult restoreEach(const QVector<Item> &items, const FileOps::Progress &progress);
+
+// Deletes each item for good. purgeEntry() has no progress object, so this is
+// where a purged item is counted, once.
+BatchResult purgeEach(const QVector<Item> &items, const FileOps::Progress &progress);
+
 // Restores a whole journal entry, deepest path first so a nested entry never
 // lands before the folder that holds it.
 RestoreResult restoreAll(const QVector<Item> &items, const QString &errorPrefix = QString(),

@@ -3976,45 +3976,30 @@ void MainWindow::showRecoveryBin()
     auto outcome = std::make_shared<Outcome>();
     const QString title = purging ? tr("Deleting from the deleted files")
                                   : tr("Restoring from the deleted files");
+    const int total = wanted.size();
 
+    // The batch helpers own the item accounting: a restore reports its own item
+    // through the progress object, a purge is counted by the helper, so either
+    // way the dialog and the job report count each entry exactly once.
     startTask(
         title,
         [wanted, purging, outcome](FileOps::Progress &progress, QString *error) {
-            QStringList failed;
-            for (const RecoveryBin::Item &item : wanted) {
-                if (progress.cancelled && progress.cancelled())
-                    break;
-                const QString shown
-                    = QFileInfo(item.originalPath.isEmpty() ? item.storedPath : item.originalPath)
-                          .fileName();
-                if (progress.current)
-                    progress.current(shown);
-
-                QString failure;
-                const bool ok = purging ? RecoveryBin::purgeEntry(item, &failure)
-                                        : RecoveryBin::restore(item, &failure, progress);
-                if (ok) {
-                    ++outcome->done;
-                    if (progress.itemDone)
-                        progress.itemDone();
-                    continue;
-                }
-                failed.append(item.originalPath.isEmpty() ? item.storedPath : item.originalPath);
-                outcome->problems.append(
-                    failure.isEmpty()
-                        ? tr("%1 could not be %2.")
-                              .arg(shown, purging ? tr("deleted") : tr("restored"))
-                        : failure);
-            }
-            if (error && !outcome->problems.isEmpty())
-                *error = outcome->problems.join(QLatin1Char('\n'));
-            return failed;
+            const RecoveryBin::BatchResult batch
+                = purging ? RecoveryBin::purgeEach(wanted, progress)
+                          : RecoveryBin::restoreEach(wanted, progress);
+            outcome->done = batch.done;
+            outcome->problems = batch.problems;
+            if (error && !batch.problems.isEmpty())
+                *error = batch.problems.join(QLatin1Char('\n'));
+            return batch.failed;
         },
-        QString(), [this, outcome, purging, skipped](const TaskOutcome &task) {
+        QString(), [this, outcome, purging, skipped, total](const TaskOutcome &task) {
             QStringList problems = skipped + outcome->problems;
             if (task.cancelled)
-                problems.append(tr("The remaining entries were left alone because you stopped "
-                                   "the job."));
+                problems.append(tr("Stopped after %1 of %2 entry(s); the rest are still in "
+                                   "the bin.")
+                                    .arg(outcome->done)
+                                    .arg(total));
             if (!problems.isEmpty()) {
                 QMessageBox::warning(
                     this, tr("Deleted files"),

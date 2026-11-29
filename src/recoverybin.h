@@ -81,6 +81,11 @@ TakeResult take(const QStringList &paths, const QString &root,
 bool restore(const Item &item, QString *error,
              const FileOps::Progress &progress = FileOps::Progress());
 
+// Deletes one stored entry (and its record) for good. Missing already counts as
+// done so a retried purge cannot fail, and a path outside the entry's own bin
+// folder is refused instead of followed.
+bool purgeEntry(const Item &item, QString *error);
+
 // Restores a whole journal entry, deepest path first so a nested entry never
 // lands before the folder that holds it.
 RestoreResult restoreAll(const QVector<Item> &items, const QString &errorPrefix = QString(),

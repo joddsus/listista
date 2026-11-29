@@ -3905,31 +3905,44 @@ void MainWindow::showRecoveryBin()
 
     auto *buttons = new QDialogButtonBox(&dialog);
     auto *restoreButton = buttons->addButton(tr("Restore selected"), QDialogButtonBox::AcceptRole);
+    auto *purgeButton
+        = buttons->addButton(tr("Delete selected for good"), QDialogButtonBox::DestructiveRole);
     buttons->addButton(QDialogButtonBox::Close);
     layout->addWidget(buttons);
+
+    // Both actions move real data, so they run as a task after this dialog is
+    // gone: a restore can be a cross-filesystem copy and a purge can walk a
+    // whole tree, and neither may freeze the window.
+    bool purging = false;
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(restoreButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(purgeButton, &QPushButton::clicked, &dialog, [&dialog, &purging]() {
+        purging = true;
+        dialog.accept();
+    });
 
     if (dialog.exec() != QDialog::Accepted)
         return;
 
     QList<QTreeWidgetItem *> selected = tree->selectedItems();
     if (selected.isEmpty()) {
-        statusBar()->showMessage(tr("Select an entry to restore first."), 4000);
+        statusBar()->showMessage(tr("Select an entry first."), 4000);
         return;
     }
 
     // Deepest original path first, so a nested entry never lands before the
     // folder that should hold it.
     QVector<RecoveryBin::Item> wanted;
-    QStringList refused;
+    QStringList skipped;
     for (QTreeWidgetItem *row : selected) {
         const int index = row->data(0, Qt::UserRole).toInt();
         if (index < 0 || index >= entries.size())
             continue;
         const RecoveryBin::StoredEntry &entry = entries.at(index);
-        if (!entry.restorable) {
-            refused.append(tr("%1: %2").arg(entry.name, entry.problem));
+        // An entry with no record cannot be restored, but it can still be
+        // deleted for good, so purging takes whatever was selected.
+        if (!purging && !entry.restorable) {
+            skipped.append(tr("%1: %2").arg(entry.name, entry.problem));
             continue;
         }
         wanted.append(entry.item);
@@ -3939,29 +3952,83 @@ void MainWindow::showRecoveryBin()
         return a.originalPath.size() > b.originalPath.size();
     });
 
-    int restored = 0;
-    QStringList failures = refused;
-    for (const RecoveryBin::Item &item : wanted) {
-        QString failure;
-        if (RecoveryBin::restore(item, &failure, FileOps::Progress())) {
-            ++restored;
-            continue;
-        }
-        failures.append(failure.isEmpty()
-                            ? tr("%1 could not be restored.").arg(QFileInfo(item.originalPath).fileName())
-                            : failure);
+    if (wanted.isEmpty()) {
+        QMessageBox::warning(this, tr("Deleted files"),
+                             tr("Nothing here can be restored.\n\n%1")
+                                 .arg(skipped.join(QLatin1Char('\n'))));
+        return;
     }
 
-    refreshBoth();
-    if (!failures.isEmpty()) {
-        QMessageBox::warning(this, tr("Deleted files"),
-                             tr("%1 entry(s) were restored; these were left in the bin:\n\n%2")
-                                 .arg(restored)
-                                 .arg(failures.join(QLatin1Char('\n'))));
-    } else {
-        statusBar()->showMessage(tr("Restored %1 entry(s) from the recovery bin.").arg(restored),
-                                 6000);
+    if (purging
+        && QMessageBox::question(this, tr("Delete for good"),
+                                 tr("Delete %1 entry(s) from the recovery bin for good?\n\n"
+                                    "This cannot be undone.")
+                                     .arg(wanted.size()),
+                                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
+               != QMessageBox::Yes) {
+        return;
     }
+
+    struct Outcome {
+        int done = 0;
+        QStringList problems;
+    };
+    auto outcome = std::make_shared<Outcome>();
+    const QString title = purging ? tr("Deleting from the deleted files")
+                                  : tr("Restoring from the deleted files");
+
+    startTask(
+        title,
+        [wanted, purging, outcome](FileOps::Progress &progress, QString *error) {
+            QStringList failed;
+            for (const RecoveryBin::Item &item : wanted) {
+                if (progress.cancelled && progress.cancelled())
+                    break;
+                const QString shown
+                    = QFileInfo(item.originalPath.isEmpty() ? item.storedPath : item.originalPath)
+                          .fileName();
+                if (progress.current)
+                    progress.current(shown);
+
+                QString failure;
+                const bool ok = purging ? RecoveryBin::purgeEntry(item, &failure)
+                                        : RecoveryBin::restore(item, &failure, progress);
+                if (ok) {
+                    ++outcome->done;
+                    if (progress.itemDone)
+                        progress.itemDone();
+                    continue;
+                }
+                failed.append(item.originalPath.isEmpty() ? item.storedPath : item.originalPath);
+                outcome->problems.append(
+                    failure.isEmpty()
+                        ? tr("%1 could not be %2.")
+                              .arg(shown, purging ? tr("deleted") : tr("restored"))
+                        : failure);
+            }
+            if (error && !outcome->problems.isEmpty())
+                *error = outcome->problems.join(QLatin1Char('\n'));
+            return failed;
+        },
+        QString(), [this, outcome, purging, skipped](const TaskOutcome &task) {
+            QStringList problems = skipped + outcome->problems;
+            if (task.cancelled)
+                problems.append(tr("The remaining entries were left alone because you stopped "
+                                   "the job."));
+            if (!problems.isEmpty()) {
+                QMessageBox::warning(
+                    this, tr("Deleted files"),
+                    tr("%1 entry(s) were %2; these were left in the bin:\n\n%3")
+                        .arg(outcome->done)
+                        .arg(purging ? tr("deleted") : tr("restored"))
+                        .arg(problems.join(QLatin1Char('\n'))));
+                return;
+            }
+            statusBar()->showMessage(
+                purging ? tr("Deleted %1 entry(s) for good.").arg(outcome->done)
+                        : tr("Restored %1 entry(s) from the recovery bin.").arg(outcome->done),
+                6000);
+        });
 }
 
 bool MainWindow::undoLast(QString *error)

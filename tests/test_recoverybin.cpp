@@ -33,6 +33,9 @@ private slots:
     void listsAnEntryWhoseRecordIsMissingAsNotRestorable();
     void refusesToRestoreAListedEntryThatChanged();
     void doesNotListAnEntryThatIsAlreadyBack();
+    void purgeEntryRemovesOneEntryAndItsRecord();
+    void purgeEntryIsIdempotent();
+    void purgeEntryRefusesAPathOutsideItsBin();
     void purgeRemovesEverything();
 
 private:
@@ -490,6 +493,71 @@ void TestRecoveryBin::doesNotListAnEntryThatIsAlreadyBack()
     QVERIFY2(RecoveryBin::restore(entries.first().item, &error), qPrintable(error));
     QCOMPARE(readFile(file), QByteArray("back again"));
     QVERIFY(RecoveryBin::list(bin).isEmpty());
+}
+
+void TestRecoveryBin::purgeEntryRemovesOneEntryAndItsRecord()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString one = tmp.path() + QStringLiteral("/one.txt");
+    const QString two = tmp.path() + QStringLiteral("/two.txt");
+    writeFile(one, "one");
+    writeFile(two, "two");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({one, two}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+    QCOMPARE(RecoveryBin::list(bin).size(), 2);
+
+    QString error;
+    QVERIFY2(RecoveryBin::purgeEntry(taken.stored.at(0), &error), qPrintable(error));
+    QVERIFY(!QFile::exists(taken.stored.at(0).storedPath));
+    QVERIFY(!QFile::exists(taken.stored.at(0).storedPath + QStringLiteral(".entry")));
+    // Exactly one entry is left, and its record still makes it restorable.
+    const QVector<RecoveryBin::StoredEntry> left = RecoveryBin::list(bin);
+    QCOMPARE(left.size(), 1);
+    QVERIFY(left.first().restorable);
+    QCOMPARE(left.first().item.originalPath, taken.stored.at(1).originalPath);
+}
+
+void TestRecoveryBin::purgeEntryIsIdempotent()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString file = tmp.path() + QStringLiteral("/gone.txt");
+    writeFile(file, "gone");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({file}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    QString error;
+    QVERIFY2(RecoveryBin::purgeEntry(taken.stored.first(), &error), qPrintable(error));
+    QVERIFY2(RecoveryBin::purgeEntry(taken.stored.first(), &error), qPrintable(error));
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+    // Purging never touches the original location.
+    QVERIFY(!QFile::exists(file));
+}
+
+void TestRecoveryBin::purgeEntryRefusesAPathOutsideItsBin()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString outside = tmp.path() + QStringLiteral("/keep.txt");
+    writeFile(outside, "keep me");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    QVERIFY(QDir().mkpath(bin));
+
+    // A record that points outside the bin folder it claims to belong to.
+    RecoveryBin::Item item;
+    item.storedPath = outside;
+    item.binRoot = bin;
+    item.originalPath = outside;
+
+    QString error;
+    QVERIFY(!RecoveryBin::purgeEntry(item, &error));
+    QVERIFY2(error.contains(QStringLiteral("not inside the recovery bin")), qPrintable(error));
+    QCOMPARE(readFile(outside), QByteArray("keep me"));
 }
 
 void TestRecoveryBin::purgeRemovesEverything()

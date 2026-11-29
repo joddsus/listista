@@ -570,6 +570,42 @@ RestoreResult restoreAll(const QVector<Item> &items, const QString &errorPrefix,
     return result;
 }
 
+bool purgeEntry(const Item &item, QString *error)
+{
+    const QString stored = cleanPath(item.storedPath);
+    const QString root = cleanPath(item.binRoot);
+    const QString name = QFileInfo(stored).fileName();
+
+    // The dialog hands back records it read itself; still never delete anything
+    // a record could point at outside its own bin folder.
+    if (stored.isEmpty() || root.isEmpty() || stored == root || !isInside(stored, root)) {
+        if (error) {
+            *error = QObject::tr("%1 is not inside the recovery bin, so nothing was deleted.")
+                         .arg(name.isEmpty() ? stored : name);
+        }
+        return false;
+    }
+
+    if (!existsAsEntry(stored)) {
+        QFile::remove(sidecarPath(stored));
+        return true;
+    }
+
+    const QFileInfo info(stored);
+    const bool ok = (info.isDir() && !info.isSymLink()) ? QDir(stored).removeRecursively()
+                                                       : QFile::remove(stored);
+    if (!ok) {
+        if (error) {
+            *error = QObject::tr("Could not delete %1 completely; what is left is still listed.")
+                         .arg(name);
+        }
+        return false;
+    }
+
+    QFile::remove(sidecarPath(stored));
+    return true;
+}
+
 QVector<StoredEntry> list(const QString &root)
 {
     QVector<StoredEntry> entries;

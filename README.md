@@ -203,7 +203,9 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   where it came from, so **Deleted files…** (`file.recoveryBin`) lists the bin
   from disk and restores an entry deleted before a restart, under the same
   shape check; an entry whose record is gone is listed as unrestorable rather
-  than guessed at. **Empty deleted files** (`file.emptyRecovery`) is the
+  than guessed at. Restoring and "Delete selected for good" run as background
+  tasks with progress and cancel, and the latter purges just the chosen entries.
+  **Empty deleted files** (`file.emptyRecovery`) is the
   command that really frees the space; until it runs, deleted items keep using
   disk. A remote or archive delete, and shredding, stay permanent.
 - Redo (`Ctrl+Shift+Z` or `Ctrl+Y`) replays an undone operation, including

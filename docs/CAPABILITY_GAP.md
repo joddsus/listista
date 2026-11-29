@@ -116,7 +116,12 @@ Notes:
   whether it was copied) and `file.recoveryBin` ("Deleted files…", Files menu
   and palette) lists the bin straight from disk: a delete from yesterday can be
   restored without the journal, with the same shape check and the same honest
-  refusals. An entry whose record is missing or whose original name is taken is
+  refusals. Restoring or deleting a selection runs as a background task like
+  every other file operation (a restore may be a cross-filesystem copy, and a
+  purge walks the entry) with progress, cancel and a per-entry report of what
+  was left in the bin and why; "Delete selected for good" purges one or a few
+  entries without emptying the whole bin, after a confirmation. An entry whose
+  record is missing or whose original name is taken is
   listed and explained instead of being guessed at; an entry already back is
   not listed, and restoring it again counts as success rather than a failure. A
   remote or archive entry has no local bin, so such a delete stays permanent and
@@ -220,12 +225,14 @@ it reuses the journal and redo machinery that already exists.
   shortcut sheet) are the three entry points. Undo/Redo for a delete run on the
   same worker as the other transfers. `Empty trash` also removes the matching
   `.trashinfo` records, so the trash listing stays truthful.
-- Tests: `tests/test_recoverybin.cpp` (22 cases: file, tree with empty folder
+- Tests: `tests/test_recoverybin.cpp` (25 cases: file, tree with empty folder
   and link, duplicate names, nested selection, missing path, bin inside the
   bin, bin that is a file, a mid-way failure, restore, idempotent restore,
   changed copy, occupied original, vanished item, recreated parent, listing with
   its original location, listing an entry with a missing record, refusing a
-  listed entry that changed, not listing an entry that is already back, purge)
+  listed entry that changed, not listing an entry that is already back, purging
+  one entry and its record, an idempotent single purge, a purge record pointing
+  outside its bin, purge)
   and two delete cases in `tests/test_redo.cpp`. The listing is read from disk
   exactly as a fresh process would, so the restart path is the tested path.
 

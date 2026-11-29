@@ -241,7 +241,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
   three cells are genuinely different and fit picture plus label, that a taller
   font only adds height, that only Thumbnails decodes previews, and that each
   grid name survives a `FolderViews` round trip.
-  `tests/test_listerrender.cpp` (5 cases, off-screen `QApplication`) paints the
+  `tests/test_listerrender.cpp` (6 cases, off-screen `QApplication`) paints the
   real delegate into a pixmap: the size hint equals the laid-out cell in all
   three styles, the Thumbnails cell contains the decoded red test image while
   the icon grids contain none of it, Details keeps the row height, every style
@@ -282,7 +282,8 @@ deliberate refusals (split sets, shredding).
 ### What it does
 
 - `src/folderviews.h` / `src/folderviews.cpp` (widget-free, QSettings-backed):
-  `Mode` (Details, Icons, Miller), `name()`/`fromName()`, `defaultMode()`/
+  `Mode` (Details, Icons and Miller at that point), `name()`/`fromName()`,
+  `defaultMode()`/
   `setDefaultMode()`, `storedMode()`, `remember()`, `forget()` and `modeFor()`.
   Records live under `view/mode/default` and one `view/mode/<uri>` per folder,
   with the URI percent-encoded so an archive member or a folder name containing

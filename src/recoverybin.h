@@ -41,13 +41,6 @@ struct TakeResult
     bool cancelled = false;
 };
 
-struct RestoreResult
-{
-    QStringList failed;
-    QStringList errors;
-    QString error;
-};
-
 // One entry as the bin can show it in a list. The undo journal is session-only,
 // so a browse dialog reads this instead: everything it needs is stored next to
 // the entry, which is what makes the bin usable after a restart.
@@ -87,28 +80,31 @@ bool restore(const Item &item, QString *error,
 bool purgeEntry(const Item &item, QString *error);
 
 // What a batch of restores or purges did. `done` counts entries that fully
-// succeeded, not attempts, and `failed` holds one path per entry left behind so
-// a job report can show what stayed in the bin.
+// succeeded, not attempts, and `failed` holds one path per entry left behind
+// with the matching message in `problems`, so a job report can show what stayed
+// in the bin. `error` is those problems joined, with `errorPrefix` in front.
 struct BatchResult
 {
     int done = 0;
     QStringList failed;
     QStringList problems;
+    QString error;
 };
 
-// Restores each item, deepest path first, stopping when progress.cancelled().
-// restore() reports the finished item itself through progress.itemDone, so this
-// never reports it a second time.
-BatchResult restoreEach(const QVector<Item> &items, const FileOps::Progress &progress);
+// Restores each item, deepest path first so a nested entry never lands before
+// the folder that holds it, stopping when progress.cancelled(). This is the one
+// restore batch (undo and the Deleted files dialog both use it) and it owns the
+// item accounting: the progress object hears about each entry exactly once.
+// `errorPrefix` heads `error` when something was left behind, which is what a
+// journal undo needs to say which operation failed.
+BatchResult restoreEach(const QVector<Item> &items,
+                        const FileOps::Progress &progress = FileOps::Progress(),
+                        const QString &errorPrefix = QString());
 
-// Deletes each item for good. purgeEntry() has no progress object, so this is
-// where a purged item is counted, once.
-BatchResult purgeEach(const QVector<Item> &items, const FileOps::Progress &progress);
-
-// Restores a whole journal entry, deepest path first so a nested entry never
-// lands before the folder that holds it.
-RestoreResult restoreAll(const QVector<Item> &items, const QString &errorPrefix = QString(),
-                         const FileOps::Progress &progress = FileOps::Progress());
+// Deletes each item for good, stopping when progress.cancelled(). Shares the
+// same loop and accounting as restoreEach().
+BatchResult purgeEach(const QVector<Item> &items,
+                      const FileOps::Progress &progress = FileOps::Progress());
 
 // Deletes everything the bin holds, across all sessions. Returns how many
 // entries were removed.

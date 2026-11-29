@@ -219,13 +219,16 @@ it reuses the journal and redo machinery that already exists.
 - `UndoStack::OpType::Delete` records each entry's original path, stored path,
   bin folder and shape. `applyUndo` restores deepest path first and is
   idempotent per entry; `Redo::run` re-takes the entries into the same bin with
-  refreshed records.
+  refreshed records. Undo and the `Deleted files…` dialog share one batch loop
+  (`RecoveryBin::restoreEach`/`purgeEach` over one internal `runEach`), which
+  sorts a restore deepest-first, counts each finished entry exactly once and
+  collects one path and one message per entry it had to leave behind.
 - UI: the permanent-delete confirmation in `file.trash`, `file.emptyTrash` and
   the new `file.emptyRecovery` ("Empty deleted files", Files menu, palette and
   shortcut sheet) are the three entry points. Undo/Redo for a delete run on the
   same worker as the other transfers. `Empty trash` also removes the matching
   `.trashinfo` records, so the trash listing stays truthful.
-- Tests: `tests/test_recoverybin.cpp` (28 cases: file, tree with empty folder
+- Tests: `tests/test_recoverybin.cpp` (29 cases: file, tree with empty folder
   and link, duplicate names, nested selection, missing path, bin inside the
   bin, bin that is a file, a mid-way failure, restore, idempotent restore,
   changed copy, occupied original, vanished item, recreated parent, listing with
@@ -233,7 +236,8 @@ it reuses the journal and redo machinery that already exists.
   listed entry that changed, not listing an entry that is already back, purging
   one entry and its record, an idempotent single purge, a purge record pointing
   outside its bin, one count per entry for a restore batch and for a purge
-  batch, a cancelled batch that stops after the entries it handled, purge)
+  batch, a cancelled batch that stops after the entries it handled, the error
+  prefix the undo report relies on, purge)
   and two delete cases in `tests/test_redo.cpp`. The listing is read from disk
   exactly as a fresh process would, so the restart path is the tested path.
 

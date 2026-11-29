@@ -3297,11 +3297,10 @@ void MainWindow::registerCommands()
                                   result = FileOps::undoMovesOutResult(entry.movesOut, error, progress);
                                   break;
                               case UndoStack::OpType::Delete: {
-                                  const RecoveryBin::RestoreResult restored
-                                      = RecoveryBin::restoreAll(
-                                          entry.removed,
-                                          tr("The deleted entries were not all put back."),
-                                          progress);
+                                  const RecoveryBin::BatchResult restored
+                                      = RecoveryBin::restoreEach(
+                                          entry.removed, progress,
+                                          tr("The deleted entries were not all put back."));
                                   result.failed = restored.failed;
                                   if (!restored.error.isEmpty() && error)
                                       *error = restored.error;
@@ -3930,8 +3929,6 @@ void MainWindow::showRecoveryBin()
         return;
     }
 
-    // Deepest original path first, so a nested entry never lands before the
-    // folder that should hold it.
     QVector<RecoveryBin::Item> wanted;
     QStringList skipped;
     for (QTreeWidgetItem *row : selected) {
@@ -3947,10 +3944,6 @@ void MainWindow::showRecoveryBin()
         }
         wanted.append(entry.item);
     }
-    std::sort(wanted.begin(), wanted.end(), [](const RecoveryBin::Item &a,
-                                               const RecoveryBin::Item &b) {
-        return a.originalPath.size() > b.originalPath.size();
-    });
 
     if (wanted.isEmpty()) {
         QMessageBox::warning(this, tr("Deleted files"),
@@ -3978,9 +3971,9 @@ void MainWindow::showRecoveryBin()
                                   : tr("Restoring from the deleted files");
     const int total = wanted.size();
 
-    // The batch helpers own the item accounting: a restore reports its own item
-    // through the progress object, a purge is counted by the helper, so either
-    // way the dialog and the job report count each entry exactly once.
+    // The batch helpers own the item accounting: one shared loop reports each
+    // entry that fully succeeded exactly once, whether it was restored or
+    // purged, so the dialog and the job report count the same entries.
     startTask(
         title,
         [wanted, purging, outcome](FileOps::Progress &progress, QString *error) {
@@ -3989,8 +3982,8 @@ void MainWindow::showRecoveryBin()
                           : RecoveryBin::restoreEach(wanted, progress);
             outcome->done = batch.done;
             outcome->problems = batch.problems;
-            if (error && !batch.problems.isEmpty())
-                *error = batch.problems.join(QLatin1Char('\n'));
+            if (error && !batch.error.isEmpty())
+                *error = batch.error;
             return batch.failed;
         },
         QString(), [this, outcome, purging, skipped, total](const TaskOutcome &task) {
@@ -4206,9 +4199,9 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
     case UndoStack::OpType::Delete: {
         // Every entry is checked before any of them moves, and one already
         // put back counts as done, so a retried undo does not get stuck.
-        const RecoveryBin::RestoreResult restored
-            = RecoveryBin::restoreAll(entry.removed,
-                                      tr("The deleted entries were not all put back."));
+        const RecoveryBin::BatchResult restored
+            = RecoveryBin::restoreEach(entry.removed, FileOps::Progress(),
+                                       tr("The deleted entries were not all put back."));
         if (!restored.failed.isEmpty() || !restored.error.isEmpty()) {
             if (error)
                 *error = restored.error.isEmpty() ? tr("Could not undo the delete.")

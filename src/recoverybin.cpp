@@ -533,41 +533,7 @@ bool restore(const Item &item, QString *error, const FileOps::Progress &progress
 
     // The entry is back, so its record must not keep it listed.
     QFile::remove(sidecarPath(stored));
-
-    if (progress.itemDone)
-        progress.itemDone();
     return true;
-}
-
-RestoreResult restoreAll(const QVector<Item> &items, const QString &errorPrefix,
-                         const FileOps::Progress &progress)
-{
-    RestoreResult result;
-
-    // Deepest path first: restoring "a" before "a/b" would put the child into a
-    // folder that does not exist yet.
-    QVector<Item> ordered = items;
-    std::sort(ordered.begin(), ordered.end(), [](const Item &a, const Item &b) {
-        return a.originalPath.size() > b.originalPath.size();
-    });
-
-    for (const Item &item : ordered) {
-        if (progress.cancelled && progress.cancelled())
-            break;
-        QString failure;
-        if (!restore(item, &failure, progress)) {
-            result.failed.append(item.originalPath);
-            result.errors.append(failure.isEmpty()
-                                     ? QObject::tr("Could not restore %1.").arg(item.originalPath)
-                                     : failure);
-            continue;
-        }
-    }
-
-    result.error = result.errors.join(QLatin1Char('\n'));
-    if (!result.error.isEmpty() && !errorPrefix.isEmpty())
-        result.error = errorPrefix + QLatin1Char('\n') + result.error;
-    return result;
 }
 
 bool purgeEntry(const Item &item, QString *error)
@@ -608,16 +574,28 @@ bool purgeEntry(const Item &item, QString *error)
 
 namespace {
 
-// The one loop both batch calls use. The only difference is who reports the
-// finished item: restore() has the progress object and reports it, purgeEntry()
-// does not, so its success is counted here. Reporting it in both places would
-// double the item count in the progress dialog and the job report.
+// The one loop every batch call uses. It owns the item accounting: an entry that
+// fully succeeded is reported to the progress object exactly once, and an entry
+// left behind produces one path and one message. Neither restore() nor
+// purgeEntry() reports anything, so the progress dialog and the job report
+// cannot count the same work twice.
 RecoveryBin::BatchResult runEach(const QVector<RecoveryBin::Item> &items, bool purge,
-                                 const FileOps::Progress &progress)
+                                 const FileOps::Progress &progress, const QString &errorPrefix)
 {
     RecoveryBin::BatchResult result;
 
-    for (const RecoveryBin::Item &item : items) {
+    // A restore is deepest path first: putting "a" back before "a/b" would put
+    // the child into a folder that does not exist yet. A purge walks whole
+    // entries, so it keeps the order the caller gave.
+    QVector<RecoveryBin::Item> ordered = items;
+    if (!purge) {
+        std::sort(ordered.begin(), ordered.end(), [](const RecoveryBin::Item &a,
+                                                     const RecoveryBin::Item &b) {
+            return a.originalPath.size() > b.originalPath.size();
+        });
+    }
+
+    for (const RecoveryBin::Item &item : ordered) {
         if (progress.cancelled && progress.cancelled())
             break;
 
@@ -628,53 +606,43 @@ RecoveryBin::BatchResult runEach(const QVector<RecoveryBin::Item> &items, bool p
             progress.current(shown);
 
         QString failure;
-        if (purge) {
-            if (!RecoveryBin::purgeEntry(item, &failure)) {
-                result.failed.append(item.originalPath.isEmpty() ? item.storedPath
-                                                                 : item.originalPath);
-                result.problems.append(failure.isEmpty()
-                                           ? QObject::tr("%1 could not be deleted.").arg(shown)
-                                           : failure);
-                continue;
-            }
-            ++result.done;
-            if (progress.itemDone)
-                progress.itemDone();
-            continue;
-        }
-
-        if (!RecoveryBin::restore(item, &failure, progress)) {
+        const bool ok = purge ? RecoveryBin::purgeEntry(item, &failure)
+                              : RecoveryBin::restore(item, &failure, progress);
+        if (!ok) {
             result.failed.append(item.originalPath.isEmpty() ? item.storedPath
                                                              : item.originalPath);
-            result.problems.append(failure.isEmpty()
-                                       ? QObject::tr("%1 could not be restored.").arg(shown)
-                                       : failure);
+            result.problems.append(
+                failure.isEmpty()
+                    ? (purge ? QObject::tr("Could not delete %1.").arg(shown)
+                             : QObject::tr("Could not restore %1.").arg(shown))
+                    : failure);
             continue;
         }
-        ++result.done; // restore() already reported the item
+
+        ++result.done;
+        if (progress.itemDone)
+            progress.itemDone();
     }
 
+    result.error = result.problems.join(QLatin1Char('\n'));
+    if (!result.error.isEmpty() && !errorPrefix.isEmpty())
+        result.error = errorPrefix + QLatin1Char('\n') + result.error;
     return result;
 }
 
 } // namespace
 
 RecoveryBin::BatchResult restoreEach(const QVector<Item> &items,
-                                     const FileOps::Progress &progress)
+                                     const FileOps::Progress &progress,
+                                     const QString &errorPrefix)
 {
-    // Deepest path first: restoring "a" before "a/b" would put the child into a
-    // folder that does not exist yet.
-    QVector<Item> ordered = items;
-    std::sort(ordered.begin(), ordered.end(), [](const Item &a, const Item &b) {
-        return a.originalPath.size() > b.originalPath.size();
-    });
-    return runEach(ordered, false, progress);
+    return runEach(items, false, progress, errorPrefix);
 }
 
 RecoveryBin::BatchResult purgeEach(const QVector<Item> &items,
                                    const FileOps::Progress &progress)
 {
-    return runEach(items, true, progress);
+    return runEach(items, true, progress, QString());
 }
 
 QVector<StoredEntry> list(const QString &root)

@@ -36,6 +36,7 @@ private slots:
     void restoreEachCountsEveryEntryOnce();
     void purgeEachCountsEveryEntryOnce();
     void restoreEachStopsAndReportsWhenCancelled();
+    void restoreEachKeepsTheUndoErrorPrefix();
     void purgeEntryRemovesOneEntryAndItsRecord();
     void purgeEntryIsIdempotent();
     void purgeEntryRefusesAPathOutsideItsBin();
@@ -290,8 +291,8 @@ void TestRecoveryBin::restorePutsAFolderBack()
         = RecoveryBin::take({tree}, bin, FileOps::Progress());
     QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
 
-    const RecoveryBin::RestoreResult restored
-        = RecoveryBin::restoreAll(taken.stored, QString(), FileOps::Progress());
+    const RecoveryBin::BatchResult restored
+        = RecoveryBin::restoreEach(taken.stored, FileOps::Progress());
     QVERIFY2(restored.failed.isEmpty(), qPrintable(restored.error));
     QCOMPARE(readFile(tree + QStringLiteral("/inner.txt")), QByteArray("inner"));
     QVERIFY(QFileInfo(tree + QStringLiteral("/empty")).isDir());
@@ -521,8 +522,8 @@ void TestRecoveryBin::restoreEachCountsEveryEntryOnce()
     const RecoveryBin::BatchResult batch = RecoveryBin::restoreEach(taken.stored, progress);
     QCOMPARE(batch.done, 3);
     QVERIFY2(batch.problems.isEmpty(), qPrintable(batch.problems.join(QLatin1Char('\n'))));
-    // restore() reports the item it finished, and the batch must not report it
-    // again: the progress dialog and the job report count the same three.
+    // The batch loop is the only reporter, so the progress dialog and the job
+    // report count the same three entries.
     QCOMPARE(reported, batch.done);
     QVERIFY(RecoveryBin::list(bin).isEmpty());
     for (const QString &file : files)
@@ -551,7 +552,7 @@ void TestRecoveryBin::purgeEachCountsEveryEntryOnce()
     const RecoveryBin::BatchResult batch = RecoveryBin::purgeEach(taken.stored, progress);
     QCOMPARE(batch.done, 2);
     QVERIFY2(batch.problems.isEmpty(), qPrintable(batch.problems.join(QLatin1Char('\n'))));
-    // purgeEntry() has no progress object, so the batch is the only reporter.
+    // A purge goes through the same loop, so its count matches too.
     QCOMPARE(reported, 2);
     QVERIFY(RecoveryBin::list(bin).isEmpty());
     for (const QString &file : files)
@@ -589,6 +590,42 @@ void TestRecoveryBin::restoreEachStopsAndReportsWhenCancelled()
     QCOMPARE(reported, 1);
     QVERIFY2(batch.failed.isEmpty(), qPrintable(batch.failed.join(QLatin1Char('\n'))));
     QCOMPARE(RecoveryBin::list(bin).size(), 2);
+}
+
+void TestRecoveryBin::restoreEachKeepsTheUndoErrorPrefix()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString lost = tmp.path() + QStringLiteral("/lost.txt");
+    const QString kept = tmp.path() + QStringLiteral("/kept.txt");
+    writeFile(lost, "lost");
+    writeFile(kept, "kept");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::take({lost, kept}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+
+    // One entry really vanished, so the batch has to report a partial undo.
+    QVERIFY(QFile::remove(taken.stored.at(0).storedPath));
+
+    int reported = 0;
+    FileOps::Progress progress;
+    progress.itemDone = [&reported]() { ++reported; };
+
+    // This is the contract Undo relies on: its own heading leads, then the
+    // per-entry reason, and only the entry that came back is counted.
+    const RecoveryBin::BatchResult batch = RecoveryBin::restoreEach(
+        taken.stored, progress, QStringLiteral("The deleted entries were not all put back."));
+    QCOMPARE(batch.done, 1);
+    QCOMPARE(reported, 1);
+    QCOMPARE(batch.failed.size(), 1);
+    QVERIFY2(batch.error.startsWith(QStringLiteral("The deleted entries were not all put "
+                                                    "back.\n")),
+             qPrintable(batch.error));
+    QCOMPARE(batch.problems.size(), 1);
+    QVERIFY2(batch.error.contains(batch.problems.first()), qPrintable(batch.error));
+    QVERIFY(QFile::exists(kept));
+    QVERIFY(!QFile::exists(lost));
 }
 
 void TestRecoveryBin::purgeEntryRemovesOneEntryAndItsRecord()

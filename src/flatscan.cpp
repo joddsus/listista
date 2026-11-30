@@ -16,7 +16,7 @@ QVector<Entry> scanLocal(const QString &root, bool showHidden, QString *error, i
         return entries;
     }
 
-    QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot;
+    QDir::Filters filters = QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot;
     if (showHidden)
         filters |= QDir::Hidden;
 
@@ -35,6 +35,8 @@ QVector<Entry> scanLocal(const QString &root, bool showHidden, QString *error, i
         entry.hasSize = !info.isDir();
         entry.modified = info.lastModified();
         entry.isDir = info.isDir();
+        entry.isSymLink = info.isSymLink();
+        entry.unreadable = !info.exists();
         entries.append(entry);
     }
 

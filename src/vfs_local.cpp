@@ -15,7 +15,10 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         return false;
     }
 
-    QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot;
+    // System includes entries whose target stat fails, notably dangling
+    // symlinks. Without it QDir silently drops them, so they cannot be shown or
+    // counted as unreadable.
+    QDir::Filters filters = QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot;
     if (includeHidden)
         filters |= QDir::Hidden;
 
@@ -30,10 +33,15 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
 
         Entry entry;
         entry.name = name;
+        entry.isSymLink = info.isSymLink();
         entry.isDir = info.isDir();
         entry.size = entry.isDir ? 0 : info.size();
         entry.hasSize = !entry.isDir;
         entry.modified = info.lastModified();
+        // exists() performs the actual stat. A dangling link or an entry whose
+        // metadata cannot be read stays in the listing but is explicitly
+        // unreadable; this is not inferred from its name or extension.
+        entry.unreadable = !info.exists();
         entries->append(entry);
     }
 

@@ -369,3 +369,23 @@ int DirModel::indexOf(const QString &name) const
     }
     return -1;
 }
+
+DirModel::EntryCounts DirModel::visibleCounts() const
+{
+    EntryCounts counts;
+    counts.total = m_visible.size();
+
+    for (int row : m_visible) {
+        const Entry &entry = m_entries.at(row);
+        if (entry.unreadable)
+            ++counts.unreadable;
+        else if (entry.isSymLink)
+            ++counts.symlinks;
+        else if (entry.isDir)
+            ++counts.folders;
+        else
+            ++counts.files;
+    }
+
+    return counts;
+}

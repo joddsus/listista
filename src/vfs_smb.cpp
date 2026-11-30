@@ -130,6 +130,7 @@ bool SmbBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *ent
         entry.name = name;
         entry.isDir = dirent->type == SmbcDirType || dirent->type == SmbcFileShareType
             || dirent->type == SmbcLinkType;
+        entry.isSymLink = dirent->type == SmbcLinkType;
         entries->append(entry);
     }
 

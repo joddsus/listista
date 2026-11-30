@@ -26,9 +26,11 @@ public:
     // of them and remembered for columns opened later.
     void setSort(int column, Qt::SortOrder order);
 
-    // Each column owns a DirModel, so the panel's hidden-files choice must be
-    // handed to the existing columns and remembered for later ones.
+    // Each column owns a DirModel, so the panel's hidden-files and name-filter
+    // choices must be handed to the existing columns and remembered for later
+    // ones.
     void setShowHidden(bool show);
+    void setFilter(const QString &filter);
 
     // The selection in the deepest column that has one. Commands must act on
     // what the Miller browser shows, not on the hidden single-column view.
@@ -61,8 +63,8 @@ signals:
     // The panel's status line follows the selection in whichever column has
     // one, even though the hidden single-column view knows nothing about it.
     void selectionChanged();
-    // The rightmost column has rows, so a pending history restore can now put
-    // its cursor and selection back.
+    // The rightmost column loaded (even if the result is empty), so a pending
+    // history restore can run and the panel can update its visible counts.
     void visibleListingLoaded();
 
 private:
@@ -88,4 +90,9 @@ private:
     int m_sortColumn = 0;
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
     bool m_showHidden = false;
+    QString m_filter;
+    // A column clears its model as soon as it is built, which is not a finished
+    // listing. Emitting visibleListingLoaded for that empty state would let a
+    // pending history restore rebuild the stack from inside its own rebuild.
+    bool m_buildingColumn = false;
 };

@@ -29,6 +29,29 @@ inline QString itemCount(int count)
     return count == 1 ? QObject::tr("1 item") : QObject::tr("%1 items").arg(count);
 }
 
+// The named counts used by the listing summary. They live beside itemCount so
+// every count on the status line follows the same singular/plural rule.
+inline QString folderCount(int count)
+{
+    return count == 1 ? QObject::tr("1 folder") : QObject::tr("%1 folders").arg(count);
+}
+
+inline QString fileCount(int count)
+{
+    return count == 1 ? QObject::tr("1 file") : QObject::tr("%1 files").arg(count);
+}
+
+inline QString symlinkCount(int count)
+{
+    return count == 1 ? QObject::tr("1 symlink") : QObject::tr("%1 symlinks").arg(count);
+}
+
+inline QString unreadableCount(int count)
+{
+    return count == 1 ? QObject::tr("1 unreadable entry")
+                      : QObject::tr("%1 unreadable entries").arg(count);
+}
+
 inline QString shortDate(const QDateTime &dt)
 {
     if (!dt.isValid())

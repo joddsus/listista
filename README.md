@@ -50,7 +50,7 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 54 passing off-screen tests covering the
+The current development build has 55 passing off-screen tests covering the
 pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
@@ -58,7 +58,8 @@ MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
 FolderViews, ListerGrid, SelectionState, SortState, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
-RemoteMove, TemporaryCopy, FileOps and others).
+RemoteMove, TemporaryCopy, FileOps and others, plus real-window suites
+such as NavigationHistory and StatusCounts).
 No interactive GUI tests exist yet: the newest suite builds the real window
 and drives its commands off-screen, but nothing clicks through the widgets.
 
@@ -190,6 +191,11 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   contents can now be saved and reloaded as named collections.
 - Job reports: waiting, running, completed, failed and cancelled transfers are
   recorded and listed by “Job reports…” in the View menu.
+- The panel footer starts with separate counts for the visible listing: total
+  entries, folders, files, symlinks and entries whose metadata could not be
+  read. Hidden files and the live filter change the counts, as does the current
+  panel, view mode or Miller column; a dangling symlink stays visible instead
+  of disappearing from the folder.
 - Live folder filter (`Ctrl+F`), preview panes in Smiðja for text and images,
   a properties dialog (`Alt+Enter`) and “Open terminal here” (`Ctrl+T`).
   Properties works on a whole selection: it shows the combined size and common

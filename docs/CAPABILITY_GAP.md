@@ -30,6 +30,7 @@ for the full parity matrix and platform status.
 | Sort order (Name, Size, Modified; either direction) | yes | both panels, all five views, from the View menu or palette; the choice survives a restart | Closed, tested (`tests/test_sortstate.cpp`, `tests/test_sorting.cpp`, `tests/test_sortcommands.cpp`) |
 | All / None / Invert selection over the visible list | yes | Select all (Ctrl+A), Select none (Ctrl+Shift+A) and Invert selection (Ctrl+Shift+I) act on the active panel's visible list, including the rightmost Miller column; filtered and hidden entries never join | Closed, tested (`tests/test_selectionstate.cpp`, `tests/test_selectioncommands.cpp`) |
 | Back / Forward / Up returns to the same file and selection | yes | every history entry stores the current name, the selected names and the open Miller columns; Back and Forward restore them after the folder loads, and Up selects the folder that was just left | Closed, tested (`tests/test_navigationhistory.cpp`) |
+| Split listing summary: total, folders, files, symlinks and unreadable entries | yes | the active/focused panel footer starts with all five counts, from the visible model; hidden files, name filters, all five views, Flat View and Miller columns are honoured, and an entry that fails its stat is shown and counted as unreadable | Closed, tested (`tests/test_statuscounts.cpp`) |
 | Icon-lookup device-open avoidance | Haiku-specific perf | n/a | Not applicable |
 | Move onto itself is a no-op; no folder into itself | yes | preflight `TransferPlan` before every local job | Closed, tested |
 | Symlinks/hard links never followed by delete, empty trash, shred | yes | link-safe removal and unlink-only shred | Closed, tested |
@@ -58,7 +59,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 54 tests.
+  that proves it. The off-screen suite now has 55 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -195,7 +196,97 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Current slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
+## 4. Current slice: the listing summary is split into row kinds (29 November 2026)
+
+The audit had listed the status summary as the remaining everyday gap, and the
+source confirmed it was still a single number. `Panel::updateStatus()` built the
+footer with `tr("%1 items").arg(count)`, where `count` came from
+`visibleRowCount()`. `Entry`, the one row value produced by every backend, held
+only `isDir`; there was no way for the footer to tell a folder from a file, a
+symlink from an unreadable entry. This was not a formatting omission that could
+be fixed in the label alone: the classification did not exist in the model.
+
+That beat the other open candidates. Miller all-column selection is a niche
+command whose effect across several folders is ambiguous, while the summary is
+read in every folder and every view. It also exposed a real listing bug: plain
+`QDir::AllEntries` silently drops a dangling symlink, so an entry that cannot
+be stat'ed was not even visible, let alone counted. The archive writers and SMB
+remain blocked by libraries; split-set editing and shredding remain deliberate
+refusals.
+
+### What it does
+
+- `Entry` carries `isSymLink` and `unreadable`. They are backend facts, not
+  guesses from a name: the local backend sets `unreadable` from the real
+  `QFileInfo::exists()` stat, the FTP/SFTP listing sets a link from its `l`
+  type, SMB sets it from `SmbcLinkType`, and archive entries set it from
+  libarchive's `AE_IFLNK`/symlink field. `isDir` still describes how a row opens,
+  so a link to a folder remains navigable without being labelled a folder.
+- The local scan and Flat View now include `QDir::System`, which is how Qt
+  surfaces entries whose target stat fails. A dangling link or an entry that
+  vanished between readdir and stat stays in the list and is counted as
+  unreadable; it does not abort the scan or hide its neighbours.
+- `DirModel::visibleCounts()` walks the same `m_visible` rows the view paints
+  and returns total, folders, files, symlinks and unreadable. The kinds are
+  exclusive and add up to the total; an unreadable row wins over its nominal
+  kind. Because it reads the visible index, the existing hidden-file scan and
+  name filter are honoured without a second counting path.
+- `format.h` gained `folderCount`, `fileCount`, `symlinkCount` and
+  `unreadableCount` beside the existing `itemCount`; the panel reuses
+  `itemCount` for the total and `humanSize` for selected bytes. The footer now
+  starts with five segments, for example
+  `4 items  ·  1 folder  ·  1 file  ·  1 symlink  ·  1 unreadable entry`.
+- The existing `DirModel::loaded`, selection-changed, sort, Miller
+  `visibleListingLoaded` and `Panel::setActive` paths refresh the footer.
+  View-mode changes also force a refresh, and the rightmost Miller column now
+  emits its load signal even when the filtered result is empty. While a column
+  is being built its model reports an empty load; the browser ignores that
+  startup signal and only announces a settled listing, because otherwise a
+  pending history restore rebuilt the stack from inside its own rebuild and
+  kept creating `DirModel` worker threads. `tests/test_navigationhistory.cpp`
+  exercises that restore path.
+- The name filter and hidden-files choice are handed to every Miller column,
+  not only the hidden flat model. Before this, Ctrl+F in Miller changed nothing
+  in the visible columns and the footer described an unrelated list. A new
+  column inherits both settings, so opening a folder keeps the same view.
+- No settings or persisted format changed. No filesystem mutation was added or
+  modified.
+
+### Verified
+
+- `tests/test_statuscounts.cpp` builds the real `MainWindow` off-screen with a
+  seeded folder containing `folder/`, `file.txt`, a working `link.txt`, a
+  dangling `broken.lnk`, and `.hidden.txt`. With hidden files off it asserts
+  the visible footer is exactly
+  `4 items  ·  1 folder  ·  1 file  ·  1 symlink  ·  1 unreadable entry`; the
+  second panel asserts `3 items  ·  1 folder  ·  1 file  ·  1 symlink  ·  0
+  unreadable entries`. It also tests a real refresh, a filter change, the
+  View-menu hidden toggle, all three icon grids, Flat View, Miller columns,
+  filter and hidden changes inside Miller, and switching the active panel.
+- The dangling link assertion is the regression test for the `QDir::System`
+  bug: without the fix the folder had three rows and no unreadable entry.
+- The full off-screen suite is **55/55**, with no skips or disabled tests.
+- The built binary was started with `QT_QPA_PLATFORM=offscreen`, an isolated
+  `XDG_CONFIG_HOME`, the same seeded folder shape, and `--screenshot`; the
+  captured footer was checked after the real folder scan. It read
+  `4 items  ·  1 folder  ·  1 file  ·  1 symlink  ·  1 unreadable entry` with
+  hidden files off and `5 items  ·  1 folder  ·  2 files  ·  1 symlink  ·  1
+  unreadable entry` with them on.
+
+### Still unverified
+
+- No person clicked the toolbar or menu: the real widgets, commands and footer
+  text are asserted off-screen, but no interactive GUI session was run.
+- A dangling symlink is shown and counted as unreadable rather than as a
+  symlink, because its target metadata is the thing that failed. A valid
+  symlink remains in the symlink count even when it points at a folder.
+- Archive members and remote listings can only report what their backend knows.
+  libarchive either lists a whole archive or fails it; it does not expose a
+  per-member stat error, so an archive entry is never invented as unreadable.
+- Miller selection commands still act on the rightmost column only, not on
+  every open column at once.
+
+## 4a. Previous slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
 
 The audit left navigation restoration, the unsplit status summary and
 all-column Miller selection as candidates. Reading the source changed the
@@ -249,7 +340,8 @@ keep independent history and rows while commands follow the active panel; and
 Miller columns restore a two-column path, the deep selection and focus, then
 collapse on Up. The test drives the same command ids and real widgets as the
 menus.
-- The full off-screen suite is **54/54**, with no skips or disabled tests.
+- The full off-screen suite passed at that point (**54/54**; **55/55** after
+  the split-summary slice), with no skips or disabled tests.
 - The built binary was started with `QT_QPA_PLATFORM=offscreen`, an isolated
 `XDG_CONFIG_HOME`, a folder `/tmp/listista-nav-demo/root/alpha`, and
 `--screenshot` with `LISTER_SCREENSHOT_COMMAND=lister.parent`. The captured
@@ -262,12 +354,10 @@ entries and restoration are asserted against the real window, but the popup
 and toolbar buttons were not clicked.
 - History is not saved across a restart. A fresh process starts a fresh history,
 so there is nothing to restore until the user navigates during that session.
-- The status summary still does not split files, folders, links and unreadable
-entries into Listi's separate counts.
 - Miller selection commands still act on the rightmost column only, not on every
 open column at once.
 
-## 4a. Previous slice: All, None and Invert on the visible list (29 November 2026)
+## 4b. Previous slice: All, None and Invert on the visible list (29 November 2026)
 
 The remaining candidates in the audit were quick filtering, navigation history
 with cursor restoration, the hidden-files toggle and multi-file selection
@@ -349,11 +439,8 @@ libraries; split-set editing and shredding remain deliberate refusals.
 - Miller commands act on the rightmost column only, not on every open column
   at once. That matches the panel's current-folder role but is narrower than
   "select everything visible in all columns".
-- The status summary still adds folder sizes as the backend reports them and
-  does not split files, folders, links and unreadable entries into Listi's
-  separate counts.
 
-## 4b. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
+## 4c. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
 
 Listi sorts a pane by Name, Size or Modified, in either direction. Listista
 could only sort by clicking the Details column header: a user in the Icon,
@@ -434,7 +521,7 @@ shredding remain deliberate refusals.
 - Date sorting uses the modification time the backend reports; archive members
   without a date sort as the oldest.
 
-## 4c. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
+## 4d. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
 
 Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
 Miller columns — and Listista only had three (Details, one fixed 96 px
@@ -508,7 +595,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4d. Previous slice: remembering a folder's view (29 November 2026)
+## 4e. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -566,7 +653,7 @@ toggles, and each also becomes the default for folders nobody has remembered
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4e. Previous slice: undo of a permanent delete (28 November 2026)
+## 4f. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -633,7 +720,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4f. Earlier slice: redo (28 November 2026)
+## 4g. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -687,7 +774,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4g. Earlier still: undo
+## 4h. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

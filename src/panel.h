@@ -50,6 +50,9 @@ public:
     void setSort(int column, Qt::SortOrder order);
     void setSortColumn(int column);
     void setShowHidden(bool show);
+    // The same filter the Ctrl+F bar applies, kept on the flat model and every
+    // open Miller column so both views summarize the same visible rows.
+    void setFilter(const QString &filter);
 
     bool millerView() const;
     void setMillerView(bool miller);
@@ -68,6 +71,9 @@ public:
     DirModel *visibleListModel() const;
     int visibleRowCount() const;
     int visibleSelectionCount() const;
+    // The text a person sees in this panel's footer, including the split
+    // folder/file/symlink/unreadable counts.
+    QString statusText() const;
     void selectAllVisible();
     void clearVisibleSelection();
     void invertVisibleSelection();

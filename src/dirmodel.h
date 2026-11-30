@@ -27,6 +27,16 @@ public:
 
     enum Column { NameColumn = 0, SizeColumn = 1, DateColumn = 2 };
 
+    // The visible listing split into exclusive row kinds. Unreadable wins over
+    // the row's nominal kind, so the parts add up to total.
+    struct EntryCounts {
+        int total = 0;
+        int folders = 0;
+        int files = 0;
+        int symlinks = 0;
+        int unreadable = 0;
+    };
+
     explicit DirModel(QObject *parent = nullptr);
     ~DirModel() override;
 
@@ -57,6 +67,7 @@ public:
 
     const Entry &entry(int row) const { return m_entries.at(row); }
     int indexOf(const QString &name) const;
+    EntryCounts visibleCounts() const;
 
     // Drag and drop: dragging out of a lister uses a private MIME type that
     // keeps the URI, and text/uri-list so other applications can accept it.

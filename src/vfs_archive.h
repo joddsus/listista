@@ -38,6 +38,7 @@ private:
     {
         QString path;
         bool isDir = false;
+        bool isSymLink = false;
         qint64 size = 0;
         QDateTime modified;
     };

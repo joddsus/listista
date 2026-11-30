@@ -36,7 +36,7 @@ Last updated: 2026-11-29.
 - [x] Report trash failures per file and restore by recorded original path.
 - [x] Per-job conflict mode; atomic replacement without a missing-name window;
   cancellable search with truthful result status; remote upload conflicts.
-- [x] Document all of it in `docs/SAFETY_FIXES.md`; 36 off-screen tests passed at that point (54 now).
+- [x] Document all of it in `docs/SAFETY_FIXES.md`; 36 off-screen tests passed at that point (55 now).
 
 ## Continues
 
@@ -59,6 +59,12 @@ Last updated: 2026-11-29.
   its own state; Miller columns remember and rebuild the whole open column
   stack and give its rightmost column focus after a jump. Covered by
   `tests/test_navigationhistory.cpp`.
+- [x] Split the panel footer into Listi-style counts for total entries,
+  folders, files, symlinks and unreadable entries. The counts follow the
+  visible rows, so hidden files, the name filter, all five views, Flat View,
+  Miller columns and the active panel all agree. A dangling symlink is now
+  listed and counted as unreadable instead of being dropped by the scan.
+  Covered by `tests/test_statuscounts.cpp`.
 - [x] Add a per-panel shell dock: `view.toggleShell` keeps one command line and
   transcript per panel, follows the panel's local folder, and floats as a dock.
   `ShellSession` tracks a literal `cd` and passes a `cd` that needs shell

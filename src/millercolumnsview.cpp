@@ -261,8 +261,14 @@ void MillerColumnsView::addColumn(const QString &uri)
     column.view->setMaximumWidth(260);
 
     const int index = m_columns.size();
-    connect(column.model, &DirModel::loaded, this, [this, index](int count) {
-        if (count > 0 && index == m_columns.size() - 1)
+    connect(column.model, &DirModel::loaded, this, [this, index](int) {
+        // While the column is being set up its model clears itself and reports
+        // an empty load. That is not a listing the panel can summarize or
+        // restore a cursor into, and re-entering the restore from here would
+        // rebuild the column stack endlessly.
+        if (m_buildingColumn)
+            return;
+        if (index == m_columns.size() - 1)
             emit visibleListingLoaded();
     });
     connect(column.view, &ListerView::itemActivated, this, [this, index](const QModelIndex &) {
@@ -285,9 +291,12 @@ void MillerColumnsView::addColumn(const QString &uri)
 
     m_columns.append(column);
     m_layout->insertWidget(m_layout->count() - 1, column.view);
+    m_buildingColumn = true;
     column.model->setSort(m_sortColumn, m_sortOrder);
     column.model->setShowHidden(m_showHidden);
+    column.model->setFilter(m_filter);
     column.model->setUri(uri);
+    m_buildingColumn = false;
 }
 
 void MillerColumnsView::setShowHidden(bool show)
@@ -296,6 +305,15 @@ void MillerColumnsView::setShowHidden(bool show)
     for (const Column &column : m_columns) {
         if (column.model)
             column.model->setShowHidden(show);
+    }
+}
+
+void MillerColumnsView::setFilter(const QString &filter)
+{
+    m_filter = filter;
+    for (const Column &column : m_columns) {
+        if (column.model)
+            column.model->setFilter(filter);
     }
 }
 

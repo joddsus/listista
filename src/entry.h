@@ -19,6 +19,12 @@ struct Entry
     QString digest;
     QDateTime modified;
     bool isDir = false;
+    // A link is its own row kind for the status summary even when it points at
+    // a folder. isDir still describes how the row behaves when opened.
+    bool isSymLink = false;
+    // The backend could not obtain the entry's metadata. The row stays in the
+    // listing; only the summary needs to distinguish it.
+    bool unreadable = false;
 };
 
 Q_DECLARE_METATYPE(Entry)

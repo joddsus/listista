@@ -97,9 +97,7 @@ Panel::Panel(QWidget *parent)
             setUri(entered);
         focusLister();
     });
-    connect(m_filterBar, &QLineEdit::textChanged, this, [this](const QString &text) {
-        m_model->setFilter(text);
-    });
+    connect(m_filterBar, &QLineEdit::textChanged, this, &Panel::setFilter);
     connect(m_model, &DirModel::uriChanged, this, [this](const QString &uri) {
         m_pathBar->setText(displayFor(uri));
         m_pathBar->setCursorPosition(m_pathBar->text().size());
@@ -115,6 +113,7 @@ Panel::Panel(QWidget *parent)
         m_status->setText(error);
     });
     connect(m_model, &DirModel::sortChanged, m_header, &ListerHeader::setSortIndicator);
+    connect(m_model, &DirModel::sortChanged, this, [this]() { updateStatus(); });
     connect(m_header, &ListerHeader::sortRequested, this, &Panel::setSortColumn);
     connect(m_view, &ListerView::commandRequested, this, &Panel::commandRequested);
     connect(m_view, &ListerView::itemActivated, this, [this](const QModelIndex &) {
@@ -155,10 +154,9 @@ Panel::Panel(QWidget *parent)
         updatePreview();
     });
     connect(m_miller, &MillerColumnsView::visibleListingLoaded, this, [this]() {
-        if (m_hasPendingRestore) {
+        if (m_hasPendingRestore)
             restorePendingState();
-            updateStatus();
-        }
+        updateStatus();
     });
 
     // A lister with nothing in it should say so, not look broken.
@@ -268,6 +266,7 @@ void Panel::setViewMode(FolderViews::Mode mode)
     // The column header belongs to the details list; every grid draws its own
     // cells and ignores it.
     m_header->setVisible(mode == FolderViews::Mode::Details);
+    updateStatus();
 }
 
 int Panel::sortColumn() const
@@ -339,6 +338,7 @@ void Panel::setFlatView(bool flat)
     m_model->setFlat(flat);
     if (flat)
         setMillerView(false);
+    updateStatus();
 }
 
 void Panel::setMillerView(bool miller)
@@ -350,9 +350,11 @@ void Panel::setMillerView(bool miller)
     m_header->setVisible(!miller && m_view->folderViewMode() == FolderViews::Mode::Details);
     if (miller) {
         m_miller->setShowHidden(m_model->showHidden());
+        m_miller->setFilter(m_filterBar->text());
         m_miller->setRootUri(uri());
     }
     updateEmptyState();
+    updateStatus();
 }
 
 void Panel::setShowHidden(bool show)
@@ -360,6 +362,13 @@ void Panel::setShowHidden(bool show)
     m_model->setShowHidden(show);
     if (m_miller)
         m_miller->setShowHidden(show);
+}
+
+void Panel::setFilter(const QString &filter)
+{
+    m_model->setFilter(filter);
+    if (m_miller)
+        m_miller->setFilter(filter);
 }
 
 void Panel::setPreviewVisible(bool visible)
@@ -454,6 +463,11 @@ int Panel::visibleSelectionCount() const
     if (millerView() && m_miller)
         return m_miller->visibleSelectionCount();
     return SelectionState::selectedRows(m_view->selectionModel()).size();
+}
+
+QString Panel::statusText() const
+{
+    return m_status->text();
 }
 
 void Panel::selectAllVisible()
@@ -765,7 +779,9 @@ void Panel::goUp()
 
 void Panel::updateStatus()
 {
-    const int count = visibleRowCount();
+    const DirModel *visible = visibleListModel();
+    const DirModel::EntryCounts counts = visible ? visible->visibleCounts()
+                                                 : DirModel::EntryCounts();
     int selected = 0;
     qint64 bytes = 0;
 
@@ -780,7 +796,11 @@ void Panel::updateStatus()
     }
 
     QStringList parts;
-    parts << tr("%1 items").arg(count);
+    parts << itemCount(counts.total)
+          << folderCount(counts.folders)
+          << fileCount(counts.files)
+          << symlinkCount(counts.symlinks)
+          << unreadableCount(counts.unreadable);
 
     if (selected > 0)
         parts << tr("%1 selected · %2").arg(selected).arg(humanSize(bytes));

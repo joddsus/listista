@@ -138,6 +138,7 @@ Entry parseListingLine(const QString &line)
         && (parts.first().startsWith(QLatin1Char('d')) || parts.first().startsWith(QLatin1Char('-'))
             || parts.first().startsWith(QLatin1Char('l')))) {
         entry.isDir = parts.first().startsWith(QLatin1Char('d'));
+        entry.isSymLink = parts.first().startsWith(QLatin1Char('l'));
 
         bool ok = false;
         const qint64 size = parts.at(4).toLongLong(&ok);

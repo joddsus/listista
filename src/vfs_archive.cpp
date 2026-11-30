@@ -310,6 +310,7 @@ bool ArchiveBackend::itemsFor(const QString &archivePath, QVector<ArchiveItem> *
 
         const mode_t type = archive_entry_filetype(entry);
         item.isDir = type == AE_IFDIR || item.path.endsWith(QLatin1Char('/'));
+        item.isSymLink = type == AE_IFLNK || archive_entry_symlink(entry) != nullptr;
         item.size = item.isDir ? 0 : archive_entry_size(entry);
 
         const time_t mtime = archive_entry_mtime(entry);
@@ -374,6 +375,7 @@ bool ArchiveBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> 
         if (slash < 0) {
             entry.name = relative;
             entry.isDir = item.isDir;
+            entry.isSymLink = item.isSymLink;
             entry.size = item.size;
             entry.hasSize = !item.isDir;
             entry.modified = item.modified;

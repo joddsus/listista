@@ -194,6 +194,7 @@ adapted yet.
 | Editable paths, back/forward, refresh | yes | yes | Keep; Back and Forward also return to the same file, selection and Miller column stack (`tests/test_navigationhistory.cpp`) |
 | Back/forward restore the cursor and selection; Up selects the folder just left | yes | yes (all five views, per panel) | `Panel` history entries store the current name, selected names and open Miller URIs; restoration waits for the real folder load and uses `NoUpdate`/`EnsureVisible` so a multi-selection survives. `Panel::goUp()` selects the child, and Miller columns rebuild the remembered column path and focus its rightmost column. Covered by `tests/test_navigationhistory.cpp` |
 | Go to root, desktop and trash | yes | yes (`lister.root`, `lister.desktop`, `lister.trash`; Home and Parent existed; Disks maps to the Places volume list) | `GoLocations` resolves each target on demand and refuses a missing desktop or trash without creating it; `MainWindow::goToTarget()` moves only the active panel, focuses its list and does not reload or add history when the panel is already there. Covered by `tests/test_golocations.cpp` |
+| Extraction goes to a new “... extracted” folder | yes (no silent merge) | yes (`file.extract`, “Extract to new folder”) | The archive's members are extracted into a fresh `<archive name> extracted` folder chosen by `uniqueChildFolder()`, so a second extraction gets `... (2)` instead of merging; a selection without an archive or a non-local destination is refused before anything is created. Covered by `tests/test_archiveextract.cpp` |
 | Places, saved locations | yes | yes | Bookmarks add/remove/rename; volumes and home |
 | Same folder in other panel | yes | yes (Windows menu and palette; the active panel keeps focus, and Flat View and Miller columns open the folder being read) | `panel.sameFolder` gives the active panel's URI to the other panel through `Panel::setUri()`, refusing a hidden other panel or one already showing that folder. Covered by `tests/test_samefolder.cpp` |
 
@@ -417,6 +418,14 @@ already present.
     creating a folder, and a panel already at the destination is not reloaded
     or given a history entry. Only the active panel moves. Covered by
     `tests/test_golocations.cpp`.
+
+27. **Extraction into a new folder.** (implemented) `file.extract` no longer
+    merges an archive's members into the destination: it creates a fresh
+    `<archive name> extracted` folder (stripping compound suffixes) and
+    extracts there, choosing `... (2)` when the name is taken, so a repeat
+    extraction never replaces an earlier result. A selection without an archive
+    is refused before any folder exists. Covered by
+    `tests/test_archiveextract.cpp`.
 
 ## Non-goals for now
 

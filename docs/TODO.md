@@ -65,6 +65,12 @@ Last updated: 2026-11-29.
   Miller columns and the active panel all agree. A dangling symlink is now
   listed and counted as unreadable instead of being dropped by the scan.
   Covered by `tests/test_statuscounts.cpp`.
+- [x] Extract an archive into its own **“... extracted” folder** instead of
+  merging it into the destination. `file.extract` ("Extract to new folder")
+  creates `<archive name> extracted`, stripping compound suffixes, and picks
+  `... (2)` when that name is taken so a repeat extraction never replaces the
+  first. A selection with no archive is refused before any folder is created.
+  Covered by `tests/test_archiveextract.cpp`.
 - [x] Add the rest of Listi's Go menu: **Go to root**, **Go to desktop** and
   **Go to trash** (`lister.root`, `lister.desktop`, `lister.trash`) in the
   Navigation category. Each destination is resolved on demand, a missing

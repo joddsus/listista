@@ -41,6 +41,7 @@ for the full parity matrix and platform status.
 | Cross-volume move keeps source until a verified copy exists | yes | `TreeSnapshot` verification of names, types, links, contents and metadata | Closed, tested |
 | Archive/remote download never truncates the target on failure | yes | staged sibling + `AtomicFile` atomic publish | Closed, tested |
 | Archive edit preserves modes, symlinks and untouched members | yes | types, modes and links kept; result reopened and verified before replace | Closed, tested |
+| Extraction goes to a new “... extracted” folder | yes (no silent merge) | yes: `file.extract` (“Extract to new folder”) creates `<archive name> extracted` in the destination and extracts there, choosing `... (2)` when that name exists | `uniqueChildFolder()` picks a free name, so a second extraction never replaces the first; the recognized archive suffix (compound included) is stripped for the base name; a selection without an archive is refused before any folder exists. Covered by `tests/test_archiveextract.cpp` |
 | URIs from selected rows are byte-exact (trailing spaces etc.) | yes | no trimming in `VfsUri::parse`; only the address bar trims typed text | Closed, tested |
 
 Notes:
@@ -200,7 +201,66 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Current slice: Go reaches the root, the desktop and the trash (30 November 2026)
+## 4. Current slice: extraction gets its own folder instead of merging (30 November 2026)
+
+Listi's guide on archive extraction: *"Extraction proposes a new '... extracted'
+folder rather than merging silently into an existing destination."* Listista's
+`file.extract` unpacked every selected archive's members straight into the
+destination folder, so a second extraction silently merged with the first and a
+member could replace an unrelated file.
+
+This beat the other open candidates. The archive format/level conveniences need
+a larger dialog rework that the real window cannot drive yet; the search
+creation-date and trash options live behind the same kind of dialog; the
+selection family is closed by earlier slices; Miller all-column selection stays
+ambiguous across folders; and ARJ/CAB/LHA/RAR5 writers plus SMB remain blocked
+by missing libraries, with split-set editing and shredding deliberate refusals.
+Extraction placement is a daily file operation on the existing transfer path.
+
+### What it does
+
+- `file.extract` is now "Extract to new folder" (the same command id, so the
+  Files menu, context menu, shortcuts and palette keep it). For each selected
+  archive it lists the members first, then creates `<archive name> extracted`
+  in the destination and runs the existing verified transfer into that folder.
+- `uniqueChildFolder()` picks `... (2)`, `... (3)` and so on when the name is
+  taken, so a second extraction of the same archive never merges into or
+  replaces the first result.
+- The base name strips the recognized archive suffix, compound ones included
+  (`photos.tar.gz` becomes `photos extracted`, not `photos.tar extracted`),
+  using the same suffix rule as type selection.
+- An empty archive still gets its own empty folder, and the archive file itself
+  is left untouched.
+- Refusals change nothing: a selection with no archive (nothing selected, or a
+  plain file) only says "Select an archive first." and creates no folder, no
+  job, no history entry and no setting; a destination that is not a local folder
+  says "Choose a local folder to extract into." and stops. A folder is created
+  only after the archive listed successfully, so an unreadable archive leaves
+  the destination alone.
+
+### Verified
+
+- `tests/test_archiveextract.cpp` (4 cases, real `MainWindow`; its fixture ZIP
+  is built through `ArchiveBackend`): extracting `sample.zip` produces
+  `sample extracted/doc.txt` with the archive's contents, leaves `doc.txt` out
+  of the source root, keeps the archive intact and shows the new folder in the
+  panel; a second extraction produces `sample extracted (2)/doc.txt` and leaves
+  the first result untouched; a selection with nothing selected and one with
+  only a plain file are both refused with no folder, no queued job, no `loaded`
+  signal and no history, settings or focus change; and the command is still
+  registered under Files with its new title.
+- The full off-screen suite is **60/60**, with no skips or disabled tests.
+
+### Still unverified
+
+- No person opened the Files menu or the palette; the command and its effects
+  are asserted against the real window, but the menu popup was not opened.
+- An archive that fails to list still shows the existing modal warning; that
+  path is not exercised here because a modal box cannot be answered off-screen.
+- The destination is still the writable panel, so extraction into a remote or
+  archive destination stays refused as before.
+
+## 4a. Previous slice: Go reaches the root, the desktop and the trash (30 November 2026)
 
 Listi's guide gives the Go menu six places: *"Parent, Root, Home, Desktop, Disks
 and Trash on the current volume."* Listista had Parent and Home as commands. The
@@ -266,7 +326,7 @@ navigation on existing code paths.
   not write `user-dirs.dirs` is not covered.
 - "Disks" is not a command. Volumes remain in the Places panel.
 
-## 4a. Previous slice: Select files of same type understands compound suffixes (30 November 2026)
+## 4b. Previous slice: Select files of same type understands compound suffixes (30 November 2026)
 
 Listi's guide is precise about this command: *"replace the selection with visible
 ordinary files sharing the clicked file's case-insensitive extension. Folders and
@@ -336,7 +396,7 @@ than fixing a selection command that can target the wrong files.
   empty-suffix branch, but no window test selects a group of extensionless
   files.
 
-## 4b. Previous slice: the selection summary splits kinds and unknown sizes (30 November 2026)
+## 4c. Previous slice: the selection summary splits kinds and unknown sizes (30 November 2026)
 
 Listi's guide promises a selection summary that keeps *"selected file bytes,
 folder/link counts and unavailable sizes"* apart, and says folder contents and
@@ -410,7 +470,7 @@ and shredding remain deliberate refusals.
 - Link bytes are the link's own size, not its target's; the footer does not
   repeat that distinction.
 
-## 4c. Previous slice: Same folder in other panel (30 November 2026)
+## 4d. Previous slice: Same folder in other panel (30 November 2026)
 
 Listi's workflow guide lists **Same folder in other panel** under "Get somewhere
 quickly": the other side jumps to the folder the active side is showing. The Qt
@@ -473,7 +533,7 @@ refusals.
   were exercised here. An unreachable server still reports its own connection
   error in that panel.
 
-## 4d. Previous slice: the listing summary is split into row kinds (29 November 2026)
+## 4e. Previous slice: the listing summary is split into row kinds (29 November 2026)
 
 The audit had listed the status summary as the remaining everyday gap, and the
 source confirmed it was still a single number. `Panel::updateStatus()` built the
@@ -563,7 +623,7 @@ refusals.
 - Miller selection commands still act on the rightmost column only, not on
   every open column at once.
 
-## 4e. Previous slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
+## 4f. Previous slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
 
 The audit left navigation restoration, the unsplit status summary and
 all-column Miller selection as candidates. Reading the source changed the
@@ -634,7 +694,7 @@ so there is nothing to restore until the user navigates during that session.
 - Miller selection commands still act on the rightmost column only, not on every
 open column at once.
 
-## 4f. Previous slice: All, None and Invert on the visible list (29 November 2026)
+## 4g. Previous slice: All, None and Invert on the visible list (29 November 2026)
 
 The remaining candidates in the audit were quick filtering, navigation history
 with cursor restoration, the hidden-files toggle and multi-file selection
@@ -717,7 +777,7 @@ libraries; split-set editing and shredding remain deliberate refusals.
   at once. That matches the panel's current-folder role but is narrower than
   "select everything visible in all columns".
 
-## 4g. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
+## 4h. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
 
 Listi sorts a pane by Name, Size or Modified, in either direction. Listista
 could only sort by clicking the Details column header: a user in the Icon,
@@ -798,7 +858,7 @@ shredding remain deliberate refusals.
 - Date sorting uses the modification time the backend reports; archive members
   without a date sort as the oldest.
 
-## 4h. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
+## 4i. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
 
 Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
 Miller columns — and Listista only had three (Details, one fixed 96 px
@@ -872,7 +932,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4i. Previous slice: remembering a folder's view (29 November 2026)
+## 4j. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -930,7 +990,7 @@ toggles, and each also becomes the default for folders nobody has remembered
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4j. Previous slice: undo of a permanent delete (28 November 2026)
+## 4k. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -997,7 +1057,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4k. Earlier slice: redo (28 November 2026)
+## 4l. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -1051,7 +1111,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4l. Earlier still: undo
+## 4m. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

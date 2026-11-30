@@ -50,7 +50,7 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 59 passing off-screen tests covering the
+The current development build has 60 passing off-screen tests covering the
 pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
@@ -59,7 +59,8 @@ FolderViews, ListerGrid, SelectionState, SortState, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others, plus real-window suites
-such as NavigationHistory, StatusCounts, SameFolder, SelectionSummary, TypeSelection and GoLocations).
+such as NavigationHistory, StatusCounts, SameFolder, SelectionSummary, TypeSelection,
+GoLocations and ArchiveExtract).
 No interactive GUI tests exist yet: the newest suite builds the real window
 and drives its commands off-screen, but nothing clicks through the widgets.
 
@@ -159,8 +160,9 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   cancelled while large trees are being read.
 - “Compress to archive…” turns a selection into a ZIP, 7z, tar (gzip, bzip2,
   xz, zstd or Unix compress), ISO, ar or cpio archive in one step, optionally
-  password-protected (ZIP AES-256); “Extract here” unpacks a selected archive
-  into the other panel.
+  password-protected (ZIP AES-256); “Extract to new folder” unpacks a selected
+  archive into a fresh `<archive name> extracted` folder in the other panel, so a
+  repeat extraction never merges into or replaces an earlier result.
 - “Rename selected…” renames many files at once with find/replace, prefix,
   suffix, numbering and extension preservation, with a live preview.
 - “Select by pattern…” selects visible entries matching a wildcard pattern,

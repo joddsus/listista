@@ -252,6 +252,21 @@ QIcon iconForCommand(const QString &id)
     return {};
 }
 
+// Extraction never merges silently: the folder name is chosen so an existing
+// "... extracted" folder is left alone.
+QString uniqueChildFolder(const QString &directory, const QString &name)
+{
+    const QDir dir(directory);
+    if (!dir.exists(name))
+        return name;
+    for (int i = 2; i < 1000; ++i) {
+        const QString candidate = QStringLiteral("%1 (%2)").arg(name).arg(i);
+        if (!dir.exists(candidate))
+            return candidate;
+    }
+    return name;
+}
+
 QString archivePasswordPrompt(const QString &path)
 {
     auto ask = [&]() {
@@ -2360,20 +2375,25 @@ void MainWindow::registerCommands()
                       runTransfer(items, VfsUri::archiveUriFor(fileUri), false);
                   }});
 
-    registry.add({QStringLiteral("file.extract"), tr("Extract here"), tr("Files"),
+    // Listi extracts into a new "... extracted" folder instead of merging the
+    // archive's members into the destination. The name is made unique, so a
+    // second extraction never replaces the first result.
+    registry.add({QStringLiteral("file.extract"), tr("Extract to new folder"), tr("Files"),
                   [this](CommandContext &) {
                       Panel *from = activePanel();
                       Panel *target = Vfs::instance().writable(from->uri()) ? from : inactivePanel();
                       if (!Vfs::isLocal(target->uri())) {
-                          QMessageBox::information(this, tr("Extract"),
-                                                  tr("Choose a local folder to extract into."));
+                          statusBar()->showMessage(
+                              tr("Choose a local folder to extract into."), 4000);
                           return;
                       }
 
-                      QVector<FileOps::CopyItem> items;
+                      const QString targetDir = Vfs::localPathOf(target->uri());
+                      bool sawArchive = false;
                       for (const QString &uri : from->selectedUris()) {
                           if (!VfsUri::looksLikeArchive(uri))
                               continue;
+                          sawArchive = true;
                           const QString root = VfsUri::archiveUriFor(uri);
                           QVector<Entry> entries;
                           QString error;
@@ -2381,19 +2401,39 @@ void MainWindow::registerCommands()
                               QMessageBox::warning(this, tr("Extract"), error);
                               continue;
                           }
+
+                          // Strip the archive suffix (compound ones such as
+                          // .tar.gz included) for the folder name.
+                          QString base = vfsLeafName(uri);
+                          const QString suffix = TypeSelection::suffixOf(base);
+                          if (!suffix.isEmpty())
+                              base.chop(suffix.size());
+                          const QString folderName = uniqueChildFolder(
+                              targetDir, tr("%1 extracted").arg(base));
+                          if (!QDir(targetDir).mkdir(folderName)) {
+                              statusBar()->showMessage(
+                                  tr("Could not create a folder for %1.").arg(base), 4000);
+                              continue;
+                          }
+
+                          const QString folderUri =
+                              VfsUri::childUri(target->uri(), folderName);
+                          QVector<FileOps::CopyItem> items;
                           for (const Entry &entry : entries) {
                               FileOps::CopyItem item;
                               item.uri = VfsUri::childUri(root, entry.name);
                               item.isDir = entry.isDir;
                               items.append(item);
                           }
+                          // An empty archive still gets its own (empty) folder.
+                          if (items.isEmpty())
+                              refreshBoth();
+                          else
+                              runTransfer(items, folderUri, false);
                       }
 
-                      if (items.isEmpty()) {
+                      if (!sawArchive)
                           statusBar()->showMessage(tr("Select an archive first."), 4000);
-                          return;
-                      }
-                      runTransfer(items, target->uri(), false);
                   }});
 
     registry.add({QStringLiteral("file.copyPath"), tr("Copy path"), tr("Files"),

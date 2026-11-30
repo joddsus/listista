@@ -1483,6 +1483,27 @@ void MainWindow::compareFolders()
     dialog.exec();
 }
 
+void MainWindow::goToTarget(const GoLocations::Target &target, const QString &title)
+{
+    Panel *panel = activePanel();
+    if (!target.isAvailable()) {
+        statusBar()->showMessage(target.reason, 4000);
+        return;
+    }
+
+    const QString uri = QUrl::fromLocalFile(target.path).toString();
+    if (panel->uri() == uri) {
+        // A second Go to the same folder would only reload the listing and add
+        // a history entry that Back would undo again.
+        statusBar()->showMessage(tr("This panel is already at %1.").arg(title), 4000);
+        return;
+    }
+
+    panel->setUri(uri);
+    panel->focusLister();
+    statusBar()->showMessage(tr("Opened %1.").arg(Panel::displayFor(uri)), 3000);
+}
+
 void MainWindow::refreshBoth()
 {
     m_source->model()->refresh();
@@ -1506,6 +1527,23 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("lister.home"), tr("Home"), tr("Navigation"),
                   [this](CommandContext &) {
                       activePanel()->setUri(QUrl::fromLocalFile(QDir::homePath()).toString());
+                  }});
+
+    // The rest of Listi's Go menu. "Disks" has no separate target on Unix:
+    // the mounted volumes are listed in the Places panel and at the root.
+    registry.add({QStringLiteral("lister.root"), tr("Go to root"), tr("Navigation"),
+                  [this](CommandContext &) {
+                      goToTarget(GoLocations::root(), tr("the filesystem root"));
+                  }});
+
+    registry.add({QStringLiteral("lister.desktop"), tr("Go to desktop"), tr("Navigation"),
+                  [this](CommandContext &) {
+                      goToTarget(GoLocations::desktop(), tr("the desktop folder"));
+                  }});
+
+    registry.add({QStringLiteral("lister.trash"), tr("Go to trash"), tr("Navigation"),
+                  [this](CommandContext &) {
+                      goToTarget(GoLocations::trash(), tr("the trash"));
                   }});
 
     registry.add({QStringLiteral("lister.refresh"), tr("Refresh"), tr("View"),

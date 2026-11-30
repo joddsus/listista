@@ -65,6 +65,12 @@ Last updated: 2026-11-29.
   Miller columns and the active panel all agree. A dangling symlink is now
   listed and counted as unreadable instead of being dropped by the scan.
   Covered by `tests/test_statuscounts.cpp`.
+- [x] Add the rest of Listi's Go menu: **Go to root**, **Go to desktop** and
+  **Go to trash** (`lister.root`, `lister.desktop`, `lister.trash`) in the
+  Navigation category. Each destination is resolved on demand, a missing
+  desktop or unused trash is refused without creating it, a panel already at
+  the destination is neither reloaded nor given a history entry, and only the
+  active panel moves. Covered by `tests/test_golocations.cpp`.
 - [x] Make **Select files of same type** match Listi: case-insensitive
   extensions, recognised compound suffixes (`archive.tar.gz` is one type,
   `file.gz` another), folders, symlinks and unreadable entries excluded, and the

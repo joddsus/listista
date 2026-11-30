@@ -30,6 +30,7 @@ for the full parity matrix and platform status.
 | Sort order (Name, Size, Modified; either direction) | yes | both panels, all five views, from the View menu or palette; the choice survives a restart | Closed, tested (`tests/test_sortstate.cpp`, `tests/test_sorting.cpp`, `tests/test_sortcommands.cpp`) |
 | Select files of same type (extension, compound suffixes) | yes (case-insensitive extension; folders and links excluded; compressed-TAR suffixes distinct) | yes (Selection menu and palette; works in every view including filtered Miller columns) | `TypeSelection` treats `.tar.gz` and friends as one type, keeps `.gz` separate, treats a leading dot as a hidden name, and excludes folders, symlinks and unreadable rows. The command compares the visible rows through `DirModel::entriesForRows()`, so a filtered list cannot select the wrong entries. Covered by `tests/test_typeselection.cpp` |
 | All / None / Invert selection over the visible list | yes | Select all (Ctrl+A), Select none (Ctrl+Shift+A) and Invert selection (Ctrl+Shift+I) act on the active panel's visible list, including the rightmost Miller column; filtered and hidden entries never join | Closed, tested (`tests/test_selectionstate.cpp`, `tests/test_selectioncommands.cpp`) |
+| Go to root, desktop and trash | yes (Go menu: Parent, Root, Home, Desktop, Disks, Trash) | yes for Root, Home, Desktop and Trash (`lister.root`, `lister.home`, `lister.desktop`, `lister.trash`); Disks maps to the Places volume list and the root | `GoLocations` resolves each target on demand and reports a missing desktop or trash instead of creating it; `MainWindow::goToTarget()` moves only the active panel, and a panel already at the destination is not reloaded or given a history entry. Covered by `tests/test_golocations.cpp` |
 | Back / Forward / Up returns to the same file and selection | yes | every history entry stores the current name, the selected names and the open Miller columns; Back and Forward restore them after the folder loads, and Up selects the folder that was just left | Closed, tested (`tests/test_navigationhistory.cpp`) |
 | Selection summary tells folders, links and unknown sizes apart | yes (selected file bytes; folder/link counts; unavailable sizes distinguished) | yes (active panel, all five views, Flat View and Miller columns; folder contents and link targets never counted, unreadable rows never counted as bytes) | `SelectionSummary` classifies the selected entries with the same rule as `DirModel::visibleCounts()`, counts bytes only for regular files with a reported size, and labels rows whose size the backend did not report instead of adding zero. `DirModel::entriesForRows()` and `Panel::selectedEntries()` feed both layouts. Covered by `tests/test_selectionsummary.cpp` |
 | Same folder in other panel | yes (Go > Same folder in other panel) | yes (Windows menu and palette; the active panel keeps focus, and Flat View and Miller columns use the folder being read) | `panel.sameFolder` hands the active panel's URI to the other panel through `Panel::setUri()`, refusing a hidden other panel or one already showing that folder. Covered by `tests/test_samefolder.cpp` |
@@ -62,7 +63,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 58 tests.
+  that proves it. The off-screen suite now has 59 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -199,7 +200,73 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Current slice: Select files of same type understands compound suffixes (30 November 2026)
+## 4. Current slice: Go reaches the root, the desktop and the trash (30 November 2026)
+
+Listi's guide gives the Go menu six places: *"Parent, Root, Home, Desktop, Disks
+and Trash on the current volume."* Listista had Parent and Home as commands. The
+other portable places were reachable only by mouse through the Places sidebar
+(and the desktop not at all), so a keyboard or palette user had no way to jump
+to the filesystem root, the desktop or the trash, and no command put the active
+panel there.
+
+This beat the other open candidates. The selection family is closed by the last
+slice. Miller all-column selection stays ambiguous across several folders;
+per-folder sort and a thumbnail-size preference are not Listi promises; the
+archive conveniences need a larger format/level dialog rework; and ARJ/CAB/LHA/
+RAR5 writers plus SMB remain blocked by missing libraries, with split-set
+editing and shredding deliberate refusals. Go destinations are small, daily
+navigation on existing code paths.
+
+### What it does
+
+- `src/golocations.h` resolves the three portable targets on demand and reports
+  why one is unavailable instead of inventing a path.
+  - root is `QDir::rootPath()`;
+  - desktop is `QStandardPaths::DesktopLocation`, available only when the
+    configured folder exists;
+  - trash is the home trash Listista already uses
+    (`GenericDataLocation/Trash/files`), available only when it exists. Opening
+    a trash that was never used must not create it.
+- `lister.root` ("Go to root"), `lister.desktop` ("Go to desktop") and
+  `lister.trash` ("Go to trash") are in the Navigation category, so the Go menu,
+  the command palette and Preferences pick them up from the existing registry.
+  `MainWindow::goToTarget()` moves only the active panel through the real
+  `Panel::setUri()` path, focuses its list and reports the destination.
+- Refusals change nothing and say why: an unavailable desktop or trash leaves
+  the panel, its listing, history, settings, focus and the filesystem alone; a
+  panel already at the destination is not reloaded and does not gain a history
+  entry that Back would undo.
+- Listi's "Disks" is not a separate command here: the Places panel lists mounted
+  volumes, and the root is the volume tree. That mapping is deliberate.
+- No setting, persisted format or filesystem mutation changed.
+
+### Verified
+
+- `tests/test_golocations.cpp` (6 cases, real `MainWindow`; its own `main()`
+  redirects HOME and the XDG folders to temporary directories before
+  `QApplication` exists, so no real user folder is touched). It asserts that
+  going to the root moves the active panel, leaves the other panel where it was,
+  focuses the list and creates history; that a second Go to the root emits no
+  `loaded`, adds no history, writes no settings, changes no root entries and
+  keeps focus, with an "already at" message; that a missing desktop is refused
+  without creating the folder, then opened and listed once it is created; that a
+  missing trash is refused without creating `Trash/files`, then opened and
+  listed; and that all three commands are in the Navigation category.
+- The full off-screen suite is **59/59**, with no skips or disabled tests.
+
+### Still unverified
+
+- No person opened the Go menu or used the palette; the commands and their
+  effects are asserted against the real window, but the popup was not opened.
+- The trash target is the home trash, not a per-volume trash; mounted volumes
+  keep their own trash folders, and Listi's "on the current volume" wording is
+  only partly matched.
+- The desktop test relies on the test process's redirected HOME and XDG config.
+  A desktop configured through a desktop environment's own mechanism that does
+  not write `user-dirs.dirs` is not covered.
+- "Disks" is not a command. Volumes remain in the Places panel.
+
+## 4a. Previous slice: Select files of same type understands compound suffixes (30 November 2026)
 
 Listi's guide is precise about this command: *"replace the selection with visible
 ordinary files sharing the clicked file's case-insensitive extension. Folders and
@@ -269,7 +336,7 @@ than fixing a selection command that can target the wrong files.
   empty-suffix branch, but no window test selects a group of extensionless
   files.
 
-## 4a. Previous slice: the selection summary splits kinds and unknown sizes (30 November 2026)
+## 4b. Previous slice: the selection summary splits kinds and unknown sizes (30 November 2026)
 
 Listi's guide promises a selection summary that keeps *"selected file bytes,
 folder/link counts and unavailable sizes"* apart, and says folder contents and
@@ -343,7 +410,7 @@ and shredding remain deliberate refusals.
 - Link bytes are the link's own size, not its target's; the footer does not
   repeat that distinction.
 
-## 4b. Previous slice: Same folder in other panel (30 November 2026)
+## 4c. Previous slice: Same folder in other panel (30 November 2026)
 
 Listi's workflow guide lists **Same folder in other panel** under "Get somewhere
 quickly": the other side jumps to the folder the active side is showing. The Qt
@@ -406,7 +473,7 @@ refusals.
   were exercised here. An unreachable server still reports its own connection
   error in that panel.
 
-## 4c. Previous slice: the listing summary is split into row kinds (29 November 2026)
+## 4d. Previous slice: the listing summary is split into row kinds (29 November 2026)
 
 The audit had listed the status summary as the remaining everyday gap, and the
 source confirmed it was still a single number. `Panel::updateStatus()` built the
@@ -496,7 +563,7 @@ refusals.
 - Miller selection commands still act on the rightmost column only, not on
   every open column at once.
 
-## 4d. Previous slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
+## 4e. Previous slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
 
 The audit left navigation restoration, the unsplit status summary and
 all-column Miller selection as candidates. Reading the source changed the
@@ -567,7 +634,7 @@ so there is nothing to restore until the user navigates during that session.
 - Miller selection commands still act on the rightmost column only, not on every
 open column at once.
 
-## 4e. Previous slice: All, None and Invert on the visible list (29 November 2026)
+## 4f. Previous slice: All, None and Invert on the visible list (29 November 2026)
 
 The remaining candidates in the audit were quick filtering, navigation history
 with cursor restoration, the hidden-files toggle and multi-file selection
@@ -650,7 +717,7 @@ libraries; split-set editing and shredding remain deliberate refusals.
   at once. That matches the panel's current-folder role but is narrower than
   "select everything visible in all columns".
 
-## 4f. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
+## 4g. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
 
 Listi sorts a pane by Name, Size or Modified, in either direction. Listista
 could only sort by clicking the Details column header: a user in the Icon,
@@ -731,7 +798,7 @@ shredding remain deliberate refusals.
 - Date sorting uses the modification time the backend reports; archive members
   without a date sort as the oldest.
 
-## 4g. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
+## 4h. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
 
 Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
 Miller columns — and Listista only had three (Details, one fixed 96 px
@@ -805,7 +872,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4h. Previous slice: remembering a folder's view (29 November 2026)
+## 4i. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -863,7 +930,7 @@ toggles, and each also becomes the default for folders nobody has remembered
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4i. Previous slice: undo of a permanent delete (28 November 2026)
+## 4j. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -930,7 +997,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4j. Earlier slice: redo (28 November 2026)
+## 4k. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -984,7 +1051,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4k. Earlier still: undo
+## 4l. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

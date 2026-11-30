@@ -14,6 +14,7 @@
 #include <memory>
 
 #include "fileops.h"
+#include "golocations.h"
 #include "filetask.h"
 #include "jobreport.h"
 #include "layoutstore.h"
@@ -100,6 +101,9 @@ private:
     void applySort(int column, Qt::SortOrder order);
     void applySortOrder(Qt::SortOrder order);
     void refreshBoth();
+    // A Go destination: refuse honestly when the platform has none or when the
+    // panel is already there, instead of reloading and adding history.
+    void goToTarget(const GoLocations::Target &target, const QString &title);
     void newTab(const QString &sourceUri = QString());
     void updateTabTitle(int index);
     void closeTab(int index);

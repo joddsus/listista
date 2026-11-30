@@ -193,6 +193,7 @@ adapted yet.
 | Two panels, source/destination roles | yes | yes | Keep |
 | Editable paths, back/forward, refresh | yes | yes | Keep; Back and Forward also return to the same file, selection and Miller column stack (`tests/test_navigationhistory.cpp`) |
 | Back/forward restore the cursor and selection; Up selects the folder just left | yes | yes (all five views, per panel) | `Panel` history entries store the current name, selected names and open Miller URIs; restoration waits for the real folder load and uses `NoUpdate`/`EnsureVisible` so a multi-selection survives. `Panel::goUp()` selects the child, and Miller columns rebuild the remembered column path and focus its rightmost column. Covered by `tests/test_navigationhistory.cpp` |
+| Go to root, desktop and trash | yes | yes (`lister.root`, `lister.desktop`, `lister.trash`; Home and Parent existed; Disks maps to the Places volume list) | `GoLocations` resolves each target on demand and refuses a missing desktop or trash without creating it; `MainWindow::goToTarget()` moves only the active panel, focuses its list and does not reload or add history when the panel is already there. Covered by `tests/test_golocations.cpp` |
 | Places, saved locations | yes | yes | Bookmarks add/remove/rename; volumes and home |
 | Same folder in other panel | yes | yes (Windows menu and palette; the active panel keeps focus, and Flat View and Miller columns open the folder being read) | `panel.sameFolder` gives the active panel's URI to the other panel through `Panel::setUri()`, refusing a hidden other panel or one already showing that folder. Covered by `tests/test_samefolder.cpp` |
 
@@ -410,6 +411,12 @@ already present.
     name filter can no longer make it select hidden entries; folder, link and
     no-current-row cases only report why nothing changed. Covered by
     `tests/test_typeselection.cpp`.
+26. **Go to root, desktop and trash.** (implemented) The Navigation category
+    gained `lister.root`, `lister.desktop` and `lister.trash`. Each target is
+    resolved when invoked; a missing desktop or unused trash is refused without
+    creating a folder, and a panel already at the destination is not reloaded
+    or given a history entry. Only the active panel moves. Covered by
+    `tests/test_golocations.cpp`.
 
 ## Non-goals for now
 

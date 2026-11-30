@@ -78,33 +78,22 @@ int MillerColumnsView::visibleRowCount() const
     return model ? model->rowCount() : 0;
 }
 
-int MillerColumnsView::visibleSelectionCount() const
-{
-    for (int i = m_columns.size() - 1; i >= 0; --i) {
-        const Column &column = m_columns.at(i);
-        if (!column.view || !column.view->selectionModel())
-            continue;
-        const int count = SelectionState::selectedRows(column.view->selectionModel()).size();
-        if (count > 0)
-            return count;
-    }
-    return 0;
-}
-
-qint64 MillerColumnsView::visibleSelectionBytes() const
+QVector<Entry> MillerColumnsView::selectedEntries() const
 {
     for (int i = m_columns.size() - 1; i >= 0; --i) {
         const Column &column = m_columns.at(i);
         if (!column.view || !column.view->selectionModel() || !column.model)
             continue;
         const QVector<int> rows = SelectionState::selectedRows(column.view->selectionModel());
-        qint64 bytes = 0;
-        for (int row : rows)
-            bytes += column.model->index(row, 0).data(DirModel::SizeBytesRole).toLongLong();
         if (!rows.isEmpty())
-            return bytes;
+            return column.model->entriesForRows(rows);
     }
-    return 0;
+    return {};
+}
+
+int MillerColumnsView::visibleSelectionCount() const
+{
+    return selectedEntries().size();
 }
 
 void MillerColumnsView::selectAllVisible()

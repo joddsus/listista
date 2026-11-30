@@ -251,6 +251,18 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
     }
 }
 
+QVector<Entry> DirModel::entriesForRows(const QVector<int> &visibleRows) const
+{
+    QVector<Entry> entries;
+    entries.reserve(visibleRows.size());
+    for (int row : visibleRows) {
+        if (row < 0 || row >= m_visible.size())
+            continue;
+        entries.append(m_entries.at(m_visible.at(row)));
+    }
+    return entries;
+}
+
 QStringList DirModel::mimeTypes() const
 {
     return {QStringLiteral("application/x-lister-items"), QStringLiteral("text/uri-list")};

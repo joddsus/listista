@@ -65,6 +65,12 @@ Last updated: 2026-11-29.
   Miller columns and the active panel all agree. A dangling symlink is now
   listed and counted as unreadable instead of being dropped by the scan.
   Covered by `tests/test_statuscounts.cpp`.
+- [x] Split the selection summary the way Listi does: selected folders, files,
+  symlinks and unreadable entries are named, bytes count only regular files
+  whose backend reported a size, and rows without a size are reported as
+  "size unknown" instead of zero. Folder contents and link targets are never
+  walked, Miller reports its deepest selected column, and an empty selection
+  adds no segment. Covered by `tests/test_selectionsummary.cpp`.
 - [x] Add **Same folder in other panel** (`panel.sameFolder`): the other panel
   opens the folder the active panel is showing, while focus and selection stay
   on the source. Flat View opens the scan root and Miller columns open the

@@ -5,6 +5,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include "entry.h"
 #include "folderviews.h"
 
 class DirModel;
@@ -71,6 +72,9 @@ public:
     DirModel *visibleListModel() const;
     int visibleRowCount() const;
     int visibleSelectionCount() const;
+    // The entries the selection summary describes: the selected rows of the
+    // rightmost Miller column with a selection, or the flat list's selection.
+    QVector<Entry> selectedEntries() const;
     // The text a person sees in this panel's footer, including the split
     // folder/file/symlink/unreadable counts.
     QString statusText() const;

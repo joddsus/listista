@@ -4,6 +4,7 @@
 
 #include <QVector>
 
+#include "entry.h"
 #include "millercolumns.h"
 
 class DirModel;
@@ -50,7 +51,9 @@ public:
     DirModel *visibleListModel() const;
     int visibleRowCount() const;
     int visibleSelectionCount() const;
-    qint64 visibleSelectionBytes() const;
+    // The selected entries of the deepest column that has a selection, which is
+    // the list the selection commands and the panel footer describe.
+    QVector<Entry> selectedEntries() const;
     void selectAllVisible();
     void clearVisibleSelection();
     void invertVisibleSelection();

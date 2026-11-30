@@ -8,6 +8,7 @@
 #include "listerview.h"
 #include "millercolumnsview.h"
 #include "recentfolders.h"
+#include "selectionsummary.h"
 #include "selectionstate.h"
 #include "sortstate.h"
 #include "vfs.h"
@@ -460,9 +461,15 @@ int Panel::visibleRowCount() const
 
 int Panel::visibleSelectionCount() const
 {
+    return selectedEntries().size();
+}
+
+QVector<Entry> Panel::selectedEntries() const
+{
     if (millerView() && m_miller)
-        return m_miller->visibleSelectionCount();
-    return SelectionState::selectedRows(m_view->selectionModel()).size();
+        return m_miller->selectedEntries();
+    const QVector<int> rows = SelectionState::selectedRows(m_view->selectionModel());
+    return m_model->entriesForRows(rows);
 }
 
 QString Panel::statusText() const
@@ -782,18 +789,7 @@ void Panel::updateStatus()
     const DirModel *visible = visibleListModel();
     const DirModel::EntryCounts counts = visible ? visible->visibleCounts()
                                                  : DirModel::EntryCounts();
-    int selected = 0;
-    qint64 bytes = 0;
-
-    if (millerView() && m_miller) {
-        selected = m_miller->visibleSelectionCount();
-        bytes = m_miller->visibleSelectionBytes();
-    } else {
-        const QVector<int> rows = SelectionState::selectedRows(m_view->selectionModel());
-        selected = rows.size();
-        for (int row : rows)
-            bytes += m_model->index(row, 0).data(DirModel::SizeBytesRole).toLongLong();
-    }
+    const SelectionSummary selection = SelectionSummary::of(selectedEntries());
 
     QStringList parts;
     parts << itemCount(counts.total)
@@ -802,8 +798,8 @@ void Panel::updateStatus()
           << symlinkCount(counts.symlinks)
           << unreadableCount(counts.unreadable);
 
-    if (selected > 0)
-        parts << tr("%1 selected · %2").arg(selected).arg(humanSize(bytes));
+    if (!selection.isEmpty())
+        parts << selection.describe();
 
     // The column header only exists in Details, so the footer carries the sort
     // into the grids where it would otherwise be invisible.

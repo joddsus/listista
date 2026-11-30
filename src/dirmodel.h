@@ -66,6 +66,9 @@ public:
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
 
     const Entry &entry(int row) const { return m_entries.at(row); }
+    // The entries behind the given visible rows, in selection order. Used by
+    // the selection summary, which must describe what the user sees.
+    QVector<Entry> entriesForRows(const QVector<int> &visibleRows) const;
     int indexOf(const QString &name) const;
     EntryCounts visibleCounts() const;
 

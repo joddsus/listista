@@ -3937,6 +3937,44 @@ void MainWindow::registerCommands()
                       next->focusLister();
                   }});
 
+    // Listi's Go > Same folder in other panel: put the other side where the
+    // active side already is without giving up the active side, so the next
+    // Copy or Move still has the folder the user was reading as its source.
+    registry.add({QStringLiteral("panel.sameFolder"), tr("Same folder in other panel"),
+                  tr("Windows"),
+                  [this](CommandContext &) {
+                      Panel *active = activePanel();
+                      Panel *other = inactivePanel();
+                      if (!active || !other)
+                          return;
+
+                      if (singlePaneWorkspace()) {
+                          statusBar()->showMessage(
+                              tr("The other panel is hidden in this workspace."), 4000);
+                          return;
+                      }
+
+                      const QString folder = active->uri();
+                      if (folder.isEmpty()) {
+                          statusBar()->showMessage(tr("This panel is not showing a folder."),
+                                                   4000);
+                          return;
+                      }
+
+                      if (other->uri() == folder) {
+                          statusBar()->showMessage(
+                              tr("The other panel is already showing %1.")
+                                  .arg(Panel::displayFor(folder)),
+                              4000);
+                          return;
+                      }
+
+                      other->setUri(folder);
+                      statusBar()->showMessage(tr("Opened %1 in the other panel.")
+                                                   .arg(Panel::displayFor(folder)),
+                                               4000);
+                  }});
+
     registry.add({QStringLiteral("app.quit"), tr("Quit"), tr("Application"),
                   [](CommandContext &) { QApplication::quit(); }});
 }

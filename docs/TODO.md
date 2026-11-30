@@ -65,6 +65,12 @@ Last updated: 2026-11-29.
   Miller columns and the active panel all agree. A dangling symlink is now
   listed and counted as unreadable instead of being dropped by the scan.
   Covered by `tests/test_statuscounts.cpp`.
+- [x] Add **Same folder in other panel** (`panel.sameFolder`): the other panel
+  opens the folder the active panel is showing, while focus and selection stay
+  on the source. Flat View opens the scan root and Miller columns open the
+  rightmost folder; a single-panel workspace or an other panel already showing
+  that folder is refused without a reload or a history entry. Covered by
+  `tests/test_samefolder.cpp`.
 - [x] Add a per-panel shell dock: `view.toggleShell` keeps one command line and
   transcript per panel, follows the panel's local folder, and floats as a dock.
   `ShellSession` tracks a literal `cd` and passes a `cd` that needs shell

@@ -194,6 +194,8 @@ adapted yet.
 | Editable paths, back/forward, refresh | yes | yes | Keep; Back and Forward also return to the same file, selection and Miller column stack (`tests/test_navigationhistory.cpp`) |
 | Back/forward restore the cursor and selection; Up selects the folder just left | yes | yes (all five views, per panel) | `Panel` history entries store the current name, selected names and open Miller URIs; restoration waits for the real folder load and uses `NoUpdate`/`EnsureVisible` so a multi-selection survives. `Panel::goUp()` selects the child, and Miller columns rebuild the remembered column path and focus its rightmost column. Covered by `tests/test_navigationhistory.cpp` |
 | Places, saved locations | yes | yes | Bookmarks add/remove/rename; volumes and home |
+| Same folder in other panel | yes | yes (Windows menu and palette; the active panel keeps focus, and Flat View and Miller columns open the folder being read) | `panel.sameFolder` gives the active panel's URI to the other panel through `Panel::setUri()`, refusing a hidden other panel or one already showing that folder. Covered by `tests/test_samefolder.cpp` |
+
 | Split listing summary (total, folders, files, symlinks, unreadable) | yes | yes (both panels, all five views, Flat View and Miller columns; hidden files and name filter honoured) | `DirModel::visibleCounts()` classifies the same visible rows the view paints; `Entry` carries backend-reported `isSymLink`/`unreadable`, local scans use `QDir::System` so stat-failing entries are shown, and `format.h` owns the count labels. Covered by `tests/test_statuscounts.cpp` |
 | Workspaces (Einn/Askr/Tvískipt/Smiðja) | yes | yes | Four named layouts over panels, folder tree and Places; Tvískipt keeps tall panels, Smiðja adds previews |
 | Workspace settings compatibility | yes | yes | Numeric and ASCII workspace ids, the legacy `ui/singlePanel` flag, and old `view.*` key bindings all load |
@@ -386,6 +388,12 @@ already present.
     per-folder icon flags are read as Thumbnails, the look they used to mean.
     Covered by `tests/test_folderviews.cpp`, `tests/test_listergrid.cpp` and
     `tests/test_listerrender.cpp`.
+23. **Same folder in other panel.** (implemented) `panel.sameFolder` opens the
+    folder the active panel is showing on the other side and leaves focus
+    where it was, so the next copy or move still uses the folder being read.
+    A single-panel workspace and an already-matching other panel are refused
+    without reloading or touching history, and Flat View/Miller resolve to the
+    folder the user is actually reading. Covered by `tests/test_samefolder.cpp`.
 
 ## Non-goals for now
 

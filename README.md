@@ -50,7 +50,7 @@ and portable libraries, but the other platforms have not been verified.
 | Windows | Portable Qt source; build not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 55 passing off-screen tests covering the
+The current development build has 56 passing off-screen tests covering the
 pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
@@ -59,7 +59,7 @@ FolderViews, ListerGrid, SelectionState, SortState, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps and others, plus real-window suites
-such as NavigationHistory and StatusCounts).
+such as NavigationHistory, StatusCounts and SameFolder).
 No interactive GUI tests exist yet: the newest suite builds the real window
 and drives its commands off-screen, but nothing clicks through the widgets.
 

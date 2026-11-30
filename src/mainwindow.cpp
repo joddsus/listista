@@ -35,6 +35,7 @@
 #include "renamebatch.h"
 #include "selectionstate.h"
 #include "transferplan.h"
+#include "typeselection.h"
 #include "treesnapshot.h"
 #include "vfs.h"
 #include "vfs_archive.h"
@@ -1731,6 +1732,7 @@ void MainWindow::registerCommands()
                       DirModel *model = panel->visibleListModel();
                       if (!view || !model)
                           return;
+
                       const QModelIndex current = view->currentIndex();
                       int anchorRow = current.isValid() ? current.row() : -1;
                       if (anchorRow < 0) {
@@ -1739,27 +1741,48 @@ void MainWindow::registerCommands()
                           if (!sel.isEmpty())
                               anchorRow = sel.first();
                       }
-                      if (anchorRow < 0 || anchorRow >= model->rowCount())
+                      if (anchorRow < 0 || anchorRow >= model->rowCount()) {
+                          statusBar()->showMessage(tr("Select a file first."), 4000);
+                          return;
+                      }
+
+                      // Read the entries through the visible rows, not through
+                      // the model's internal order: with a name filter the two
+                      // differ, and this command must describe what is shown.
+                      QVector<int> allRows;
+                      allRows.reserve(model->rowCount());
+                      for (int row = 0; row < model->rowCount(); ++row)
+                          allRows.append(row);
+                      const QVector<Entry> entries = model->entriesForRows(allRows);
+                      if (anchorRow >= entries.size())
                           return;
 
-                      const QString anchorName = model->entry(anchorRow).name;
-                      if (model->entry(anchorRow).isDir)
+                      const Entry &anchor = entries.at(anchorRow);
+                      if (!TypeSelection::isOrdinaryFile(anchor)) {
+                          statusBar()->showMessage(
+                              tr("Select files of same type needs a regular file, not a "
+                                 "folder, link or unreadable entry."),
+                              4000);
                           return;
-                      const QString suffix = QFileInfo(anchorName).suffix().toLower();
+                      }
 
-                      // Replace the selection with every file whose extension
-                      // matches the anchor. Directories are never swept in,
-                      // even when they share the suffix.
+                      // Replace the selection with every visible ordinary file
+                      // whose extension matches, including compound suffixes
+                      // such as .tar.gz.
+                      const QString suffix = TypeSelection::suffixOf(anchor.name);
                       QVector<int> rows;
-                      for (int row = 0; row < model->rowCount(); ++row) {
-                          const Entry &entry = model->entry(row);
-                          if (entry.isDir)
-                              continue;
-                          if (QFileInfo(entry.name).suffix().toLower() != suffix)
-                              continue;
-                          rows.append(row);
+                      for (int row = 0; row < entries.size(); ++row) {
+                          if (TypeSelection::matches(entries.at(row), suffix))
+                              rows.append(row);
                       }
                       SelectionState::apply(view->selectionModel(), rows);
+                      statusBar()->showMessage(
+                          suffix.isEmpty()
+                              ? tr("Selected %1 files without an extension.").arg(rows.size())
+                              : tr("Selected %1 files of type %2.")
+                                    .arg(rows.size())
+                                    .arg(suffix),
+                          3000);
                   }});
 
     registry.add({QStringLiteral("selection.byPattern"), tr("Select by pattern…"), tr("Selection"),

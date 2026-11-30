@@ -204,7 +204,9 @@ adapted yet.
 | Details/icons/large icons/thumbnails | yes | all five modes | Details, a 32 px Icon grid, a 64 px Large-icons grid and a 128 px Thumbnails grid (real previews for local files and, in the background, for archive and remote images), plus Miller columns. The two icon grids never decode pictures. Cell geometry lives in `ListerGrid`; covered by `tests/test_listergrid.cpp` and `tests/test_listerrender.cpp` |
 | Remember a folder's view | yes | yes (any of Details, Icons, Large icons, Thumbnails or Miller per folder, forget to return to the default) | `FolderViews` stores `view/mode/<uri>` records and one `view/mode/default`; `view.rememberView`/`view.forgetView` drive it, `setUri()` applies a record on navigation, and the old `ui/iconView`/`view/iconView/<uri>` flags are migrated on read. Covered by `tests/test_folderviews.cpp` |
 | Sort by name, size or modified, either direction | yes | yes (both panels, all five views, from the View menu or palette; last choice restored at startup) | `DirModel` sorts; `SortState` persists `view/sortColumn` and `view/sortOrder`, tolerates hand-written names and validates the column; `Panel` restores the selection and current file across a sort and shows the order in its status line; Miller columns pass the sort to every column model. Covered by `tests/test_sortstate.cpp`, `tests/test_sorting.cpp` and `tests/test_sortcommands.cpp` |
-| Selection summary (folder/link counts, unknown sizes) | yes | yes (active panel, all five views, Flat View and Miller columns; folder contents and link targets are never counted) | `SelectionSummary` classifies the selected entries with the same rule as `DirModel::visibleCounts()`, adds bytes only for regular files whose backend reported a size, and names rows whose size is unavailable instead of treating them as zero. `Panel::selectedEntries()` returns the flat selection or Miller's deepest selected column. Covered by `tests/test_selectionsummary.cpp` |
+| Selection summary (folder/link counts, unknown sizes) |
+| Select files of same type (extension, compound suffixes) | yes | yes (case-insensitive extension; folders and links excluded; `.tar.gz` is one type and `.gz` another) | `TypeSelection::suffixOf()` recognises the compressed-TAR family before the last dot and treats a leading dot as a hidden name; `isOrdinaryFile()` excludes folders, symlinks and unreadable rows. The command reads the visible rows through `DirModel::entriesForRows()`, so a filtered listing cannot select hidden entries, and refusals only show a message. Covered by `tests/test_typeselection.cpp` |
+ yes | yes (active panel, all five views, Flat View and Miller columns; folder contents and link targets are never counted) | `SelectionSummary` classifies the selected entries with the same rule as `DirModel::visibleCounts()`, adds bytes only for regular files whose backend reported a size, and names rows whose size is unavailable instead of treating them as zero. `Panel::selectedEntries()` returns the flat selection or Miller's deepest selected column. Covered by `tests/test_selectionsummary.cpp` |
 | All / None / Invert selection | yes | yes (active panel's visible list, including the rightmost Miller column; filtered and hidden entries excluded) | `selection.all`, `selection.none` and `selection.invert` use `SelectionState` and `Panel::visibleList*`; Ctrl+A is routed by the focused lister so text fields keep their own select-all. Covered by `tests/test_selectionstate.cpp` and `tests/test_selectioncommands.cpp` |
 | Image preview | yes | yes | Keep |
 | Name filter | yes | yes | Keep |
@@ -401,6 +403,13 @@ already present.
     rows the backend could not size. Folder contents and link targets are never
     read; Miller reports its deepest selected column and an empty selection has
     no segment. Covered by `tests/test_selectionsummary.cpp`.
+25. **Compound-suffix type selection.** (implemented) "Select files of same
+    type" now treats a recognised compressed-TAR suffix as one type, keeps a
+    plain compressed stream separate, matches case-insensitively, and excludes
+    folders, symlinks and unreadable rows. It compares the visible rows, so a
+    name filter can no longer make it select hidden entries; folder, link and
+    no-current-row cases only report why nothing changed. Covered by
+    `tests/test_typeselection.cpp`.
 
 ## Non-goals for now
 

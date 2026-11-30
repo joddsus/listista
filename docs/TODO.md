@@ -65,6 +65,12 @@ Last updated: 2026-11-29.
   Miller columns and the active panel all agree. A dangling symlink is now
   listed and counted as unreadable instead of being dropped by the scan.
   Covered by `tests/test_statuscounts.cpp`.
+- [x] Make **Select files of same type** match Listi: case-insensitive
+  extensions, recognised compound suffixes (`archive.tar.gz` is one type,
+  `file.gz` another), folders, symlinks and unreadable entries excluded, and the
+  comparison done over the visible rows so a name filter cannot select hidden
+  entries. Folder, link and no-current-row cases only explain the refusal.
+  Covered by `tests/test_typeselection.cpp`.
 - [x] Split the selection summary the way Listi does: selected folders, files,
   symlinks and unreadable entries are named, bytes count only regular files
   whose backend reported a size, and rows without a size are reported as

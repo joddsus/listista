@@ -28,6 +28,7 @@ for the full parity matrix and platform status.
 | Remember a folder's view | yes (Details, Icons, Large icons, Thumbnails or Miller columns; save it for the folder or return it to the default) | Details, Icons, Large icons, Thumbnails and Miller columns can each be remembered per folder (`view.rememberView`) and forgotten to follow the default (`view.forgetView`); the last chosen view becomes the default for unremembered folders, and the old global/per-folder icon flag is still read (as Thumbnails, the look it used to mean) | Closed, tested for all five views |
 | Details / Icons / Large icons / Thumbnails display modes | yes | five panel modes: sortable details list, a 32 px icon grid, a 64 px large-icon grid, and a 128 px Thumbnails grid that decodes real previews for images; Miller columns is the fifth. Icons and Large icons use file-type icons and never read picture data | Closed, tested |
 | Sort order (Name, Size, Modified; either direction) | yes | both panels, all five views, from the View menu or palette; the choice survives a restart | Closed, tested (`tests/test_sortstate.cpp`, `tests/test_sorting.cpp`, `tests/test_sortcommands.cpp`) |
+| Select files of same type (extension, compound suffixes) | yes (case-insensitive extension; folders and links excluded; compressed-TAR suffixes distinct) | yes (Selection menu and palette; works in every view including filtered Miller columns) | `TypeSelection` treats `.tar.gz` and friends as one type, keeps `.gz` separate, treats a leading dot as a hidden name, and excludes folders, symlinks and unreadable rows. The command compares the visible rows through `DirModel::entriesForRows()`, so a filtered list cannot select the wrong entries. Covered by `tests/test_typeselection.cpp` |
 | All / None / Invert selection over the visible list | yes | Select all (Ctrl+A), Select none (Ctrl+Shift+A) and Invert selection (Ctrl+Shift+I) act on the active panel's visible list, including the rightmost Miller column; filtered and hidden entries never join | Closed, tested (`tests/test_selectionstate.cpp`, `tests/test_selectioncommands.cpp`) |
 | Back / Forward / Up returns to the same file and selection | yes | every history entry stores the current name, the selected names and the open Miller columns; Back and Forward restore them after the folder loads, and Up selects the folder that was just left | Closed, tested (`tests/test_navigationhistory.cpp`) |
 | Selection summary tells folders, links and unknown sizes apart | yes (selected file bytes; folder/link counts; unavailable sizes distinguished) | yes (active panel, all five views, Flat View and Miller columns; folder contents and link targets never counted, unreadable rows never counted as bytes) | `SelectionSummary` classifies the selected entries with the same rule as `DirModel::visibleCounts()`, counts bytes only for regular files with a reported size, and labels rows whose size the backend did not report instead of adding zero. `DirModel::entriesForRows()` and `Panel::selectedEntries()` feed both layouts. Covered by `tests/test_selectionsummary.cpp` |
@@ -61,7 +62,7 @@ Notes:
   remote/archive locations continue to refresh on demand.
 - The external file-operation safety audit is answered in
   `docs/SAFETY_FIXES.md`, with each finding, its fix and the regression test
-  that proves it. The off-screen suite now has 57 tests.
+  that proves it. The off-screen suite now has 58 tests.
 - Search runs in `SearchTask` on a worker thread, so a huge tree no longer
   freezes the window; Cancel is polled for every entry and partial results,
   the 5000-match limit and unreadable folders are reported separately. The
@@ -198,7 +199,77 @@ Notes:
 - Off-screen testable pure modules (PathSafety, RemoteUri, SettingsSafety,
   ArchivePaths, MoveRecheck, FileHash, FileShred, RenameBatch, TextDiff, ...).
 
-## 4. Current slice: the selection summary splits kinds and unknown sizes (30 November 2026)
+## 4. Current slice: Select files of same type understands compound suffixes (30 November 2026)
+
+Listi's guide is precise about this command: *"replace the selection with visible
+ordinary files sharing the clicked file's case-insensitive extension. Folders and
+links are excluded; it is not MIME detection. Recognised compressed-TAR suffixes
+remain distinct from a plain compressed stream."* Listista had the command and
+its menu/palette registration, but the matching was wrong in three observable
+ways. It compared `QFileInfo::suffix()`, so selecting `backup.tar.gz` swept in
+every `.gz` file; only directories were excluded, so a symbolic link sharing an
+extension joined the selection; and it read `DirModel::entry(row)` with a
+*visible* row number, which is the wrong entry whenever a name filter makes the
+visible rows differ from the model's internal order - with a filter active it
+could select files that were not even shown.
+
+This beat the other open candidates. The listed remaining items are either not
+Listi promises (per-folder sort, a thumbnail-size preference), ambiguous (Miller
+all-column selection), blocked (ARJ/CAB/LHA/RAR5 writers, SMB without a library
+and server) or deliberate refusals (split-set editing, shredding). The Go-menu
+conveniences (Root, Desktop, Disks, Trash) are portable but smaller additions
+than fixing a selection command that can target the wrong files.
+
+### What it does
+
+- `src/typeselection.h` is a widget-free rule set:
+  `TypeSelection::suffixOf()` lowercases the name, returns one of the recognised
+  compressed-TAR suffixes as a single type (`.tar.gz`, `.tar.bz2`, `.tar.xz`,
+  `.tar.zst`, `.tar.lz`, `.tar.lzma`, `.tar.z`) before falling back to the last
+  dot, and treats a leading dot as a hidden name rather than an extension.
+  `isOrdinaryFile()` excludes folders, symlinks and unreadable rows;
+  `matches()` combines the two rules.
+- `selection.sameType` ("Select files of same type", Selection menu and palette)
+  maps every visible row to its entry through `DirModel::entriesForRows()`, so
+  the anchor and the compared rows are exactly what the filter and sort leave on
+  screen. It replaces the selection with whole rows and reports the result, for
+  example `Selected 2 files of type .tar.gz.`
+- Refusals leave the selection, listing, history, settings, focus and files on
+  disk untouched, and say why: no current row and nothing selected
+  (`Select a file first.`), or an anchor that is a folder, symlink or unreadable
+  entry (`... needs a regular file, not a folder, link or unreadable entry.`).
+- No setting, persisted format or filesystem mutation changed. The command is
+  still plain extension matching, not MIME detection.
+
+### Verified
+
+- `tests/test_typeselection.cpp` (7 cases: 2 pure, 5 real-window). The pure
+  cases pin the suffix rule (case-insensitive compound TARs, `.gz` separate,
+  hidden names and trailing dots extensionless) and that folders, links and
+  unreadable rows never match. The real `MainWindow` cases seed `a.txt`,
+  `B.TXT`, `c.tar.gz`, `d.tar.gz`, `e.gz`, `notes`, a folder named `folder.txt`
+  and a symlink named `link.txt`; they assert that clicking `c.tar.gz` selects
+  exactly the two TAR-GZ files and not `e.gz`, that `.txt` matches the upper-case
+  file while the link and the look-alike folder stay out, that a filtered list
+  whose only visible row is `d.tar.gz` selects only it (the visible-row
+  regression), and that folder, link and no-current-row refusals change no
+  selection, emit no `loaded`, add no history, write no settings, mutate no
+  files and keep keyboard focus.
+- The full off-screen suite is **58/58**, with no skips or disabled tests.
+
+### Still unverified
+
+- No person opened the Selection menu or right-clicked a file; the command,
+  category and effects are asserted against the real window, but the popup was
+  not opened.
+- The compound list covers the compressed-TAR family Listi names. Other
+  multi-part names (`report.en.html`, `data.csv.gz`) still match on their last
+  suffix; that is extension matching, not MIME or full multi-suffix parsing.
+- The extensionless case is covered in the pure rule test and by the command's
+  empty-suffix branch, but no window test selects a group of extensionless
+  files.
+
+## 4a. Previous slice: the selection summary splits kinds and unknown sizes (30 November 2026)
 
 Listi's guide promises a selection summary that keeps *"selected file bytes,
 folder/link counts and unavailable sizes"* apart, and says folder contents and
@@ -272,7 +343,7 @@ and shredding remain deliberate refusals.
 - Link bytes are the link's own size, not its target's; the footer does not
   repeat that distinction.
 
-## 4a. Previous slice: Same folder in other panel (30 November 2026)
+## 4b. Previous slice: Same folder in other panel (30 November 2026)
 
 Listi's workflow guide lists **Same folder in other panel** under "Get somewhere
 quickly": the other side jumps to the folder the active side is showing. The Qt
@@ -335,7 +406,7 @@ refusals.
   were exercised here. An unreachable server still reports its own connection
   error in that panel.
 
-## 4b. Previous slice: the listing summary is split into row kinds (29 November 2026)
+## 4c. Previous slice: the listing summary is split into row kinds (29 November 2026)
 
 The audit had listed the status summary as the remaining everyday gap, and the
 source confirmed it was still a single number. `Panel::updateStatus()` built the
@@ -425,7 +496,7 @@ refusals.
 - Miller selection commands still act on the rightmost column only, not on
   every open column at once.
 
-## 4c. Previous slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
+## 4d. Previous slice: the cursor and selection survive Back, Forward and Up (29 November 2026)
 
 The audit left navigation restoration, the unsplit status summary and
 all-column Miller selection as candidates. Reading the source changed the
@@ -496,7 +567,7 @@ so there is nothing to restore until the user navigates during that session.
 - Miller selection commands still act on the rightmost column only, not on every
 open column at once.
 
-## 4d. Previous slice: All, None and Invert on the visible list (29 November 2026)
+## 4e. Previous slice: All, None and Invert on the visible list (29 November 2026)
 
 The remaining candidates in the audit were quick filtering, navigation history
 with cursor restoration, the hidden-files toggle and multi-file selection
@@ -579,7 +650,7 @@ libraries; split-set editing and shredding remain deliberate refusals.
   at once. That matches the panel's current-folder role but is narrower than
   "select everything visible in all columns".
 
-## 4e. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
+## 4f. Previous slice: sorting from the menu, in every view, and remembered (29 November 2026)
 
 Listi sorts a pane by Name, Size or Modified, in either direction. Listista
 could only sort by clicking the Details column header: a user in the Icon,
@@ -660,7 +731,7 @@ shredding remain deliberate refusals.
 - Date sorting uses the modification time the backend reports; archive members
   without a date sort as the oldest.
 
-## 4f. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
+## 4g. Previous slice: icon, large-icon and thumbnail displays (29 November 2026)
 
 Listi offers five display modes — Details, Icons, Large icons, Thumbnails and
 Miller columns — and Listista only had three (Details, one fixed 96 px
@@ -734,7 +805,7 @@ by missing libraries, and split sets and shredding are deliberate refusals.
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4g. Previous slice: remembering a folder's view (29 November 2026)
+## 4h. Previous slice: remembering a folder's view (29 November 2026)
 
 Listi lets a folder keep its own display mode: “choose Details, Icons, Large
 icons, Thumbnails or Miller columns, save that display mode for the folder, or
@@ -792,7 +863,7 @@ toggles, and each also becomes the default for folders nobody has remembered
 - A remembered URI is stored verbatim, so renaming the folder on disk leaves
   the record behind under the old path; the renamed folder follows the default.
 
-## 4h. Previous slice: undo of a permanent delete (28 November 2026)
+## 4i. Previous slice: undo of a permanent delete (28 November 2026)
 
 After redo, the largest remaining gap that a user would hit *daily* is the one
 irreversible command left: **permanent delete**. Every other destructive path
@@ -859,7 +930,7 @@ it reuses the journal and redo machinery that already exists.
   the code turns a failed removal back into the original copy, but nothing
   simulates a process dying in between.
 
-## 4i. Earlier slice: redo (28 November 2026)
+## 4j. Earlier slice: redo (28 November 2026)
 
 After the move between two archives/servers landed, the largest remaining gap
 that a user would hit *daily* is **redo**. The table above labelled undo/redo
@@ -913,7 +984,7 @@ undo remain deliberate refusals, and working sets are outside the tabbed scope.
   worker-thread branch were source-reviewed, not driven by a UI test harness.
 - Redo is session-only, like undo: the journal is not persisted across restarts.
 
-## 4j. Earlier still: undo
+## 4k. Earlier still: undo
 
 **Undo of file operations** was the single highest-impact missing capability at
 that point: it is a standard expectation for a file manager, Listi exposes

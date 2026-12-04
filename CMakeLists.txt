@@ -91,7 +91,16 @@ target_link_libraries(listista PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Conc
 target_compile_definitions(listista PRIVATE LISTISTA_VERSION="${PROJECT_VERSION}")
 
 install(TARGETS listista RUNTIME DESTINATION bin)
-install(FILES listista.desktop DESTINATION share/applications)
+# A freedesktop entry belongs to Unix desktops (Linux, the BSDs); Windows and
+# macOS find the program through their own package formats.
+if(UNIX AND NOT APPLE)
+    install(FILES listista.desktop DESTINATION share/applications)
+endif()
+
+# A windowed program on Windows must not open a console window behind it.
+if(WIN32)
+    set_target_properties(listista PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 
 # `cmake --build build --target package` turns the install tree into a .deb on
 # Debian and its derivatives, and into a .tar.gz everywhere else. No Debian
@@ -100,9 +109,10 @@ set(CPACK_PACKAGE_NAME "listista")
 set(CPACK_PACKAGE_VENDOR "Listista")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Fan-made adaptation of the Listi file manager")
 string(CONCAT CPACK_PACKAGE_DESCRIPTION
-    "Listista is a fan-made, independently developed adaptation of Listi for Haiku. "
-    "It brings Listi's familiar interface to other operating systems while following "
-    "its own release schedule. Every platform edition is a proud member of the Listi fan club.")
+    "Listista is a fan-made, independently developed, multi-platform Qt adaptation of Listi for Haiku. "
+    "It is more inspired by Listi than a clone of it: it writes its own code and makes its own "
+    "choices while striving to do the same things Listi does. Every platform edition is a proud "
+    "member of the Listi fan club; it has nothing to do with Listi's development.")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/joddsus/listilin")
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "listista")
 set(CPACK_PACKAGE_EXECUTABLES "listista" "Listista")
@@ -123,7 +133,16 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS
 set(CPACK_DEBIAN_PACKAGE_CONFLICTS "lister")
 set(CPACK_DEBIAN_PACKAGE_REPLACES "lister")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Listista maintainers")
-set(CPACK_GENERATOR "DEB;TGZ")
+# The Debian generator only exists on Debian-style systems. Everywhere else
+# CPack still produces a portable archive, and Windows gets a ZIP that can be
+# unpacked anywhere, so `--target package` works on every supported platform.
+if(WIN32)
+    set(CPACK_GENERATOR "ZIP")
+elseif(CMAKE_SYSTEM_NAME MATCHES "Linux")
+    set(CPACK_GENERATOR "DEB;TGZ")
+else()
+    set(CPACK_GENERATOR "TGZ")
+endif()
 include(CPack)
 
 option(LISTISTA_BUILD_TESTS "Build unit tests" OFF)

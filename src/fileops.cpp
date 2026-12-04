@@ -25,6 +25,16 @@
 #include <sys/xattr.h>
 #endif
 
+// Linux gives every extended-attribute call an l* spelling that does not follow
+// a symlink; macOS has no l* functions and takes XATTR_NOFOLLOW as an option
+// with an extra position argument instead. Windows has no such namespace at
+// all, so the attribute list stays empty and nothing is copied there.
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+#define LISTISTA_XATTR_LINUX 1
+#elif defined(Q_OS_MACOS)
+#define LISTISTA_XATTR_MACOS 1
+#endif
+
 namespace {
 
 // 256 KB per read keeps the progress smooth on a slow disk without drowning
@@ -76,7 +86,7 @@ struct FileMetadata
 QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
 {
     QVector<QPair<QByteArray, QByteArray>> result;
-#ifdef Q_OS_UNIX
+#if defined(LISTISTA_XATTR_LINUX)
     const QByteArray native = QFile::encodeName(path);
     const ssize_t size = ::llistxattr(native.constData(), nullptr, 0);
     if (size <= 0)
@@ -108,6 +118,28 @@ QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
         }
         result.append(qMakePair(name, value));
     }
+#elif defined(LISTISTA_XATTR_MACOS)
+    const QByteArray native = QFile::encodeName(path);
+    const ssize_t size = ::listxattr(native.constData(), nullptr, 0, XATTR_NOFOLLOW);
+    if (size <= 0)
+        return result;
+
+    QByteArray names;
+    names.resize(int(size));
+    const ssize_t read = ::listxattr(native.constData(), names.data(), size_t(size),
+                                     XATTR_NOFOLLOW);
+    if (read <= 0)
+        return result;
+
+    int offset = 0;
+    while (offset < read) {
+        const QByteArray name = names.mid(offset, int(qstrlen(names.constData() + offset)));
+        offset += name.size() + 1;
+        // macOS has no "user." namespace; its attributes are system ones
+        // (com.apple.*) and belong to the system, so nothing is copied.
+        Q_UNUSED(name)
+        continue;
+    }
 #else
     Q_UNUSED(path)
 #endif
@@ -130,9 +162,13 @@ void applyMetadata(const QString &path, const FileMetadata &metadata)
     // Attributes first: they need a writable file, which may stop being the
     // case once a read-only mode has been applied.
     for (const auto &attribute : metadata.xattrs) {
-#ifdef Q_OS_UNIX
+#if defined(LISTISTA_XATTR_LINUX)
         ::lsetxattr(QFile::encodeName(path).constData(), attribute.first.constData(),
                     attribute.second.constData(), size_t(attribute.second.size()), 0);
+#elif defined(LISTISTA_XATTR_MACOS)
+        ::setxattr(QFile::encodeName(path).constData(), attribute.first.constData(),
+                   attribute.second.constData(), size_t(attribute.second.size()), 0,
+                   XATTR_NOFOLLOW);
 #endif
     }
 

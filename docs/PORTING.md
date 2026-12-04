@@ -1,10 +1,15 @@
 # Listista and Listi
 
 Listi on Haiku is the original project and keeps that identity. A Listista is
-a fan of Listi. This fan-made, independently developed Qt adaptation starts
-from Listi's source and interface, keeps a clearly recognisable workflow, and
-then makes its own technical and product choices. Listista has its own version
-numbers and release cadence.
+a fan of Listi. This fan-made, independently developed, multi-platform Qt
+adaptation is more inspired by Listi than a clone of it: it writes its own code
+and makes its own technical and product choices while striving to do the same
+things Listi does, and keeps a clearly recognisable workflow. Listista has its
+own version numbers and release cadence and nothing to do with Listi's
+development.
+
+The project began as **listilin**, a port of Listi to Linux; when it became a
+multi-platform Qt adaptation it took the name **Listista**.
 
 Listista for Linux, Listista for FreeBSD, Listista for Windows and Listista for
 macOS are editions of the same product. Every edition is a proud member of the

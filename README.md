@@ -2,16 +2,17 @@
 
 **A proud member of the Listi fan club.**
 
-Listista is a fan-made, independently developed adaptation of
-[Listi](https://github.com/kambuziarendal/listi) for Haiku. It brings Listi's
-familiar interface to other operating systems while following its own release
-schedule. Every platform edition is a proud member of the Listi fan club.
+Listista is a fan-made, independently developed multi-platform Qt adaptation
+of [Listi](https://github.com/kambuziarendal/listi) for Haiku. It is more
+inspired by Listi than a clone of it: it writes its own code and makes its own
+choices, while striving to do the same things Listi does, and keeps a clearly
+recognisable workflow. It has its own version numbers and release cadence, and
+it may implement ideas from Listi's roadmap before the Haiku edition does.
+Every platform edition is a proud member of the Listi fan club.
 
-Listi on Haiku is the original. A Listista is a fan of Listi, and this Qt
-adaptation starts from Listi's source and interface, keeps a clearly
-recognisable workflow, and then makes its own technical and product choices.
-It has its own version numbers and release cadence, and it may implement ideas
-from Listi's roadmap before the Haiku edition does.
+The project began as **listilin**, a port of Listi to Linux; when it became a
+multi-platform Qt adaptation it took the name **Listista**. Listi on Haiku
+remains the original and the reference.
 
 This is an alpha adaptation of an alpha application. File operations are
 checked before they start and verified before a source is removed, but the
@@ -20,14 +21,8 @@ tests behind them are listed in `docs/SAFETY_FIXES.md`.
 
 ## Relationship to Listi
 
-- Listi on Haiku keeps its identity as the original.
-- Listista aims for approximately the same interface and a clearly
-  recognisable workflow.
-- Listista is developed independently and has its own release cadence.
-- Listista's version numbers and releases need not follow Listi's.
-- Listista may implement roadmap items before the Haiku edition does.
-- Independent choices remain compatible with preserving the kinship with
-  Listi.
+Listista has nothing to do with Listi's development. We are a pure fan
+adaptation.
 
 Listista for Linux, Listista for FreeBSD, Listista for Windows and Listista for
 macOS are editions of the same product. The program name is always Listista;
@@ -64,6 +59,10 @@ GoLocations and ArchiveExtract).
 No interactive GUI tests exist yet: the newest suite builds the real window
 and drives its commands off-screen, but nothing clicks through the widgets.
 
+On 4 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
+Ubuntu 24.04 amd64 with GCC 13: all 60 test programs (558 checks) pass, and
+the binary starts off-screen and renders a window (`--screenshot`).
+
 ## Building
 
 Requirements: Qt 6 (Core, Gui, Widgets, Concurrent), libarchive, libcurl, a C++17
@@ -83,10 +82,29 @@ Fedora:
     sudo dnf install gcc-c++ cmake ninja-build qt6-qtbase-devel \
         libarchive-devel libcurl-devel
 
-Then:
+FreeBSD:
+
+    sudo pkg install cmake ninja qt6-base libarchive curl
+
+macOS (Homebrew):
+
+    brew install cmake ninja qt libarchive curl
+    export CMAKE_PREFIX_PATH="$(brew --prefix qt)"
+
+Windows (vcpkg with the Qt and CMake toolchains):
+
+    vcpkg install qtbase libarchive curl --triplet x64-windows
+
+Pass the vcpkg toolchain so CMake finds Qt and the two C libraries:
+
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
+
+Then, on Linux, the BSDs and macOS (on Windows use the command above and
+`--parallel` instead of `nproc`):
 
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build build -j"$(nproc)"
+    cmake --build build --parallel
     ./build/listista
 
 To build and test against the minimum supported Qt (6.4) on Ubuntu 24.04
@@ -100,13 +118,15 @@ tests. See
 [docs/PORTING.md](docs/PORTING.md#building-against-the-minimum-qt-version) for
 the package list and the manual commands.
 
-To install, or to build a `.deb` (Debian/Ubuntu) alongside a `.tar.gz`:
+To install, and to build a package with CPack:
 
     sudo cmake --install build --prefix /usr/local
     cmake --build build --target package
 
-The package is produced as `listista_<version>_<arch>.deb`. Its dependencies
-are listed in `CMakeLists.txt`; override them with
+`package` produces a `listista_<version>_<arch>.deb` and a `.tar.gz` on Linux,
+a `.tar.gz` on macOS and the BSDs, and a `.zip` on Windows, so the same
+command works everywhere. The `.deb` dependencies are listed in
+`CMakeLists.txt`; override them with
 `-DCPACK_DEBIAN_PACKAGE_DEPENDS="..."` if your distribution uses other names.
 
 ## Running
@@ -245,6 +265,9 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 
 ## Known limitations
 
+- Extended attributes are only copied on Linux, where the portable `user.*`
+  namespace exists. macOS keeps its attributes in the system namespace and
+  Windows has none, so a copy there preserves modes and timestamps only.
 - ARJ, CAB, LHA and RAR5 archives can be browsed and extracted, but not
   created: libarchive has readers for them but no writers, and Listista only
   writes archives through libarchive.

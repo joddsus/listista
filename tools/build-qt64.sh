@@ -150,6 +150,23 @@ dc7b43aa74d5694ab10e02bee7751c1bea0905ed6f0aaf527bff1952c582403f|libqt6opengl6t6
 6d24069f67e2ffdde4b7295780ebc89673d7ee66a1ecf9cc383405d0d651fb23|qt6-base-dev-tools_6.4.2+dfsg-21.1build5_amd64.deb|pool/universe/q/qt6-base/qt6-base-dev-tools_6.4.2+dfsg-21.1build5_amd64.deb
 f81ea0070597621c2a1027d753c343c8204a2fce601b1a92d6e264d909a32bfb|qt6-base-dev_6.4.2+dfsg-21.1build5_amd64.deb|pool/universe/q/qt6-base/qt6-base-dev_6.4.2+dfsg-21.1build5_amd64.deb
 10999ac52ea568d6d4ea896b16ccf931b1eb2fd9e96e058a743f00e2e7f099d2|qt6-qpa-plugins_6.4.2+dfsg-21.1build5_amd64.deb|pool/universe/q/qt6-base/qt6-qpa-plugins_6.4.2+dfsg-21.1build5_amd64.deb
+bb38c38adb4ef548f2851b5cf7f70bbdbcb27d582c17550aa053edb9e4098d84|libpcre2-8-0_10.42-4ubuntu2_amd64.deb|pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2_amd64.deb
+ba3608a572b918e40668cf81efc223eeaca41b5a54db9c2932937f3b6c3ab614|libpcre2-16-0_10.42-4ubuntu2_amd64.deb|pool/main/p/pcre2/libpcre2-16-0_10.42-4ubuntu2_amd64.deb
+856f534738da20fa9d8c271e17781fba3dc180bbbab116c22a0b569f6f506e25|libdouble-conversion3_3.3.0-1build1_amd64.deb|pool/universe/d/double-conversion/libdouble-conversion3_3.3.0-1build1_amd64.deb
+629359e915f4466cf9cb0fa6c38270d9af1e03e28fab557ce31977d5ab34f13d|libglib2.0-0t64_2.80.0-6ubuntu1_amd64.deb|pool/main/g/glib2.0/libglib2.0-0t64_2.80.0-6ubuntu1_amd64.deb
+637e6a7744de08cd331a41f4efd0d24e6ea9064843dea9d1c6ca87bdb5f038a2|libffi8_3.4.6-1build1_amd64.deb|pool/main/libf/libffi/libffi8_3.4.6-1build1_amd64.deb
+ccf07f3dfdda05311e66882d420140e32aeceaaa17725a0956214d81f5944995|libmount1_2.39.3-9ubuntu6_amd64.deb|pool/main/u/util-linux/libmount1_2.39.3-9ubuntu6_amd64.deb
+c0fe6dfac61d458f3e65c4a2bf6a920030a97d2429e33d0b405a8c4a63ef2864|libselinux1_3.5-2ubuntu2_amd64.deb|pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_amd64.deb
+d29c97a21a3e3254731cfac186e4d4e611e5e67d2c9a0430f6acfbd9acaefa2e|libicu74_74.2-1ubuntu3_amd64.deb|pool/main/i/icu/libicu74_74.2-1ubuntu3_amd64.deb
+4dcc3ba9606a5837a55248d08162a5b426dd621f75c0eb24d86409e0d0e71d52|libzstd1_1.5.5+dfsg2-2build1_amd64.deb|pool/main/libz/libzstd/libzstd1_1.5.5+dfsg2-2build1_amd64.deb
+0b93d16d7498f092fa3070fbbad28cdbc6b3d640f1a7681b96fc37f20d1219f1|zlib1g_1.3.dfsg-3.1ubuntu2_amd64.deb|pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2_amd64.deb
+2b9caeb423efb540296a1cb20b872cc630c23908407ecb5c1c787a617622d664|libxkbcommon0_1.6.0-1build1_amd64.deb|pool/main/libx/libxkbcommon/libxkbcommon0_1.6.0-1build1_amd64.deb
+bbb55111182a44d0fe97a84120407e17bb6e23d41e2670d73aa78f619e29efa2|libdbus-1-3_1.14.10-4ubuntu4_amd64.deb|pool/main/d/dbus/libdbus-1-3_1.14.10-4ubuntu4_amd64.deb
+a2bc05cfef021fdb84285036f98eda5ebec3c4b7a378f5aa2bdba5c4d3d8d586|libfontconfig1_2.15.0-1.1ubuntu2_amd64.deb|pool/main/f/fontconfig/libfontconfig1_2.15.0-1.1ubuntu2_amd64.deb
+321dda934f62fa8af08529a8c4c34b0ec040f172c0a945dce10b8be6f1014917|libfreetype6_2.13.2+dfsg-1build3_amd64.deb|pool/main/f/freetype/libfreetype6_2.13.2+dfsg-1build3_amd64.deb
+e549f7776216f7bd3b1c216729fb40a97a562e2eb7c563cde632b4931f9a4e57|libegl1_1.7.0-1build1_amd64.deb|pool/main/libg/libglvnd/libegl1_1.7.0-1build1_amd64.deb
+397f84347476a3c5786b39f3ff6f0f82866eb3d8be6d2ad3efeadf019efe5b80|libx11-6_1.8.7-1build1_amd64.deb|pool/main/libx/libx11/libx11-6_1.8.7-1build1_amd64.deb
+684033e99e7cbff8761a950e0f183bfaf962700a287e44cb03483c13b0a112ee|qt6-image-formats-plugins_6.4.2-5build2_amd64.deb|pool/universe/q/qt6-imageformats/qt6-image-formats-plugins_6.4.2-5build2_amd64.deb
 PACKAGES
 }
 

@@ -306,6 +306,14 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 ## Troubleshooting
 
 - `archive.h` or `curl/curl.h` not found: install the dev packages above.
+- `tools/build-qt64.sh` unpacks Qt itself, not Qt's own runtime libraries. On
+a machine without Qt installed, the build tools then stop with a missing
+`libpcre2-16.so.0` (moc), a missing `libdouble-conversion` or `libglib-2.0`
+(the link), or a missing `libxkbcommon` / `libdbus-1` / `libfontconfig` (the
+off-screen tests and the image-format plugins). Install the distribution's Qt
+runtime packages (`libqt6core6`, `libqt6gui6`, `libxkbcommon0`, `libdbus-1-3`,
+`libfontconfig1` and `qt6-image-formats-plugins`) or let the distribution
+install them as dependencies of `qt6-base-dev`.
 - Black or empty window on Wayland: `QT_QPA_PLATFORM=xcb ./build/listista`.
 - Want the old function-key bindings back: add `keymap/file.copy=F5` (and so
   on) to `~/.config/Listista/Listista.conf`.

@@ -1,6 +1,6 @@
 # Listista TODO
 
-Last updated: 2026-11-29.
+Last updated: 2026-12-04.
 
 ## Requested fixes
 
@@ -213,5 +213,22 @@ Last updated: 2026-11-29.
   port.
 - [ ] Verify the new panel-level Miller view interactively on a desktop build;
   the current check is an off-screen build plus unit tests.
+- [x] Make the build and the packages portable: the extended-attribute copy
+  uses the Linux `l*` functions on Linux, `XATTR_NOFOLLOW` on macOS and an
+  empty list on Windows; CPack chooses DEB and TGZ on Linux, TGZ on macOS and
+  the BSDs and ZIP on Windows; the Windows target is a windowed executable
+  and the `.desktop` entry is only installed on Unix desktops. Rebuilt from
+  source against Qt 6.4.2 on Ubuntu 24.04 amd64 with GCC 13 on 4 December
+  2026: all 60 test programs (558 checks) pass, the binary starts off-screen
+  with `--screenshot`, and `--target package` writes both the `.deb` and the
+  `.tar.gz`.
+- [ ] Verify the macOS, Windows and FreeBSD builds on those systems. The
+  source uses only portable Qt and POSIX APIs behind the platform guards, and
+  the build and packaging steps are written for every platform, but no machine
+  has built or run them yet.
 - [ ] Add a test seam for the Shelf drop path if the parser grows beyond the
   current `Shelf::entriesFromMimeData` coverage.
+- [ ] Decide whether a freedesktop trash still makes sense on macOS and Windows.
+  The Places sidebar only offers Trash when `~/.local/share/Trash/files` exists,
+  and a delete without a usable trash goes to the recovery bin, so nothing is
+  lost; but creating a freedesktop trash on a Mac or a PC is not native either.

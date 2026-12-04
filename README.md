@@ -226,7 +226,8 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 - A per-panel shell dock (“Show or hide shell” in the View menu) runs commands
   in the active panel's folder, keeps a separate transcript per panel, and can
   be dragged out of the window. It is a command field, not a terminal
-  emulator: full-screen programs are not supported.
+  emulator: full-screen programs are not supported. It runs the command with
+  the user's `SHELL`, or with `cmd.exe` (`COMSPEC`) on Windows.
 - Listi's five display modes: the sortable details view, an Icon view
   (`Ctrl+I`, 32 px file-type icons), a Large icons view (64 px) and a
   Thumbnails view (128 px, with real previews for local images loaded on

@@ -220,8 +220,9 @@ Last updated: 2026-12-04.
   and the `.desktop` entry is only installed on Unix desktops. Rebuilt from
   source against Qt 6.4.2 on Ubuntu 24.04 amd64 with GCC 13 on 4 December
   2026: all 60 test programs (558 checks) pass, the binary starts off-screen
-  with `--screenshot`, and `--target package` writes both the `.deb` and the
-  `.tar.gz`.
+  with `--screenshot`, and `--target package` writes both the `.deb`   and the `.tar.gz`.
+- [x] Run the per-panel shell dock's command with `cmd.exe` (`COMSPEC`) and
+  `/C` on Windows instead of `sh -c`, which does not exist there.
 - [ ] Verify the macOS, Windows and FreeBSD builds on those systems. The
   source uses only portable Qt and POSIX APIs behind the platform guards, and
   the build and packaging steps are written for every platform, but no machine

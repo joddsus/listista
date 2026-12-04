@@ -43,7 +43,15 @@ ShellSession::~ShellSession()
 QString ShellSession::defaultShell()
 {
     const QString shell = qEnvironmentVariable("SHELL").trimmed();
-    return shell.isEmpty() ? QStringLiteral("sh") : shell;
+    if (!shell.isEmpty())
+        return shell;
+#ifdef Q_OS_WIN
+    // Windows has no sh: a command line is run by the command processor.
+    const QString commandPrompt = qEnvironmentVariable("COMSPEC").trimmed();
+    return commandPrompt.isEmpty() ? QStringLiteral("cmd.exe") : commandPrompt;
+#else
+    return QStringLiteral("sh");
+#endif
 }
 
 QStringList ShellSession::splitWords(const QString &text, bool *complete)
@@ -253,7 +261,13 @@ void ShellSession::run(const QString &command)
 
     m_process->setWorkingDirectory(m_directory);
     setBusy(true);
-    m_process->start(defaultShell(), {QStringLiteral("-c"), trimmed});
+    // sh and the Windows command processor disagree on how to take a command.
+#ifdef Q_OS_WIN
+    const QString commandSwitch = QStringLiteral("/C");
+#else
+    const QString commandSwitch = QStringLiteral("-c");
+#endif
+    m_process->start(defaultShell(), {commandSwitch, trimmed});
     if (!m_process->waitForStarted(3000)) {
         emit output(tr("\nCould not start %1: %2\n").arg(defaultShell(), m_process->errorString()));
         setBusy(false);

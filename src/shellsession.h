@@ -8,7 +8,9 @@ class QProcess;
 
 // One panel's command line. It runs each command through the user's shell in
 // the folder the panel shows, so pipes, globs and redirections behave as they
-// do in a terminal, while the folder still follows the panel.
+// do in a terminal, while the folder still follows the panel. On Windows the
+// command processor (`COMSPEC`, `cmd.exe` by default) runs the command, since
+// there is no sh there.
 //
 // It is not a terminal emulator: there is no pseudo-terminal, so full-screen
 // programs that need one (editors, pagers) are not supported. Commands that

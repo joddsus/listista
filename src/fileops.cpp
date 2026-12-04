@@ -119,27 +119,10 @@ QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
         result.append(qMakePair(name, value));
     }
 #elif defined(LISTISTA_XATTR_MACOS)
-    const QByteArray native = QFile::encodeName(path);
-    const ssize_t size = ::listxattr(native.constData(), nullptr, 0, XATTR_NOFOLLOW);
-    if (size <= 0)
-        return result;
-
-    QByteArray names;
-    names.resize(int(size));
-    const ssize_t read = ::listxattr(native.constData(), names.data(), size_t(size),
-                                     XATTR_NOFOLLOW);
-    if (read <= 0)
-        return result;
-
-    int offset = 0;
-    while (offset < read) {
-        const QByteArray name = names.mid(offset, int(qstrlen(names.constData() + offset)));
-        offset += name.size() + 1;
-        // macOS has no "user." namespace; its attributes are system ones
-        // (com.apple.*) and belong to the system, so nothing is copied.
-        Q_UNUSED(name)
-        continue;
-    }
+    // macOS has no "user." namespace; its attributes are system ones
+    // (com.apple.*) and belong to the system, so nothing is copied and the
+    // list does not need to be read at all.
+    Q_UNUSED(path)
 #else
     Q_UNUSED(path)
 #endif

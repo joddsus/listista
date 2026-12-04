@@ -21,7 +21,7 @@
 #include <algorithm>
 #include <memory>
 
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
 #include <sys/xattr.h>
 #endif
 
@@ -29,7 +29,7 @@
 // a symlink; macOS has no l* functions and takes XATTR_NOFOLLOW as an option
 // with an extra position argument instead. Windows has no such namespace at
 // all, so the attribute list stays empty and nothing is copied there.
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+#if defined(Q_OS_LINUX)
 #define LISTISTA_XATTR_LINUX 1
 #elif defined(Q_OS_MACOS)
 #define LISTISTA_XATTR_MACOS 1

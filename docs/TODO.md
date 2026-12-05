@@ -385,6 +385,18 @@ Last updated: 2026-12-05.
   `TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans` (fails without
   the fix: column 0's current name was empty after hiding dotfiles).
 
+- [x] Drag and drop between panes works: `DirModel` carries the dragged
+  entries, `ListerView` proposes a move (Ctrl copies), and `dropMimeData`
+  refuses a file row as a target, an unwritable or non-folder destination,
+  a folder dropped into itself and a *move* back into the folder the entry
+  lives in (a copy there is a real duplicate). Rows carry a
+  `Qt::ToolTipRole` naming the entry's real URI.
+  `TestWindowUi::dropsBetweenPanesAndTooltips` drops a file from one pane
+  on the other (moved), copies one, and checks the rejected drops and the
+  tooltip.
+- [ ] Still open: a destination that exists is resolved by the modal
+  conflict dialog, which cannot be driven headless.
+
 - [ ] Still open: multi-tab session restore does not remember each tab's
   scroll position, selection or filter (only folders and the active side).
   Session restore was exercised off-screen; no real restart was observed on a

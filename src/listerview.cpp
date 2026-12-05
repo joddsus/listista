@@ -34,7 +34,9 @@ ListerView::ListerView(QWidget *parent)
     setAcceptDrops(true);
     setDropIndicatorShown(true);
     setDragDropMode(QAbstractItemView::DragDrop);
-    setDefaultDropAction(Qt::CopyAction);
+    // Dragging between two panes is Listi's move; Ctrl (or a cross-device
+    // drop) asks for a copy instead, which the model's drop action carries.
+    setDefaultDropAction(Qt::MoveAction);
 
     connect(this, &QAbstractItemView::activated, this, &ListerView::itemActivated);
 }

@@ -6,6 +6,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QItemSelectionModel>
+#include <QApplication>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -16,6 +19,8 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QSignalSpy>
+
+#include <memory>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -96,6 +101,7 @@ private slots:
     void automaticRefreshKeepsTheSelectionAndCurrent();
     void hiddenToggleAndFilterKeepTheSelectionAndCurrent();
     void millerColumnsKeepTheirPlaceAcrossRescans();
+    void dropsBetweenPanesAndTooltips();
 
 private:
     QTemporaryDir m_config;
@@ -807,6 +813,107 @@ void TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans()
     panel->setFilter(QString());
     QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0)->rowCount(), 2, 10000);
     QCOMPARE(columnCurrent(miller, 0), QStringLiteral("root.txt"));
+    window.close();
+}
+
+void TestWindowUi::dropsBetweenPanesAndTooltips()
+{
+    QTemporaryDir left;
+    QTemporaryDir right;
+    QVERIFY(left.isValid() && right.isValid());
+    QVERIFY(QDir().mkpath(left.filePath(QStringLiteral("folder"))));
+    QVERIFY(writeFile(left.filePath(QStringLiteral("file.txt")), QByteArray("one")));
+    QVERIFY(QDir().mkpath(right.filePath(QStringLiteral("target"))));
+
+    const QString leftUri = QUrl::fromLocalFile(left.path()).toString();
+    const QString rightUri = QUrl::fromLocalFile(right.path()).toString();
+
+    MainWindow window{leftUri};
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    dest->setUri(rightUri);
+    window.resize(900, 600);
+    window.show();
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 1, 10000);
+    QTRY_VERIFY(source->view()->viewport()->width() > 50);
+    QTRY_VERIFY(dest->view()->viewport()->width() > 50);
+
+    DirModel *sourceModel = source->model();
+    DirModel *destModel = dest->model();
+
+    // Each row's tooltip names the entry it stands for.
+    const QModelIndex fileRow = sourceModel->index(sourceModel->indexOf(QStringLiteral("file.txt")), 0);
+    QVERIFY(fileRow.isValid());
+    const QString tooltip = sourceModel->data(fileRow, Qt::ToolTipRole).toString();
+    QVERIFY(!tooltip.isEmpty());
+    QVERIFY(tooltip.contains(QStringLiteral("file.txt")));
+    QCOMPARE(tooltip, sourceModel->data(fileRow, DirModel::UriRole).toString());
+
+    const auto dropOn = [](QWidget *viewport, const QMimeData *mime, Qt::DropAction action) {
+        const QPoint pos = viewport->rect().center();
+        QDragEnterEvent enter(pos, Qt::MoveAction | Qt::CopyAction, mime, Qt::LeftButton,
+                              Qt::NoModifier);
+        QApplication::sendEvent(viewport, &enter);
+        QDropEvent drop(QPointF(pos), Qt::MoveAction | Qt::CopyAction, mime, Qt::LeftButton,
+                        Qt::NoModifier);
+        drop.setDropAction(action);
+        QApplication::sendEvent(viewport, &drop);
+        return drop.isAccepted();
+    };
+
+    // A drag from one pane dropped on the other pane's folder moves the file:
+    // the destination lists it, the source no longer does, and the source
+    // keeps no selection on the vanished row.
+    source->view()->selectionModel()->select(fileRow, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(fileRow);
+    std::unique_ptr<QMimeData> moveMime(sourceModel->mimeData({fileRow}));
+    QVERIFY(dropOn(dest->view()->viewport(), moveMime.get(), Qt::MoveAction));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(left.filePath(QStringLiteral("file.txt"))), 15000);
+    QVERIFY(QFile::exists(right.filePath(QStringLiteral("file.txt"))));
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 1, 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(destModel->rowCount(), 2, 15000);
+    QVERIFY(source->selection().isEmpty());
+    QCOMPARE(source->currentName(), QStringLiteral("folder"));
+
+    // A copy leaves the source in place and puts the file in the other pane.
+    QVERIFY(writeFile(left.filePath(QStringLiteral("copy.txt")), QByteArray("two")));
+    sourceModel->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 2, 15000);
+    const QModelIndex copyRow = sourceModel->index(sourceModel->indexOf(QStringLiteral("copy.txt")), 0);
+    QVERIFY(copyRow.isValid());
+    std::unique_ptr<QMimeData> copyMime(sourceModel->mimeData({copyRow}));
+    QVERIFY(copyMime->hasFormat(QStringLiteral("application/x-lister-items")));
+    QVERIFY(destModel->dropMimeData(copyMime.get(), Qt::CopyAction, -1, -1, QModelIndex()));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(right.filePath(QStringLiteral("copy.txt"))), 15000);
+    QVERIFY(QFile::exists(left.filePath(QStringLiteral("copy.txt"))));
+    QTRY_COMPARE_WITH_TIMEOUT(destModel->rowCount(), 3, 15000);
+
+    // A drop back into the folder the entry lives in changes nothing.
+    const QModelIndex folderRow = sourceModel->index(sourceModel->indexOf(QStringLiteral("folder")), 0);
+    QVERIFY(folderRow.isValid());
+    std::unique_ptr<QMimeData> folderMime(sourceModel->mimeData({folderRow}));
+    QVERIFY(!dropOn(source->view()->viewport(), folderMime.get(), Qt::MoveAction));
+    QVERIFY(QFileInfo(left.filePath(QStringLiteral("folder"))).isDir());
+    QCOMPARE(sourceModel->rowCount(), 2);
+
+    // A folder dropped on itself is not a transfer either.
+    QVERIFY(!sourceModel->dropMimeData(folderMime.get(), Qt::MoveAction, -1, -1, folderRow));
+    QVERIFY(QFileInfo(left.filePath(QStringLiteral("folder"))).isDir());
+    QCOMPARE(sourceModel->rowCount(), 2);
+
+    // An unknown mime type is not a transfer at all.
+    QMimeData unknown;
+    unknown.setText(QStringLiteral("not files"));
+    QVERIFY(!dropOn(dest->view()->viewport(), &unknown, Qt::MoveAction));
+    QCOMPARE(destModel->rowCount(), 3);
+
+    // A file row is not a folder a drop can go into.
+    const QModelIndex destFileRow = destModel->index(destModel->indexOf(QStringLiteral("file.txt")), 0);
+    QVERIFY(destFileRow.isValid());
+    QVERIFY(!destModel->dropMimeData(folderMime.get(), Qt::MoveAction, -1, -1, destFileRow));
+    QVERIFY(QFileInfo(left.filePath(QStringLiteral("folder"))).isDir());
+    QCOMPARE(destModel->rowCount(), 3);
     window.close();
 }
 

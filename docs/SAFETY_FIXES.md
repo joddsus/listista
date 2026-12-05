@@ -451,3 +451,30 @@ per-column capture/restore stripped from `millercolumnsview.cpp`
   current falls on `s2.txt`), filters by `s`, clears the filter, and
   filters by `root` (columns 1 and 2 empty, column 0's cursor on
   `root.txt`).
+
+## Drops between panes and row tooltips (5 December 2026)
+
+Same tree: 62 test programs, 607 checks, no failures. With `dirmodel.cpp`
+and `listerview.cpp` at the previous commit the new test failed twice:
+`'!tooltip.isEmpty()' returned FALSE` at `test_windowui.cpp(849)` and,
+with only the drop validation stripped, `'!dropOn(source->view()->viewport(),
+folderMime.get(), Qt::MoveAction)' returned FALSE. (empty)` at
+`test_windowui.cpp(896)`; restored, 21 passed in that binary.
+
+- **Rows had no tooltip.** `DirModel::data()` answered no
+  `Qt::ToolTipRole`, so the view had nothing to show and a row's tooltip
+  could only fall back to the model's display text. It now returns the
+  entry's credential-redacted URI.
+- **Drops were accepted with no validation and copied by default.** A drop
+  on a file row was treated as a drop on the pane's folder, a drop back
+  into the source folder still emitted a transfer (a move would delete the
+  source), and `ListerView` forced `Qt::CopyAction` so dragging between
+  panes copied instead of moved. `dropMimeData()` now refuses a non-folder
+  parent, a non-folder or unwritable local target, a folder dropped into
+  itself, and a *move* whose target is the entry's own folder; invalid
+  items of a mixed selection are dropped and the drop is refused when none
+  remain. `ListerView` proposes `Qt::MoveAction`, so Ctrl/Shift still
+  asks for a copy. **Test:**
+  `TestWindowUi::dropsBetweenPanesAndTooltips` synthesises
+  `QDragEnterEvent`/`QDropEvent` on the real list viewports and asserts
+  the file system and both listings, the invalid drops and the tooltip.

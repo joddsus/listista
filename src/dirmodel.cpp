@@ -264,6 +264,10 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
         return entry.isDir;
     case UriRole:
         return VfsUri::childUri(m_uri, entry.name);
+    case Qt::ToolTipRole:
+        // A row's tooltip is the entry it stands for, not the display name
+        // alone: the full path says where the file really is.
+        return VfsUri::redactCredentials(VfsUri::childUri(m_uri, entry.name));
     default:
         return {};
     }
@@ -338,10 +342,20 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
     if (!Vfs::isLocal(m_uri))
         return false;
 
-    // Dropping on a folder row means dropping into that folder.
+    // Dropping on a folder row means dropping into that folder; a drop on a
+    // file row is not a folder the transfer can go into.
     QString targetUri = m_uri;
-    if (parent.isValid() && parent.data(IsDirRole).toBool())
+    if (parent.isValid()) {
+        if (!parent.data(IsDirRole).toBool())
+            return false;
         targetUri = VfsUri::childUri(m_uri, parent.data(Qt::DisplayRole).toString());
+    }
+
+    if (!Vfs::isLocal(targetUri))
+        return false;
+    const QFileInfo targetInfo(Vfs::localPathOf(targetUri));
+    if (!targetInfo.isDir() || !targetInfo.isWritable())
+        return false;
 
     // A dropped image (from a browser or another application) becomes a PNG in
     // the target folder instead of being ignored.
@@ -383,6 +397,20 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
             item.isDir = dropped.isDir() && !dropped.isSymLink();
             items.append(item);
         }
+    }
+
+    // Dropping a folder into itself would recurse, and *moving* an entry
+    // back into the folder it lives in would delete it. A copy into that
+    // folder is a real duplicate ("copy here"), so only moves are refused
+    // for the source folder. Keep the valid items of a mixed selection and
+    // reject the drop when none remain.
+    const bool moveFiles = action == Qt::MoveAction;
+    for (int i = items.size() - 1; i >= 0; --i) {
+        const FileOps::CopyItem &item = items.at(i);
+        if (item.uri == targetUri)
+            items.removeAt(i);
+        else if (moveFiles && VfsUri::parentUri(item.uri) == targetUri)
+            items.removeAt(i);
     }
 
     if (items.isEmpty())

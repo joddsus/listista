@@ -5826,12 +5826,22 @@ void MainWindow::openPreferences()
     // its plain key in the table below either way.
     const QSettings initial;
     auto *commander = new QCheckBox(
-        tr("Function keys work too (F3 view, F4 edit, F5 copy, F6 move, "
-           "F7 new folder, F8 delete)"),
-        &dialog);
+        tr("Function keys work too (Commander keyset)"), &dialog);
     commander->setObjectName(QStringLiteral("commanderKeys"));
     commander->setChecked(initial.value(QStringLiteral("keys/commander"), false).toBool());
     layout->addWidget(commander);
+    // The keys are spelled out on a wrapped line instead of on the checkbox:
+    // one long checkbox label would widen the dialog or be cut off, and a
+    // wrapped label always fits the 720-pixel dialog.
+    auto *commanderHelp = new QLabel(
+        tr("Adds F3 view, F4 edit, F5 copy, F6 move, F7 new folder and F8 "
+           "delete alongside the normal shortcuts, so both work. Off by "
+           "default; a key you rebind yourself still wins."),
+        &dialog);
+    commanderHelp->setObjectName(QStringLiteral("commanderKeysHelp"));
+    commanderHelp->setWordWrap(true);
+    commanderHelp->setContentsMargins(22, 0, 0, 0);
+    layout->addWidget(commanderHelp);
 
     auto *table = new QTableWidget(&dialog);
     table->setColumnCount(3);
@@ -5861,6 +5871,20 @@ void MainWindow::openPreferences()
         editors.append(editor);
         original.append(current);
     }
+    // The Key column has to fit a key-sequence editor rather than just the
+    // word "Key": the editors are cell widgets, and a ResizeToContents header
+    // measures only the header text, so "Press shortcut" and long key names
+    // were cut off at the column's right edge.
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    // An empty editor shows "Press shortcut", which is wider than its own
+    // size hint, so measure that text too; 140 is the floor.
+    int keyWidth = 140;
+    const int placeholderWidth =
+        table->fontMetrics().horizontalAdvance(tr("Press shortcut")) + 40;
+    keyWidth = qMax(keyWidth, placeholderWidth);
+    if (!editors.isEmpty())
+        keyWidth = qMax(keyWidth, editors.first()->sizeHint().width() + 16);
+    table->setColumnWidth(2, keyWidth);
     layout->addWidget(table, 1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,

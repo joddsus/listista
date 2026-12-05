@@ -20,6 +20,15 @@
 #include <QShortcut>
 #include <QSignalSpy>
 #include <QStatusBar>
+#include <QAbstractButton>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QSet>
+#include <QTimer>
 
 #include <memory>
 
@@ -75,6 +84,118 @@ QMenu *menuFor(MainWindow &window, const QString &title)
     return nullptr;
 }
 
+// What one real Preferences dialog showed and whether pressing its buttons
+// went through. The dialog is modal, so a single-shot timer fills this in
+// from inside QDialog::exec's own event loop.
+struct PreferencesProbe
+{
+    bool sawDialog = false;
+    bool sawCheckbox = false;
+    bool sawHelp = false;
+    bool uncheckedByDefault = false;
+    bool labelNamesEveryKey = false;
+    bool laidOutWithoutClipping = false;
+    bool imageSaved = false;
+    bool imageHasContent = false;
+    bool pressedOk = false;
+    QSize dialogSize;
+    QSize dialogMinimum;
+    QSize checkboxSize;
+    QSize checkboxHint;
+    QSize helpSize;
+    QSize imageSize;
+    int helpNeededHeight = 0;
+    QString text;
+    QString helpText;
+    QString imagePath;
+};
+
+// Inspects the modal Preferences dialog, optionally turns the Commander
+// checkbox on, grabs the dialog as a PNG and then presses OK.
+void inspectPreferencesDialog(PreferencesProbe &probe, bool pressCheckbox,
+                              const QString &imagePath)
+{
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    if (!dialog)
+        return;
+    probe.sawDialog = true;
+    probe.dialogSize = dialog->size();
+    probe.dialogMinimum = dialog->minimumSizeHint();
+
+    auto *commander = dialog->findChild<QCheckBox *>(QStringLiteral("commanderKeys"));
+    if (commander) {
+        probe.sawCheckbox = true;
+        probe.text = commander->text();
+        probe.checkboxSize = commander->size();
+        probe.checkboxHint = commander->sizeHint();
+        probe.uncheckedByDefault = !commander->isChecked();
+    }
+
+    auto *help = dialog->findChild<QLabel *>(QStringLiteral("commanderKeysHelp"));
+    if (help) {
+        probe.sawHelp = true;
+        probe.helpText = help->text();
+        probe.helpSize = help->size();
+        const int needed = help->heightForWidth(help->width());
+        probe.helpNeededHeight = needed < 0 ? help->sizeHint().height() : needed;
+    }
+
+    const QString all = probe.text + QLatin1Char(' ') + probe.helpText;
+    probe.labelNamesEveryKey =
+        all.contains(QLatin1String("F3 view"))
+        && all.contains(QLatin1String("F4 edit"))
+        && all.contains(QLatin1String("F5 copy"))
+        && all.contains(QLatin1String("F6 move"))
+        && all.contains(QLatin1String("F7 new folder"))
+        && all.contains(QLatin1String("F8 delete"))
+        && all.contains(QLatin1String("alongside the normal shortcuts"))
+        && all.contains(QLatin1String("Off by default"));
+
+    // Nothing may hang past the dialog's edges: the dialog itself has to be
+    // as large as its layout asks for, the checkbox as wide as its own text,
+    // and the wrapped explanation as tall as its own wrapping asks for.
+    probe.laidOutWithoutClipping =
+        probe.sawCheckbox && probe.sawHelp
+        && probe.dialogSize.width() >= probe.dialogMinimum.width()
+        && probe.dialogSize.height() >= probe.dialogMinimum.height()
+        && probe.checkboxSize.width() >= probe.checkboxHint.width()
+        && probe.checkboxSize.height() >= probe.checkboxHint.height()
+        && probe.helpSize.height() >= probe.helpNeededHeight
+        && dialog->rect().contains(commander->geometry().bottomLeft())
+        && dialog->rect().contains(commander->geometry().topRight())
+        && dialog->rect().contains(help->geometry().bottomLeft());
+
+    if (pressCheckbox && commander) {
+        // Press the control as a person would. A QCheckBox only toggles over
+        // its indicator and label (QCheckBox::hitButton), and its label ends
+        // well before the middle of the wide row, so click the indicator.
+        QTest::mouseClick(commander, Qt::LeftButton, Qt::NoModifier,
+                          QPoint(commander->height() / 2, commander->height() / 2));
+    }
+
+    const QPixmap pixmap = dialog->grab();
+    probe.imageSize = pixmap.size();
+    if (!imagePath.isEmpty()) {
+        probe.imagePath = imagePath;
+        probe.imageSaved = !pixmap.isNull() && pixmap.save(imagePath);
+        const QImage image = pixmap.toImage();
+        QSet<QRgb> colors;
+        for (int y = 0; y < image.height() && colors.size() <= 8; y += 4) {
+            for (int x = 0; x < image.width() && colors.size() <= 8; x += 4)
+                colors.insert(image.pixel(x, y));
+        }
+        probe.imageHasContent = colors.size() > 8;
+    }
+
+    if (auto *buttons = dialog->findChild<QDialogButtonBox *>()) {
+        if (QAbstractButton *ok = buttons->button(QDialogButtonBox::Ok)) {
+            probe.pressedOk = true;
+            QTest::mouseClick(ok, Qt::LeftButton, Qt::NoModifier,
+                              ok->rect().center());
+        }
+    }
+}
+
 } // namespace
 
 // The window chrome that no other suite drives: the keyboard, the generated
@@ -93,6 +214,7 @@ private slots:
     void unreadableWorkspaceFallsBackToTheId();
     void legacyKeymapDoesNotOverrideTheNewId();
     void commanderFunctionKeysAreOptIn();
+    void preferencesDialogShowsAndPersistsTheCommanderKeyset();
     void firstRunSavesTheSession();
     void openTabsSurviveARestart();
     void sessionWithUnusableTabsIsSanitised();
@@ -339,6 +461,120 @@ void TestWindowUi::commanderFunctionKeysAreOptIn()
     }
     QVERIFY2(f5IsGlobal, "the Commander F5 was not a window-wide shortcut");
     commanderWindow.close();
+}
+
+void TestWindowUi::preferencesDialogShowsAndPersistsTheCommanderKeyset()
+{
+    CommandRegistry &registry = CommandRegistry::instance();
+    const QString imagePath =
+        QDir::current().filePath(QStringLiteral("preferences-commander.png"));
+    QFile::remove(imagePath);
+
+    MainWindow window{m_sourceUri};
+    window.resize(900, 600);
+    window.show();
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+
+    // Ctrl+, opens a modal dialog, so the probe runs from a single-shot timer
+    // inside QDialog::exec's own event loop: it inspects the real widgets,
+    // presses the checkbox and OK, and grabs the dialog as a PNG.
+    PreferencesProbe probe;
+    QTimer::singleShot(300, [&probe, imagePath]() {
+        inspectPreferencesDialog(probe, true, imagePath);
+    });
+    CommandContext context;
+    QVERIFY(registry.run(QStringLiteral("app.preferences"), context));
+
+    QVERIFY2(probe.sawDialog, "the Preferences dialog never opened");
+    QVERIFY2(probe.pressedOk, "the Preferences dialog had no OK button");
+    QVERIFY2(probe.sawCheckbox, "the Commander function-key checkbox is missing");
+    QVERIFY2(probe.sawHelp, "the checkbox has no explanation");
+    QVERIFY2(probe.uncheckedByDefault,
+             "the Commander keyset was already on in a fresh window");
+    QVERIFY2(probe.labelNamesEveryKey,
+             qPrintable(QStringLiteral("the label does not describe the preset: %1 / %2")
+                            .arg(probe.text, probe.helpText)));
+    QVERIFY2(probe.laidOutWithoutClipping,
+             qPrintable(QStringLiteral("the dialog is %1x%2 (needs %3x%4), checkbox "
+                                        "%5x%6 (needs %7x%8), explanation %9 tall "
+                                        "(needs %10)")
+                            .arg(probe.dialogSize.width())
+                            .arg(probe.dialogSize.height())
+                            .arg(probe.dialogMinimum.width())
+                            .arg(probe.dialogMinimum.height())
+                            .arg(probe.checkboxSize.width())
+                            .arg(probe.checkboxSize.height())
+                            .arg(probe.checkboxHint.width())
+                            .arg(probe.checkboxHint.height())
+                            .arg(probe.helpSize.height())
+                            .arg(probe.helpNeededHeight)));
+    QVERIFY2(probe.imageSaved, "could not save the Preferences screenshot");
+    QVERIFY2(!probe.imageSize.isEmpty(), "the Preferences screenshot is empty");
+    QVERIFY2(probe.imageHasContent, "the Preferences screenshot is blank");
+    QVERIFY2(probe.imageSize.width() >= probe.dialogSize.width()
+                 && probe.imageSize.height() >= probe.dialogSize.height(),
+             "the screenshot does not cover the whole dialog");
+    QVERIFY2(QFile::exists(imagePath), "the Preferences screenshot is not on disk");
+
+    // Pressing the checkbox went through the validated settings writer, and
+    // the bindings changed in this window at once.
+    {
+        const QSettings saved;
+        QVERIFY2(saved.value(QStringLiteral("keys/commander")).toBool(),
+                 "the checkbox did not persist keys/commander");
+    }
+    QCOMPARE(registry.commandFor(QKeySequence(Qt::Key_F5)), QStringLiteral("file.copy"));
+
+    // A fresh launch reads the saved setting: F3–F8 come back, and the plain
+    // combos stay bound next to them.
+    {
+        MainWindow relaunch{m_sourceUri};
+        relaunch.resize(900, 600);
+        relaunch.show();
+        QTRY_COMPARE_WITH_TIMEOUT(relaunch.sourcePanel()->model()->rowCount(), 1, 10000);
+        QCOMPARE(registry.shortcutsFor(QStringLiteral("file.copy")),
+                 (QStringList{QStringLiteral("Alt+C"), QStringLiteral("F5")}));
+        QCOMPARE(registry.shortcutsFor(QStringLiteral("file.mkdir")),
+                 (QStringList{QStringLiteral("Ctrl+Shift+N"), QStringLiteral("F7")}));
+        QCOMPARE(registry.commandFor(QKeySequence(Qt::Key_F3)), QStringLiteral("file.view"));
+        QCOMPARE(registry.commandFor(QKeySequence(Qt::Key_F8)), QStringLiteral("file.trash"));
+        relaunch.close();
+    }
+    window.close();
+
+    // The same dialog turns the preset off again, and an F-key disappears
+    // with it while Alt+C and Ctrl+Shift+N keep working.
+    MainWindow offWindow{m_sourceUri};
+    offWindow.resize(900, 600);
+    offWindow.show();
+    QTRY_COMPARE_WITH_TIMEOUT(offWindow.sourcePanel()->model()->rowCount(), 1, 10000);
+    PreferencesProbe offProbe;
+    QTimer::singleShot(300, [&offProbe]() {
+        inspectPreferencesDialog(offProbe, true, QString());
+    });
+    CommandContext offContext;
+    QVERIFY(registry.run(QStringLiteral("app.preferences"), offContext));
+    QVERIFY2(offProbe.sawDialog, "the Preferences dialog did not open again");
+    QVERIFY2(!offProbe.uncheckedByDefault,
+             "the saved preset was not shown as on in the dialog");
+    QVERIFY2(offProbe.pressedOk, "the second Preferences dialog had no OK button");
+    {
+        const QSettings saved;
+        QVERIFY2(!saved.value(QStringLiteral("keys/commander")).toBool(),
+                 "unchecking the checkbox did not clear keys/commander");
+    }
+    offWindow.close();
+
+    MainWindow quietWindow{m_sourceUri};
+    quietWindow.resize(900, 600);
+    quietWindow.show();
+    QTRY_COMPARE_WITH_TIMEOUT(quietWindow.sourcePanel()->model()->rowCount(), 1, 10000);
+    QVERIFY(registry.commandFor(QKeySequence(Qt::Key_F5)).isEmpty());
+    QCOMPARE(registry.shortcutsFor(QStringLiteral("file.copy")),
+             QStringList{QStringLiteral("Alt+C")});
+    QCOMPARE(registry.shortcutsFor(QStringLiteral("file.mkdir")),
+             QStringList{QStringLiteral("Ctrl+Shift+N")});
+    quietWindow.close();
 }
 
 void TestWindowUi::firstRunSavesTheSession()

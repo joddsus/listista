@@ -60,6 +60,14 @@ Last updated: 2026-12-05.
   next to the plain combos, so both keysets work and a key the person rebinds
   wins over it. `TestWindowUi::commanderFunctionKeysAreOptIn` fails without
   the fix.
+- [x] Prove the Preferences checkbox instead of trusting it:
+  `TestWindowUi::preferencesDialogShowsAndPersistsTheCommanderKeyset` opens
+  the real modal dialog on a single-shot timer, checks that the wrapped label
+  names F3–F8 and says they are added to the normal shortcuts and off by
+  default, grabs the dialog as `docs/preferences-commander.png`, presses the
+  checkbox and OK, then relaunches twice to see F3–F8 arrive and leave while
+  `Alt+C` and `Ctrl+Shift+N` stay. The Key column no longer cuts off “Press
+  shortcut”. It fails on the old one-line checkbox (no explanation to find).
 
 ## Interactive UI bug hunt, second pass (5 December 2026)
 

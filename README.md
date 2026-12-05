@@ -62,7 +62,7 @@ round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
 On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13: all 62 test programs (612 checks) pass, and
+Ubuntu 24.04 amd64 with GCC 13: all 62 test programs (613 checks) pass, and
 the binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a
 first launch and renders a window (`--screenshot`). Every test that needs a
 window runs on the offscreen platform, so the suite no longer aborts on a
@@ -154,7 +154,17 @@ old prefix for the same compatibility reason.
 
 There you can change which buttons appear in the toolbar (`ui/buttons`), rebind
 any command (`keymap/<command id>`), or restore the defaults by deleting the
-file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
+file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand
+and turns the Commander function keys on:
+
+![Preferences with the Commander keyset on](docs/preferences-commander.png)
+
+The screenshot is written by
+`TestWindowUi::preferencesDialogShowsAndPersistsTheCommanderKeyset`, which also
+presses the checkbox, checks the saved `keys/commander` and relaunches to see
+the F3–F8 bindings arrive and then leave again. A machine with no fonts at all
+draws empty boxes; point `FONTCONFIG_FILE` at a config that names a sans TTF
+before running that test to produce the readable capture.
 
 ## What works today
 

@@ -380,3 +380,27 @@ Cleared as non-issues, with the code reason:
 - `ListerView::restoreSelection` and `Panel::restorePendingState` both skip
   rows that no longer exist (`indexOf(name) < 0`), so a reset cannot leave
   a cursor on another file.
+
+## Automatic reloads keep the selection and current row (5 December 2026)
+
+Rechecked on the same tree: 62 test programs, 604 checks, no failures.
+Against the previous `panel.cpp`/`dirmodel.*` the new test failed with
+`Actual (panel->currentName()): ""` and `Expected
+(QStringLiteral("b.txt")): "b.txt"` at `test_windowui.cpp(597)`, with 17
+passed and 1 failed; restored, 18 passed.
+
+- **A reload from the folder watcher or an operation dropped the
+  selection and the current row.** `DirModel::refresh()` reset the model,
+  and Qt invalidates every index with it, so the pane came back empty
+  while sorting and navigation already kept their place by name.
+  `refresh()` now emits `aboutToReload()`; `Panel` captures the selected
+  names, the current name and (in Miller mode) the open columns into the
+  same `m_pendingState` a navigation uses, and `restorePendingState()`
+  puts them back on the next `loaded`. **Test:**
+  `TestWindowUi::automaticRefreshKeepsTheSelectionAndCurrent`.
+- **A vanished current file left no cursor, and a vanished selected name
+  could have named another row.** The restore already skips names whose
+  `indexOf` is negative; it now also sets the current row to the first
+  entry when the remembered current file is gone, and an empty pane
+  restores nothing. The same test covers the deleted-file case
+  (`b.txt` removed: selection becomes `c.txt`, current becomes `a.txt`).

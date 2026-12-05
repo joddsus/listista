@@ -363,9 +363,20 @@ Last updated: 2026-12-05.
   `menusMarkTogglesAsChecked`, `menuBarFollowsTheActivePane` (all three
   fail without the fix).
 
+- [x] An automatic reload keeps the user's place: the folder watcher and
+  the refresh after a completed operation capture the selected names and
+  the current file before `DirModel::refresh()` resets the model, and the
+  load that follows restores them by name through the same pending state a
+  navigation uses. Vanished names are skipped, a vanished current file
+  leaves the cursor on the first row, and an empty pane restores nothing.
+  `DirModel::aboutToReload` and
+  `TestWindowUi::automaticRefreshKeepsTheSelectionAndCurrent` (fails
+  without the fix: the current name was empty after a refresh).
+
 - [ ] Still open: multi-tab session restore does not remember each tab's
   scroll position, selection or filter (only folders and the active side).
   Session restore was exercised off-screen; no real restart was observed on a
-  display. A plain folder-watcher refresh (`Panel`/`FolderWatcher`) still
-  drops the selection and current row instead of restoring them by name
-  after the model reset; that is a known gap, not a wrong-target bug.
+  display. Toggling the hidden-file filter (`DirModel::setShowHidden`)
+  still rescans without the by-name restore; only `refresh()` announces a
+  reload. Miller columns restore the flat cursor but not per-column
+  cursors after a reload.

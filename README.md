@@ -62,7 +62,7 @@ round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
 On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13: all 62 test programs (603 checks) pass, and
+Ubuntu 24.04 amd64 with GCC 13: all 62 test programs (604 checks) pass, and
 the binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a
 first launch and renders a window (`--screenshot`). Every test that needs a
 window runs on the offscreen platform, so the suite no longer aborts on a

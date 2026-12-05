@@ -5,6 +5,7 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,6 +15,7 @@
 #include <QMimeData>
 #include <QSettings>
 #include <QShortcut>
+#include <QSignalSpy>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -90,6 +92,7 @@ private slots:
     void contextMenuFollowsThePaneState();
     void menusMarkTogglesAsChecked();
     void menuBarFollowsTheActivePane();
+    void automaticRefreshKeepsTheSelectionAndCurrent();
 
 private:
     QTemporaryDir m_config;
@@ -560,6 +563,62 @@ void TestWindowUi::menuBarFollowsTheActivePane()
     QMetaObject::invokeMethod(files, "aboutToShow", Qt::DirectConnection);
     QVERIFY(menuAction(files, QStringLiteral("file.rename"), QStringLiteral("Rename"))
                 ->isEnabled());
+    window.close();
+}
+
+void TestWindowUi::automaticRefreshKeepsTheSelectionAndCurrent()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(writeFile(folder.filePath(QStringLiteral("a.txt")), QByteArray("a")));
+    QVERIFY(writeFile(folder.filePath(QStringLiteral("b.txt")), QByteArray("b")));
+    QVERIFY(writeFile(folder.filePath(QStringLiteral("c.txt")), QByteArray("c")));
+
+    MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 3, 10000);
+
+    QItemSelectionModel *selection = panel->view()->selectionModel();
+    QVERIFY(selection);
+    const QModelIndex b = panel->model()->index(panel->model()->indexOf(QStringLiteral("b.txt")), 0);
+    const QModelIndex c = panel->model()->index(panel->model()->indexOf(QStringLiteral("c.txt")), 0);
+    selection->setCurrentIndex(b, QItemSelectionModel::NoUpdate);
+    selection->select(b, QItemSelectionModel::Select);
+    selection->select(c, QItemSelectionModel::Select);
+    QCOMPARE(panel->currentName(), QStringLiteral("b.txt"));
+    QCOMPARE(panel->selection(), (QStringList{QStringLiteral("b.txt"), QStringLiteral("c.txt")}));
+
+    // The folder watcher and the refresh after a completed operation both
+    // call this. It resets the model, which used to drop the selection and
+    // the current row.
+    QSignalSpy reloaded(panel->model(), &DirModel::loaded);
+    panel->model()->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(reloaded.count(), 1, 10000);
+    QCOMPARE(panel->currentName(), QStringLiteral("b.txt"));
+    QCOMPARE(panel->selection(), (QStringList{QStringLiteral("b.txt"), QStringLiteral("c.txt")}));
+
+    // The current file disappeared (it was trashed or moved): the vanished
+    // names are skipped instead of pointing at another file, and the pane
+    // keeps a current row.
+    QVERIFY(QFile::remove(folder.filePath(QStringLiteral("b.txt"))));
+    QSignalSpy shrunk(panel->model(), &DirModel::loaded);
+    panel->model()->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(shrunk.count(), 1, 10000);
+    QCOMPARE(panel->model()->rowCount(), 2);
+    QCOMPARE(panel->selection(), QStringList{QStringLiteral("c.txt")});
+    QCOMPARE(panel->currentName(), QStringLiteral("a.txt"));
+
+    // An empty, unloaded pane reloads without a selection or a cursor and
+    // without a stale by-name restore.
+    QTemporaryDir empty;
+    QVERIFY(empty.isValid());
+    panel->setUri(QUrl::fromLocalFile(empty.path()).toString());
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 0, 10000);
+    QSignalSpy emptied(panel->model(), &DirModel::loaded);
+    panel->model()->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(emptied.count(), 1, 10000);
+    QCOMPARE(panel->currentName(), QString());
+    QVERIFY(panel->selection().isEmpty());
     window.close();
 }
 

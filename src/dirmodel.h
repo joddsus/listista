@@ -86,6 +86,10 @@ public:
 signals:
     void uriChanged(const QString &uri);
     void loaded(int count);
+    // An automatic reload (the folder watcher, or the refresh after a
+    // completed operation) is about to reset the rows, and with them the
+    // selection and current row. The panel captures both by name here.
+    void aboutToReload();
     // A drop landed on this listing. The window runs the transfer as a task, so
     // the model never blocks on a copy of several gigabytes.
     void transferRequested(const QVector<FileOps::CopyItem> &items, const QString &targetUri,

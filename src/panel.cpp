@@ -174,6 +174,21 @@ Panel::Panel(QWidget *parent)
     connect(m_model, &DirModel::loadFailed, this, [this](const QString &) { updateEmptyState(); });
     connect(m_model, &DirModel::uriChanged, this, [this](const QString &) { updateEmptyState(); });
 
+    // An automatic reload resets the model, and with it the selection and
+    // the current row. Capture both by name before the scan starts; the load
+    // that follows puts them back through the same pending state a
+    // navigation restores, so the watcher and the refresh after a completed
+    // operation keep the user's place.
+    connect(m_model, &DirModel::aboutToReload, this, [this]() {
+        m_hasPendingRestore = true;
+        m_pendingUri = m_model->uri();
+        m_pendingState = ListingState();
+        m_pendingState.currentName = currentName();
+        m_pendingState.selectedNames = selection();
+        if (millerView() && m_miller)
+            m_pendingState.millerPath = m_miller->openUris();
+    });
+
     // Local folders refresh themselves when something changes on disk, the way
     // Listi's file monitoring does. A short timer coalesces the burst of
     // notifications a single copy or extraction produces into one rescan.
@@ -635,13 +650,25 @@ void Panel::restorePendingState()
             selectionModel->select(m_model->index(row, 0), QItemSelectionModel::Select);
     }
 
+    bool restoredCurrent = false;
     if (!m_pendingState.currentName.isEmpty()) {
         const int row = m_model->indexOf(m_pendingState.currentName);
         if (row >= 0) {
             const QModelIndex index = m_model->index(row, 0);
             selectionModel->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
             m_view->scrollTo(index, QAbstractItemView::EnsureVisible);
+            restoredCurrent = true;
         }
+    }
+
+    // The file that was current is gone (a refresh after it was moved, trashed
+    // or renamed): point the cursor at the first row, as focusLister() would,
+    // instead of leaving the pane with none. Names that no longer exist are
+    // skipped above, so the selection never names another file.
+    if (!restoredCurrent && m_model->rowCount() > 0
+        && !selectionModel->currentIndex().isValid()) {
+        selectionModel->setCurrentIndex(m_model->index(0, 0),
+                                         QItemSelectionModel::NoUpdate);
     }
 
     m_hasPendingRestore = false;

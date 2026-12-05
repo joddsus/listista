@@ -76,6 +76,10 @@ void DirModel::setUri(const QString &uri)
 
 void DirModel::refresh()
 {
+    // The rows are about to be rebuilt from disk. The panel restores its
+    // selection and current row by name afterwards; announce the reload so it
+    // can capture them while the rows still mean what the view shows.
+    emit aboutToReload();
     startScan();
 }
 

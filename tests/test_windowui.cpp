@@ -24,6 +24,7 @@
 #include "dirmodel.h"
 #include "listerview.h"
 #include "mainwindow.h"
+#include "millercolumnsview.h"
 #include "panel.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -94,6 +95,7 @@ private slots:
     void menuBarFollowsTheActivePane();
     void automaticRefreshKeepsTheSelectionAndCurrent();
     void hiddenToggleAndFilterKeepTheSelectionAndCurrent();
+    void millerColumnsKeepTheirPlaceAcrossRescans();
 
 private:
     QTemporaryDir m_config;
@@ -681,6 +683,130 @@ void TestWindowUi::hiddenToggleAndFilterKeepTheSelectionAndCurrent()
 
     panel->setFilter(QString());
     QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 3, 10000);
+    window.close();
+}
+
+void TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString rootPath = folder.filePath(QStringLiteral("root"));
+    QVERIFY(QDir().mkpath(rootPath + QStringLiteral("/sub1/sub2")));
+    QVERIFY(writeFile(rootPath + QStringLiteral("/root.txt"), QByteArray("r")));
+    QVERIFY(writeFile(rootPath + QStringLiteral("/.dot0.txt"), QByteArray("0")));
+    QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/s1.txt"), QByteArray("1")));
+    QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/.dot1.txt"), QByteArray("1")));
+    QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/sub2/s2.txt"), QByteArray("2")));
+    QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/sub2/.dot2.txt"), QByteArray("2")));
+
+    const QString rootUri = QUrl::fromLocalFile(rootPath).toString();
+    const QString sub1Uri = rootUri + QStringLiteral("/sub1");
+    const QString sub2Uri = sub1Uri + QStringLiteral("/sub2");
+
+    MainWindow window{rootUri};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 10000);
+    panel->setViewMode(FolderViews::Mode::Miller);
+    MillerColumnsView *miller = panel->millerColumnsView();
+    QVERIFY(miller);
+    miller->restorePath({rootUri, sub1Uri, sub2Uri});
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnCount(), 3, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(2) ? miller->columnModel(2)->rowCount() : -1, 1,
+                              10000);
+
+    const auto columnCurrent = [](MillerColumnsView *view, int index) {
+        ListerView *column = view->columnView(index);
+        return column && column->currentIndex().isValid()
+                   ? column->currentIndex().data(Qt::DisplayRole).toString()
+                   : QString();
+    };
+    const auto columnSelection = [](MillerColumnsView *view, int index) {
+        QStringList names;
+        ListerView *column = view->columnView(index);
+        if (!column || !column->selectionModel())
+            return names;
+        for (const QModelIndex &selected : column->selectionModel()->selectedIndexes())
+            names.append(selected.data(Qt::DisplayRole).toString());
+        names.sort();
+        return names;
+    };
+    const auto placeColumn = [](MillerColumnsView *view, int index, const QString &current,
+                                const QStringList &selected) {
+        ListerView *column = view->columnView(index);
+        DirModel *model = view->columnModel(index);
+        QVERIFY(column && model && column->selectionModel());
+        QItemSelectionModel *selection = column->selectionModel();
+        selection->clearSelection();
+        for (const QString &name : selected) {
+            const int row = model->indexOf(name);
+            QVERIFY2(row >= 0, qPrintable(name));
+            selection->select(model->index(row, 0), QItemSelectionModel::Select);
+        }
+        const int row = model->indexOf(current);
+        QVERIFY2(row >= 0, qPrintable(current));
+        selection->setCurrentIndex(model->index(row, 0), QItemSelectionModel::NoUpdate);
+    };
+
+    // With hidden files shown, every column has a dotfile that can vanish.
+    panel->setShowHidden(true);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0)->rowCount(), 3, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(1)->rowCount(), 3, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(2)->rowCount(), 2, 10000);
+    placeColumn(miller, 0, QStringLiteral("sub1"),
+                {QStringLiteral("sub1"), QStringLiteral("root.txt"),
+                 QStringLiteral(".dot0.txt")});
+    placeColumn(miller, 1, QStringLiteral("sub2"),
+                {QStringLiteral("sub2"), QStringLiteral(".dot1.txt")});
+    placeColumn(miller, 2, QStringLiteral(".dot2.txt"),
+                {QStringLiteral("s2.txt"), QStringLiteral(".dot2.txt")});
+
+    // Hiding the dotfiles must drop them from every column's selection, put
+    // the vanished current entry on the first row, and keep the rest.
+    panel->setShowHidden(false);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0)->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(1)->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(2)->rowCount(), 1, 10000);
+    QCOMPARE(columnCurrent(miller, 0), QStringLiteral("sub1"));
+    QCOMPARE(columnSelection(miller, 0), (QStringList{QStringLiteral("root.txt"), QStringLiteral("sub1")}));
+    QCOMPARE(columnCurrent(miller, 1), QStringLiteral("sub2"));
+    QCOMPARE(columnSelection(miller, 1), QStringList{QStringLiteral("sub2")});
+    QCOMPARE(columnCurrent(miller, 2), QStringLiteral("s2.txt"));
+    QCOMPARE(columnSelection(miller, 2), QStringList{QStringLiteral("s2.txt")});
+
+    // A filter that hides a selected name in one column and nothing in the
+    // others drops only that name.
+    panel->setFilter(QStringLiteral("s"));
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0)->rowCount(), 1, 10000);
+    QCOMPARE(columnCurrent(miller, 0), QStringLiteral("sub1"));
+    QCOMPARE(columnSelection(miller, 0), QStringList{QStringLiteral("sub1")});
+    QCOMPARE(columnCurrent(miller, 1), QStringLiteral("sub2"));
+    QCOMPARE(columnSelection(miller, 1), QStringList{QStringLiteral("sub2")});
+    QCOMPARE(columnCurrent(miller, 2), QStringLiteral("s2.txt"));
+    QCOMPARE(columnSelection(miller, 2), QStringList{QStringLiteral("s2.txt")});
+
+    panel->setFilter(QString());
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0)->rowCount(), 2, 10000);
+    QCOMPARE(columnCurrent(miller, 0), QStringLiteral("sub1"));
+    QCOMPARE(columnSelection(miller, 0), QStringList{QStringLiteral("sub1")});
+    QCOMPARE(columnCurrent(miller, 2), QStringLiteral("s2.txt"));
+    QCOMPARE(columnSelection(miller, 2), QStringList{QStringLiteral("s2.txt")});
+
+    // A filter that hides a column's current file and its folder empties the
+    // two columns below and leaves the cursor on the surviving row.
+    panel->setFilter(QStringLiteral("root"));
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0)->rowCount(), 1, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(1)->rowCount(), 0, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(2)->rowCount(), 0, 10000);
+    QCOMPARE(columnCurrent(miller, 0), QStringLiteral("root.txt"));
+    QVERIFY(columnSelection(miller, 0).isEmpty());
+    QCOMPARE(columnCurrent(miller, 1), QString());
+    QVERIFY(columnSelection(miller, 1).isEmpty());
+    QCOMPARE(columnCurrent(miller, 2), QString());
+    QVERIFY(columnSelection(miller, 2).isEmpty());
+
+    panel->setFilter(QString());
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0)->rowCount(), 2, 10000);
+    QCOMPARE(columnCurrent(miller, 0), QStringLiteral("root.txt"));
     window.close();
 }
 

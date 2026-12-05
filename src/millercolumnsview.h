@@ -2,6 +2,7 @@
 
 #include <QWidget>
 
+#include <QHash>
 #include <QVector>
 
 #include "entry.h"
@@ -51,6 +52,11 @@ public:
     DirModel *visibleListModel() const;
     int visibleRowCount() const;
     int visibleSelectionCount() const;
+    // Every open column, so the window can inspect the whole browser.
+    int columnCount() const { return m_columns.size(); }
+    ListerView *columnView(int index) const;
+    DirModel *columnModel(int index) const;
+
     // The selected entries of the deepest column that has a selection, which is
     // the list the selection commands and the panel footer describe.
     QVector<Entry> selectedEntries() const;
@@ -77,16 +83,32 @@ private:
         ListerView *view = nullptr;
     };
 
+    // One column's place, kept the way the panel keeps the single-column
+    // place: captured by name before a reset and restored after the load.
+    struct ColumnPlace {
+        QString currentName;
+        QStringList selectedNames;
+    };
+
     void rebuild();
     void addColumn(const QString &uri);
     void navigate(int columnIndex, const QString &name);
     Column *activeColumn();
     const Column *activeColumn() const;
+    // The one restore used for a column: skipped names that no longer exist,
+    // the first-row fallback for a vanished current entry, and the
+    // no-op on an empty column.
+    void restorePlace(Column &column, const QString &currentName,
+                      const QStringList &selectedNames);
+    void capturePlace(const Column &column);
 
     QScrollArea *m_scroll = nullptr;
     QWidget *m_container = nullptr;
     QHBoxLayout *m_layout = nullptr;
     QVector<Column> m_columns;
+    // Each column's place, pending the load that follows its reset. The
+    // per-column half of the panel's capture-on-reset, restore-on-load.
+    QHash<const DirModel *, ColumnPlace> m_pendingPlaces;
     QString m_rootUri;
     MillerColumns::Navigator m_navigator;
     // Mirrors DirModel's first column (Name), which is also the default sort.

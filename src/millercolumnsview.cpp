@@ -60,6 +60,16 @@ const MillerColumnsView::Column *MillerColumnsView::activeColumn() const
     return m_columns.isEmpty() ? nullptr : &m_columns.last();
 }
 
+ListerView *MillerColumnsView::columnView(int index) const
+{
+    return index >= 0 && index < m_columns.size() ? m_columns.at(index).view : nullptr;
+}
+
+DirModel *MillerColumnsView::columnModel(int index) const
+{
+    return index >= 0 && index < m_columns.size() ? m_columns.at(index).model : nullptr;
+}
+
 ListerView *MillerColumnsView::visibleListView() const
 {
     const Column *column = activeColumn();
@@ -183,24 +193,54 @@ void MillerColumnsView::restoreSelection(const QString &currentName,
     if (!column || !column->model || !column->view || !column->view->selectionModel())
         return;
 
-    QItemSelectionModel *selection = column->view->selectionModel();
+    restorePlace(*column, currentName, selectedNames);
+    emit selectionChanged();
+}
+
+void MillerColumnsView::restorePlace(Column &column, const QString &currentName,
+                                     const QStringList &selectedNames)
+{
+    if (!column.model || !column.view || !column.view->selectionModel())
+        return;
+
+    QItemSelectionModel *selection = column.view->selectionModel();
     selection->clearSelection();
     for (const QString &name : selectedNames) {
-        const int row = column->model->indexOf(name);
+        const int row = column.model->indexOf(name);
         if (row >= 0)
-            selection->select(column->model->index(row, 0), QItemSelectionModel::Select);
+            selection->select(column.model->index(row, 0), QItemSelectionModel::Select);
     }
 
+    bool restoredCurrent = false;
     if (!currentName.isEmpty()) {
-        const int row = column->model->indexOf(currentName);
+        const int row = column.model->indexOf(currentName);
         if (row >= 0) {
-            const QModelIndex index = column->model->index(row, 0);
+            const QModelIndex index = column.model->index(row, 0);
             selection->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
-            column->view->scrollTo(index, QAbstractItemView::EnsureVisible);
+            column.view->scrollTo(index, QAbstractItemView::EnsureVisible);
+            restoredCurrent = true;
         }
     }
 
-    emit selectionChanged();
+    // The entry that was current is gone (deleted, filtered out or hidden
+    // again): put the cursor on the first row, as focusLister() would,
+    // instead of leaving the column without one.
+    if (!restoredCurrent && column.model->rowCount() > 0
+        && !selection->currentIndex().isValid())
+        selection->setCurrentIndex(column.model->index(0, 0), QItemSelectionModel::NoUpdate);
+}
+
+void MillerColumnsView::capturePlace(const Column &column)
+{
+    if (!column.model || !column.view || !column.view->selectionModel())
+        return;
+
+    ColumnPlace place;
+    const QItemSelectionModel *selection = column.view->selectionModel();
+    place.currentName = selection->currentIndex().data(Qt::DisplayRole).toString();
+    for (const QModelIndex &index : selection->selectedIndexes())
+        place.selectedNames.append(index.data(Qt::DisplayRole).toString());
+    m_pendingPlaces.insert(column.model, place);
 }
 
 void MillerColumnsView::setRootUri(const QString &uri)
@@ -248,6 +288,36 @@ void MillerColumnsView::addColumn(const QString &uri)
             this, &MillerColumnsView::selectionChanged);
     column.view->setMinimumWidth(200);
     column.view->setMaximumWidth(260);
+
+    // A rescan of this column resets its model and drops its selection and
+    // current row. Capture them here and put them back on the load, the same
+    // way the panel does for the single-column view.
+    connect(column.model, &DirModel::aboutToReload, this, [this, model = column.model]() {
+        if (m_buildingColumn)
+            return;
+        for (const Column &candidate : m_columns) {
+            if (candidate.model == model) {
+                capturePlace(candidate);
+                return;
+            }
+        }
+    });
+    connect(column.model, &DirModel::loaded, this, [this, model = column.model](int) {
+        if (m_buildingColumn)
+            return;
+        const auto pending = m_pendingPlaces.constFind(model);
+        if (pending == m_pendingPlaces.constEnd())
+            return;
+        const ColumnPlace place = pending.value();
+        m_pendingPlaces.remove(model);
+        for (Column &candidate : m_columns) {
+            if (candidate.model == model) {
+                restorePlace(candidate, place.currentName, place.selectedNames);
+                emit selectionChanged();
+                return;
+            }
+        }
+    });
 
     const int index = m_columns.size();
     connect(column.model, &DirModel::loaded, this, [this, index](int) {

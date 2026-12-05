@@ -376,9 +376,20 @@ Last updated: 2026-12-05.
   `TestWindowUi::hiddenToggleAndFilterKeepTheSelectionAndCurrent` (both
   fail without the fix: the current name was empty after the reset).
 
+- [x] Miller columns keep every column's place: each column's `DirModel`
+  announces `aboutToReload` before its reset, `MillerColumnsView` captures
+  the column's current name and selected names, and the load restores them
+  through the same `restorePlace()` helper `restoreSelection()` uses.
+  Vanished names are skipped, a vanished current entry falls on the first
+  row, and an empty column restores nothing.
+  `TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans` (fails without
+  the fix: column 0's current name was empty after hiding dotfiles).
+
 - [ ] Still open: multi-tab session restore does not remember each tab's
   scroll position, selection or filter (only folders and the active side).
   Session restore was exercised off-screen; no real restart was observed on a
-  display. Miller columns restore the visible rightmost column's cursor
-  through `Panel`, but the per-column cursors of the columns to its left
-  are not remembered across a rescan.
+  display. Miller columns now keep every column's cursor and selection
+  across a rescan (see below); the per-column restore is driven by each
+  column model's own `aboutToReload`/`loaded`, so it is exercised by
+  `TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans`, not by a
+  display.

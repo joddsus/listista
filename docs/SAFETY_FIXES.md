@@ -426,3 +426,28 @@ commit the new test failed with `Actual (panel->currentName()): ""` and
   the dotfile appearing and disappearing, a filter hiding a selected name
   and the current file (dropped, cursor on the first row), clearing the
   filter, and a filter hiding both.
+
+## Every Miller column keeps its place (5 December 2026)
+
+Same tree: 62 test programs, 606 checks, no failures. With only the
+per-column capture/restore stripped from `millercolumnsview.cpp`
+(accessors kept so the binary links), the new test failed with
+`Actual (columnCurrent(miller, 0)): ""` and
+`Expected (QStringLiteral("sub1")): "sub1"` at `test_windowui.cpp(769)`,
+2 passed and 1 failed; restored, 20 passed in that binary.
+
+- **A Miller rescan dropped every column's selection and current row.**
+  `setShowHidden()`, `setFilter()` and `setSort()` hand the change to each
+  column's `DirModel`, whose reset invalidated the view's indexes, so only
+  the rightmost column came back (through `Panel`).
+  `MillerColumnsView` now captures each column's current name and selected
+  names on that column model's `aboutToReload` and restores them on its
+  `loaded`, through the single `restorePlace()` helper that
+  `restoreSelection()` also uses. `restorePlace()` skips names that are
+  gone, puts a vanished current entry on the first row, and does nothing
+  for an empty column. **Test:**
+  `TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans` opens three
+  columns, hides the dotfiles (dropped from the selection, the vanished
+  current falls on `s2.txt`), filters by `s`, clears the filter, and
+  filters by `root` (columns 1 and 2 empty, column 0's cursor on
+  `root.txt`).

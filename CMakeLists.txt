@@ -113,7 +113,7 @@ string(CONCAT CPACK_PACKAGE_DESCRIPTION
     "It is more inspired by Listi than a clone of it: it writes its own code and makes its own "
     "choices while striving to do the same things Listi does. Every platform edition is a proud "
     "member of the Listi fan club; it has nothing to do with Listi's development.")
-set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/joddsus/listilin")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/joddsus/listista")
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "listista")
 set(CPACK_PACKAGE_EXECUTABLES "listista" "Listista")
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")

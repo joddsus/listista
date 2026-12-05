@@ -121,6 +121,11 @@ public:
     static QString localPathOf(const QString &uri);
     static bool isLocal(const QString &uri);
 
+    // True when the location can be written. A local folder is checked against
+    // the filesystem, because the local backend answers true for every path;
+    // an archive or a server asks its backend.
+    static bool writableLocation(const QString &uri);
+
 private:
     Vfs() = default;
 

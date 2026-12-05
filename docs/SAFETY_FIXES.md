@@ -541,3 +541,28 @@ passes.
   `TestWindowUi::readOnlyCopyIsRefusedInTheStatusLine` selects a file,
   copies into `/sys` and compares the status line with the drop's message,
   then checks the source file and both listings are untouched.
+
+## A read-only New folder, Rename and Compress refuse in the status line (5 December 2026)
+
+Same tree: 62 test programs, 611 checks, no failures. With only
+`src/mainwindow.cpp` at the previous commit the new test never reached its
+first command assertion: the old modal box blocked the headless run until
+`timeout` killed it after 20 s (no PASS line, SIGTERM at
+`readOnlyCommandsRefuseInTheStatusLine`); restored, it passes in 45 ms.
+
+- **New folder, Rename and Compress answered a read-only folder with a
+  modal box.** All three used `QMessageBox::information` with "This location
+  is read-only.", which blocks the whole window and cannot be covered by a
+  headless run. They now refuse in the status line with
+  `DirModel::refusalMessage()`, the very words a drop and F5 already use.
+- **One shared writability check.** `Vfs::writable()` asks the backend, and
+  `LocalBackend::writable()` is always true, so every command that asked it
+  treated `/sys` as writable and went on to build a path the filesystem then
+  refused. New `Vfs::writableLocation()` checks a local folder with
+  `QFileInfo::isWritable()` and asks the backend for an archive or a server;
+  `DirModel::dropMimeData()`, `MainWindow::runTransfer()` and the three
+  commands now all use it, so the drop, F5 and the menu commands can never
+  drift apart. **Test:**
+  `TestWindowUi::readOnlyCommandsRefuseInTheStatusLine` points both panes at
+  `/sys`, runs `file.mkdir`, `file.rename` and `file.compress`, and compares
+  each status line with the drop's message while both listings stay put.

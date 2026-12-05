@@ -108,6 +108,7 @@ private slots:
     void multiFileDropsAndStaleMime();
     void crossFilesystemAndUnwritableDrops();
     void readOnlyCopyIsRefusedInTheStatusLine();
+    void readOnlyCommandsRefuseInTheStatusLine();
 
 private:
     QTemporaryDir m_config;
@@ -1217,6 +1218,63 @@ void TestWindowUi::readOnlyCopyIsRefusedInTheStatusLine()
              "the read-only copy was refused silently");
     QVERIFY(QFile::exists(m_sourceFolder.filePath(QStringLiteral("a.txt"))));
     QCOMPARE(source->model()->rowCount(), 1);
+    QCOMPARE(dest->model()->rowCount(), destRowsBefore);
+    window.close();
+}
+
+void TestWindowUi::readOnlyCommandsRefuseInTheStatusLine()
+{
+    // A real read-only folder, so this is not a mocked writability check.
+    const QFileInfo readOnlyFolder(QStringLiteral("/sys"));
+    if (!readOnlyFolder.isDir() || readOnlyFolder.isWritable())
+        QSKIP("no unwritable folder to create, rename and compress in");
+
+    MainWindow window{m_sourceUri};
+    window.resize(900, 600);
+    window.show();
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 1, 10000);
+
+    source->setUri(QStringLiteral("file:///sys"));
+    dest->setUri(QStringLiteral("file:///sys"));
+    QTRY_VERIFY_WITH_TIMEOUT(source->model()->rowCount() > 0, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(dest->model()->rowCount() > 0, 10000);
+    window.setActivePanel(source);
+
+    const int sourceRowsBefore = source->model()->rowCount();
+    const int destRowsBefore = dest->model()->rowCount();
+    CommandContext context;
+
+    // New folder used to open a modal box, which blocks the whole window and
+    // cannot be covered by a headless run. It now refuses in the status line
+    // with the very words a drop uses.
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.mkdir"), context));
+    QCOMPARE(window.statusBar()->currentMessage(), DirModel::refusalMessage(source->uri()));
+    QVERIFY2(!window.statusBar()->currentMessage().isEmpty(),
+             "the read-only folder creation was refused silently");
+
+    // Rename refuses the same way, before it asks for a name.
+    const QModelIndex row = source->model()->index(0, 0);
+    QVERIFY(row.isValid());
+    source->view()->selectionModel()->select(row, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(row);
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.rename"), context));
+    QCOMPARE(window.statusBar()->currentMessage(), DirModel::refusalMessage(source->uri()));
+    QVERIFY2(!window.statusBar()->currentMessage().isEmpty(),
+             "the read-only rename was refused silently");
+
+    // Compress picks whichever pane is writable; with both panes read-only it
+    // must refuse instead of opening the archive-name dialog.
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.compress"), context));
+    QCOMPARE(window.statusBar()->currentMessage(), DirModel::refusalMessage(dest->uri()));
+    QVERIFY2(!window.statusBar()->currentMessage().isEmpty(),
+             "the read-only compress was refused silently");
+
+    QCOMPARE(source->model()->rowCount(), sourceRowsBefore);
     QCOMPARE(dest->model()->rowCount(), destRowsBefore);
     window.close();
 }

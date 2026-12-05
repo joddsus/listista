@@ -40,6 +40,9 @@ Last updated: 2026-12-05.
 - [x] Refuse an F5/"Copy here" into a read-only folder in the status line
   with the drop's message, instead of blocking the window with a modal box,
   and check a local destination the way a drop does.
+- [x] Refuse **New folder**, **Rename** and **Compress to archive** in a
+  read-only folder in the status line with the drop's message too; one shared
+  `Vfs::writableLocation()` now checks a local folder the way a drop does.
 - [x] Rename the hidden-files command to "Show or hide hidden entries": the
   View menu item said "Show hidden" while it was hiding them.
 

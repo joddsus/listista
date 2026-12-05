@@ -1988,9 +1988,11 @@ void MainWindow::registerCommands()
         registry.add({QStringLiteral("file.mkdir"), tr("New folder"), tr("Files"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      if (!Vfs::instance().writable(panel->uri())) {
-                          QMessageBox::information(this, tr("Read-only"),
-                                                  tr("This location is read-only."));
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          // A modal box blocks the whole window and cannot be
+                          // covered by a headless run, so the refusal is the
+                          // status-line message a drop gets instead.
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
                           return;
                       }
 
@@ -2074,9 +2076,11 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("file.rename"), tr("Rename"), tr("Files"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      if (!Vfs::instance().writable(panel->uri())) {
-                          QMessageBox::information(this, tr("Read-only"),
-                                                  tr("This location is read-only."));
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          // A modal box blocks the whole window and cannot be
+                          // covered by a headless run, so the refusal is the
+                          // status-line message a drop gets instead.
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
                           return;
                       }
 
@@ -2131,9 +2135,8 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("file.renameBatch"), tr("Rename selected…"), tr("Files"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      if (!Vfs::instance().writable(panel->uri())) {
-                          QMessageBox::information(this, tr("Read-only"),
-                                                  tr("This location is read-only."));
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
                           return;
                       }
 
@@ -2402,10 +2405,12 @@ void MainWindow::registerCommands()
                   [this](CommandContext &) {
                       Panel *from = activePanel();
                       Panel *to = inactivePanel();
-                      Panel *target = Vfs::instance().writable(from->uri()) ? from : to;
-                      if (!Vfs::instance().writable(target->uri())) {
-                          QMessageBox::information(this, tr("Compress"),
-                                                  tr("Choose a writable folder first."));
+                      Panel *target = Vfs::writableLocation(from->uri()) ? from : to;
+                      if (!Vfs::writableLocation(target->uri())) {
+                          // A modal box blocks the whole window and cannot be
+                          // covered by a headless run, so the refusal is the
+                          // status-line message a drop gets instead.
+                          statusBar()->showMessage(DirModel::refusalMessage(target->uri()), 6000);
                           return;
                       }
 
@@ -4661,14 +4666,10 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
         return;
     }
 
-    // A local folder is writable for the backend whatever its mode, so a
-    // local destination is checked the way a drop checks it. A queued job
+    // A local destination is checked the way a drop checks it. A queued job
     // cannot dismiss a modal box, so the refusal is the status-line message a
     // drop gets instead.
-    const bool writable = Vfs::isLocal(targetUri)
-        ? QFileInfo(Vfs::localPathOf(targetUri)).isWritable()
-        : Vfs::instance().writable(targetUri);
-    if (!writable) {
+    if (!Vfs::writableLocation(targetUri)) {
         statusBar()->showMessage(DirModel::refusalMessage(targetUri), 6000);
         return;
     }

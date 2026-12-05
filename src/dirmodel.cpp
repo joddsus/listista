@@ -361,7 +361,7 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
     const QFileInfo targetInfo(Vfs::localPathOf(targetUri));
     if (!targetInfo.isDir())
         return false;
-    if (!targetInfo.isWritable()) {
+    if (!Vfs::writableLocation(targetUri)) {
         emit dropRefused(refusalMessage(targetUri));
         return false;
     }

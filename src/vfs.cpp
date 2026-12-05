@@ -313,6 +313,16 @@ bool Vfs::writable(const QString &uri) const
     return backend && backend->writable();
 }
 
+bool Vfs::writableLocation(const QString &uri)
+{
+    // The local backend answers true for every path, whatever the folder's mode,
+    // so a local folder looked writable and New folder, Rename and Compress
+    // went on to build a path the filesystem then refused.
+    if (isLocal(uri))
+        return QFileInfo(localPathOf(uri)).isWritable();
+    return instance().writable(uri);
+}
+
 bool Vfs::mkdir(const QString &parentUri, const QString &name, QString *error)
 {
     const VfsUri parsed = VfsUri::parse(parentUri);

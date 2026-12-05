@@ -31,7 +31,7 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
       - name: Test
-        run: ctest --test-dir build --output-on-failure -V
+        run: ctest --test-dir build --output-on-failure
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -103,6 +103,14 @@ jobs:
             -DLISTISTA_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --parallel
+      - name: Diagnose one failing test
+        run: |
+          cd build/tests
+          echo "=== cygcheck test_atomicfile.exe ==="
+          cygcheck ./test_atomicfile.exe || true
+          echo "=== direct run test_atomicfile.exe ==="
+          ./test_atomicfile.exe; echo "exit code: $?"
+          cd ../..
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen

@@ -86,6 +86,22 @@ private slots:
                              TextDiff::Encoding::Utf8, &lossless);
         QVERIFY(lossless);
     }
+
+    void crlfIsKeptForTheEditor()
+    {
+        QVERIFY(TextDiff::usesCrLf(QByteArray("a\r\nb\r\n")));
+        QVERIFY(!TextDiff::usesCrLf(QByteArray("a\nb\n")));
+        // Mixed line endings are left alone: rewriting them would change the
+        // lines the user did not touch.
+        QVERIFY(!TextDiff::usesCrLf(QByteArray("a\r\nb\n")));
+
+        // The editor normalises to '\n', so a CRLF file gets its own line
+        // endings back instead of every line changing on save.
+        QCOMPARE(TextDiff::withLineEndings(QByteArray("a\nb\n"), true),
+                 QByteArray("a\r\nb\r\n"));
+        QCOMPARE(TextDiff::withLineEndings(QByteArray("a\nb\n"), false),
+                 QByteArray("a\nb\n"));
+    }
 };
 
 QTEST_MAIN(TestTextDiff)

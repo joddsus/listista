@@ -206,7 +206,7 @@ layer; the settings rules are covered by `tests/test_settingsafety.cpp`.
 
 ### Second pass, same day
 
-Rechecked on the same tree: 61 test programs, 578 checks, no failures.
+Rechecked on the same tree: 61 test programs, 579 checks, no failures.
 
 - **A new tab hid the panel the user was working in.** `newTab()` set
   `tab.active = source`, and `switchTab()` then activated the left panel; in
@@ -233,6 +233,12 @@ Rechecked on the same tree: 61 test programs, 578 checks, no failures.
   and writes in the file's own encoding and refuses a save that would lose
   characters. **Test:** `TestTextDiff::latin1IsKeptForTheEditor` covers the
   new helpers; the dialog wiring is by inspection only (modal).
+- **The editor rewrote every CRLF file with LF.** `QPlainTextEdit` holds
+  only `\n`, so saving a file written on Windows changed every line even
+  with no edit (checked against `QTextDocument`). The line ending is
+  detected on read and put back on save; mixed endings are left alone.
+  **Test:** `TestTextDiff::crlfIsKeptForTheEditor` (helpers); the dialog
+  wiring is by inspection only (modal).
 - **A tab tooltip and a Shelf tooltip showed a server password.** They now
   use `VfsUri::redactCredentials`, like the address bar, whose rule has its
   own test.

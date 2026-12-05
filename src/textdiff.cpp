@@ -231,6 +231,35 @@ QString unifiedDiff(const QString &oldText, const QString &newText, int context)
     return unifiedDiff(oldText.split(QLatin1Char('\n')), newText.split(QLatin1Char('\n')), context);
 }
 
+bool usesCrLf(const QByteArray &bytes)
+{
+    const int crlf = int(bytes.count("\r\n"));
+    if (crlf == 0)
+        return false;
+    // A file that also has a bare '\n' has mixed endings; rewriting it would
+    // change the lines the user did not touch.
+    return crlf == int(bytes.count('\n'));
+}
+
+QByteArray withLineEndings(const QByteArray &bytes, bool crlf)
+{
+    if (!crlf)
+        return bytes;
+
+    QByteArray result;
+    result.reserve(bytes.size() + bytes.size() / 16);
+    for (int i = 0; i < bytes.size(); ++i) {
+        const char character = bytes.at(i);
+        if (character == '\n' && (i == 0 || bytes.at(i - 1) != '\r')) {
+            result.append('\r');
+            result.append('\n');
+        } else {
+            result.append(character);
+        }
+    }
+    return result;
+}
+
 Encoding detectEncoding(const QByteArray &bytes)
 {
     return isValidUtf8(bytes) ? Encoding::Utf8 : Encoding::Latin1;

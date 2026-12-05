@@ -62,7 +62,7 @@ round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
 On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13: all 61 test programs (578 checks) pass, and
+Ubuntu 24.04 amd64 with GCC 13: all 61 test programs (579 checks) pass, and
 the binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a
 first launch and renders a window (`--screenshot`). Every test that needs a
 window runs on the offscreen platform, so the suite no longer aborts on a
@@ -315,8 +315,9 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   panels. `Alt+V` views a file and `Alt+E` edits it in the built-in editor.
 - Built-in text viewer/editor and preview panes in Smiðja. An edited file is
 written back in its own encoding (UTF-8, or Latin-1 when it is not valid
-UTF-8) and a save that would lose characters is refused; saving through a
-symlink writes the file the link names and keeps the link. The Thumbnails view
+UTF-8) and with its own line endings (a CRLF file stays CRLF), and a save
+that would lose characters is refused; saving through a symlink writes the
+file the link names and keeps the link. The Thumbnails view
   shows real previews for local images and, loaded in the background, for
   images inside archives and on FTP/SFTP/SMB shares (files up to 8 MB, two at a
   time); the Icon and Large-icon views deliberately stay file-type icons so a

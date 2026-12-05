@@ -61,6 +61,11 @@ Last updated: 2026-12-05.
   inspection only, because the editor is a modal dialog.
 - [x] A tab tooltip and a Shelf tooltip redact a server password, as the
   address bar and saved Shelf collections already did.
+- [x] The editor keeps a file's line endings: the editor only holds `\n`, so
+  saving a CRLF file used to rewrite every line. `TextDiff::usesCrLf` and
+  `withLineEndings` put the CRLF pairs back, and mixed line endings are left
+  alone (`TestTextDiff::crlfIsKeptForTheEditor`; Qt was checked to normalise
+  `\r\n` to `\n` in `QTextDocument`).
 - [x] The editor views a local file the user cannot write, instead of
   offering a Save that replaces it through a rename.
 - [x] "Find files" refuses a size or age field that is not a number: "max

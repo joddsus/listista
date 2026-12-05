@@ -50,4 +50,13 @@ Encoding detectEncoding(const QByteArray &bytes);
 // instead of storing question marks in the file.
 QByteArray encodeText(const QString &text, Encoding encoding, bool *lossless = nullptr);
 
+// True when every line break in the bytes is a CRLF pair, the line ending a
+// text file written on Windows uses. A file with mixed line endings is left
+// as it is.
+bool usesCrLf(const QByteArray &bytes);
+
+// Turns '\n' line breaks back into CRLF pairs when `crlf` is true, so a save
+// keeps the file's own line endings.
+QByteArray withLineEndings(const QByteArray &bytes, bool crlf);
+
 } // namespace TextDiff

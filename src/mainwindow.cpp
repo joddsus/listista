@@ -953,6 +953,9 @@ void MainWindow::viewFiles(bool edit)
         // The text is written back in the encoding it was read in: saving a
         // Latin-1 file as UTF-8 silently rewrites every accented character.
         TextDiff::Encoding encoding = TextDiff::Encoding::Utf8;
+        // A file written on Windows uses CRLF; the editor itself only holds
+        // '\n', so the line endings are put back on save.
+        bool crlf = false;
         if (Vfs::isLocal(uri)) {
             const QString path = Vfs::localPathOf(uri);
             QFile f(path);
@@ -968,6 +971,7 @@ void MainWindow::viewFiles(bool edit)
                 bool latin1 = false;
                 content = TextDiff::decodeText(raw, true, &latin1);
                 encoding = latin1 ? TextDiff::Encoding::Latin1 : TextDiff::Encoding::Utf8;
+                crlf = TextDiff::usesCrLf(raw);
                 readable = true;
                 diskModified = QFileInfo(path).lastModified();
                 diskSize = QFileInfo(path).size();
@@ -986,6 +990,7 @@ void MainWindow::viewFiles(bool edit)
                 bool latin1 = false;
                 content = TextDiff::decodeText(raw, true, &latin1);
                 encoding = latin1 ? TextDiff::Encoding::Latin1 : TextDiff::Encoding::Utf8;
+                crlf = TextDiff::usesCrLf(raw);
                 readable = true;
             }
             needUpload = Vfs::instance().writable(VfsUri::parentUri(uri));
@@ -1043,8 +1048,8 @@ void MainWindow::viewFiles(bool edit)
             // encoding cannot hold (an emoji in a Latin-1 file) is refused
             // instead of being replaced with question marks.
             bool lossless = false;
-            const QByteArray newData = TextDiff::encodeText(editor->toPlainText(), encoding,
-                                                            &lossless);
+            QByteArray newData = TextDiff::encodeText(editor->toPlainText(), encoding,
+                                                     &lossless);
             if (!lossless) {
                 QMessageBox::warning(this, tr("Save"),
                                      tr("%1 is not UTF-8, and the text now has characters "
@@ -1053,6 +1058,9 @@ void MainWindow::viewFiles(bool edit)
                 content = editor->toPlainText();
                 continue;
             }
+            // The editor only holds '\n'; a CRLF file keeps its own line
+            // endings instead of every line changing under the save.
+            newData = TextDiff::withLineEndings(newData, crlf);
 
             if (Vfs::isLocal(uri)) {
                 const QString path = Vfs::localPathOf(uri);

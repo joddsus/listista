@@ -19,8 +19,11 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QSignalSpy>
+#include <QStatusBar>
 
 #include <memory>
+
+#include <sys/stat.h>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -103,6 +106,7 @@ private slots:
     void millerColumnsKeepTheirPlaceAcrossRescans();
     void dropsBetweenPanesAndTooltips();
     void multiFileDropsAndStaleMime();
+    void crossFilesystemAndUnwritableDrops();
 
 private:
     QTemporaryDir m_config;
@@ -1061,6 +1065,118 @@ void TestWindowUi::multiFileDropsAndStaleMime()
     QVERIFY(!dropOn(dest->view()->viewport(), &nothing, Qt::MoveAction, Qt::NoModifier));
     QCOMPARE(sourceModel->rowCount(), beforeLeft);
     QCOMPARE(destModel->rowCount(), beforeRight);
+    window.close();
+}
+
+void TestWindowUi::crossFilesystemAndUnwritableDrops()
+{
+    QTemporaryDir left;
+    QVERIFY(left.isValid());
+   // /dev/shm is a tmpfs of its own here, so the two panes really are on
+    // different filesystems. Skip, don't fake it, where that is not the case.
+    QTemporaryDir right{QStringLiteral("/dev/shm/listista-XXXXXX")};
+    if (!right.isValid())
+        QSKIP("no second filesystem to drop onto");
+    struct stat leftStat
+    {
+    };
+    struct stat rightStat
+    {
+    };
+    if (::stat(QFile::encodeName(left.path()).constData(), &leftStat) != 0
+        || ::stat(QFile::encodeName(right.path()).constData(), &rightStat) != 0)
+        QSKIP("cannot stat the two temporary directories");
+    if (leftStat.st_dev == rightStat.st_dev)
+        QSKIP("the temporary directories are on the same filesystem");
+
+    QVERIFY(writeFile(left.filePath(QStringLiteral("moved.txt")), QByteArray("across")));
+    QVERIFY(writeFile(left.filePath(QStringLiteral("copied.txt")), QByteArray("across-copy")));
+
+    const QString leftUri = QUrl::fromLocalFile(left.path()).toString();
+    const QString rightUri = QUrl::fromLocalFile(right.path()).toString();
+
+    MainWindow window{leftUri};
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    dest->setUri(rightUri);
+    window.resize(900, 600);
+    window.show();
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 0, 10000);
+    QTRY_VERIFY(source->view()->viewport()->width() > 50);
+    QTRY_VERIFY(dest->view()->viewport()->width() > 50);
+
+    DirModel *sourceModel = source->model();
+    DirModel *destModel = dest->model();
+    const auto rowOf = [](DirModel *model, const QString &name) {
+        const int row = model->indexOf(name);
+        return row >= 0 ? model->index(row, 0) : QModelIndex();
+    };
+    const auto dropOn = [](QWidget *viewport, const QMimeData *mime, Qt::DropAction action) {
+        const QPoint pos = viewport->rect().center();
+        QDragEnterEvent enter(pos, Qt::MoveAction | Qt::CopyAction, mime, Qt::LeftButton,
+                              Qt::NoModifier);
+        QApplication::sendEvent(viewport, &enter);
+        QDropEvent drop(QPointF(pos), Qt::MoveAction | Qt::CopyAction, mime, Qt::LeftButton,
+                        Qt::NoModifier);
+        drop.setDropAction(action);
+        QApplication::sendEvent(viewport, &drop);
+        return drop.isAccepted();
+    };
+    const auto contents = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+
+    // A move across filesystems really moves: the rename fails and the
+    // existing copy-verify-delete move path lands it, byte for byte.
+    const QModelIndex movedRow = rowOf(sourceModel, QStringLiteral("moved.txt"));
+    QVERIFY(movedRow.isValid());
+    source->view()->selectionModel()->select(movedRow, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(movedRow);
+    std::unique_ptr<QMimeData> movedMime(sourceModel->mimeData({movedRow}));
+    QVERIFY(dropOn(dest->view()->viewport(), movedMime.get(), Qt::MoveAction));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(left.filePath(QStringLiteral("moved.txt"))), 20000);
+    QVERIFY(QFile::exists(right.filePath(QStringLiteral("moved.txt"))));
+    QCOMPARE(contents(right.filePath(QStringLiteral("moved.txt"))), QByteArray("across"));
+    QTRY_COMPARE_WITH_TIMEOUT(destModel->rowCount(), 1, 20000);
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 1, 20000);
+    QVERIFY(source->currentName() != QStringLiteral("moved.txt"));
+    QVERIFY(!source->selection().contains(QStringLiteral("moved.txt")));
+
+    // A copy across filesystems leaves the source and matches byte for byte.
+    const QModelIndex copiedRow = rowOf(sourceModel, QStringLiteral("copied.txt"));
+    QVERIFY(copiedRow.isValid());
+    source->view()->selectionModel()->select(copiedRow, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(copiedRow);
+    std::unique_ptr<QMimeData> copiedMime(sourceModel->mimeData({copiedRow}));
+    QVERIFY(dropOn(dest->view()->viewport(), copiedMime.get(), Qt::CopyAction));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(right.filePath(QStringLiteral("copied.txt"))), 20000);
+    QVERIFY(QFile::exists(left.filePath(QStringLiteral("copied.txt"))));
+    QCOMPARE(contents(right.filePath(QStringLiteral("copied.txt"))), QByteArray("across-copy"));
+    QTRY_COMPARE_WITH_TIMEOUT(destModel->rowCount(), 2, 20000);
+
+    // A destination that cannot be written refuses the drop with a visible
+    // message, keeps the source file, and leaves both listings alone.
+    if (QFileInfo(QStringLiteral("/sys")).isWritable())
+        QSKIP("no unwritable folder to drop onto");
+    dest->setUri(QStringLiteral("file:///sys"));
+    QTRY_VERIFY_WITH_TIMEOUT(destModel->rowCount() > 0, 10000);
+    const int destRowsBefore = destModel->rowCount();
+    const int sourceRowsBefore = sourceModel->rowCount();
+    const QModelIndex keptRow = rowOf(sourceModel, QStringLiteral("copied.txt"));
+    QVERIFY(keptRow.isValid());
+    source->view()->selectionModel()->select(keptRow, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(keptRow);
+    window.statusBar()->clearMessage();
+    std::unique_ptr<QMimeData> refusedMime(sourceModel->mimeData({keptRow}));
+    QVERIFY(!dropOn(dest->view()->viewport(), refusedMime.get(), Qt::MoveAction));
+    QVERIFY(QFile::exists(left.filePath(QStringLiteral("copied.txt"))));
+    QCOMPARE(sourceModel->rowCount(), sourceRowsBefore);
+    QCOMPARE(destModel->rowCount(), destRowsBefore);
+    QVERIFY(!window.statusBar()->currentMessage().isEmpty());
+    QCOMPARE(source->currentName(), QStringLiteral("copied.txt"));
+    QCOMPARE(source->selection(), QStringList{QStringLiteral("copied.txt")});
     window.close();
 }
 

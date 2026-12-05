@@ -624,6 +624,11 @@ void MainWindow::wirePanel(Panel *panel)
     connect(panel->model(), &DirModel::transferRequested, this,
             [this](const QVector<FileOps::CopyItem> &items, const QString &targetUri,
                    bool moveFiles) { runTransfer(items, targetUri, moveFiles); });
+
+    // A drop that cannot even start (an unwritable or vanished destination)
+    // says so in the status line instead of doing nothing at all.
+    connect(panel->model(), &DirModel::dropRefused, this,
+            [this](const QString &reason) { statusBar()->showMessage(reason, 6000); });
 }
 
 Panel *MainWindow::inactivePanel() const

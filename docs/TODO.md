@@ -399,6 +399,15 @@ Last updated: 2026-12-05.
   model was reset, and skips an invalid item of a mixed payload. No
   production code changed for it: the item loop and the drop-action
   handling from the previous pass already covered those cases.
+- [x] Cross-filesystem and unwritable drops: a move across filesystems
+  goes through the existing copy-verify-delete path in
+  `FileOps::moveLocalEntry()` (the rename fails with EXDEV first), a copy
+  lands byte for byte, and a drop onto an unwritable folder is refused
+  with a status-line message through `DirModel::dropRefused`, leaving the
+  source file, both listings and the selection untouched.
+  `TestWindowUi::crossFilesystemAndUnwritableDrops` uses a tmpfs
+  (`/dev/shm`) for the second filesystem and `/sys` for the unwritable
+  folder, and skips with a reason when either is unavailable.
 - [ ] Still open: a destination that exists is resolved by the modal
   conflict dialog, which cannot be driven headless.
 

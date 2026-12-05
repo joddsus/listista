@@ -354,8 +354,12 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
     if (!Vfs::isLocal(targetUri))
         return false;
     const QFileInfo targetInfo(Vfs::localPathOf(targetUri));
-    if (!targetInfo.isDir() || !targetInfo.isWritable())
+    if (!targetInfo.isDir())
         return false;
+    if (!targetInfo.isWritable()) {
+        emit dropRefused(tr("Cannot write to %1.").arg(VfsUri::redactCredentials(targetUri)));
+        return false;
+    }
 
     // A dropped image (from a browser or another application) becomes a PNG in
     // the target folder instead of being ignored.

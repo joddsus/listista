@@ -94,6 +94,9 @@ signals:
     // the model never blocks on a copy of several gigabytes.
     void transferRequested(const QVector<FileOps::CopyItem> &items, const QString &targetUri,
                            bool moveFiles);
+    // A drop that cannot be performed for a reason worth telling the user,
+    // such as a destination that cannot be written. The window shows it.
+    void dropRefused(const QString &reason);
     void sortChanged(int column, Qt::SortOrder order);
     void loadFailed(const QString &error);
 

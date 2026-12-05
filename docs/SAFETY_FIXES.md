@@ -496,3 +496,25 @@ already cover the remaining hard cases. The test now locks them in:
 
 The only failure seen while writing it was the test's own row-count
 expectation (`'dRow.isValid()' returned FALSE`), fixed in the test.
+
+## Cross-filesystem and unwritable drops (5 December 2026)
+
+Same tree: 62 test programs, 609 checks, no failures. With
+`dirmodel.h`, `dirmodel.cpp` and `mainwindow.cpp` at the previous
+commit the new test failed with
+`'!window.statusBar()->currentMessage().isEmpty()' returned FALSE. ()`
+at `test_windowui.cpp(1177)`; restored, it passes.
+
+- **An unwritable destination was refused silently.** `dropMimeData()`
+  returned false for a target that cannot be written, so the drop looked
+  like a no-op. It now emits `dropRefused(reason)` and the window shows
+  it in the status line. The source file, both listings and the source
+  selection are left as they were. **Test:**
+  `TestWindowUi::crossFilesystemAndUnwritableDrops` drops onto `/sys`.
+- **Cross-filesystem moves and copies already worked.**
+  `FileOps::moveLocalEntry()` tries `QFile::rename()` first and falls
+  back to the copy-verify-delete path on `EXDEV`, and
+  `copyRecursivelyImpl()` writes the copy; the new test proves both by
+  moving and copying between `/tmp` and a `/dev/shm` tmpfs (different
+  `st_dev`) with real drop events and compares the bytes. No production
+  change was needed for this half.

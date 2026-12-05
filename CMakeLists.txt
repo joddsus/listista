@@ -107,6 +107,14 @@ target_link_libraries(listista PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Conc
     "${ARCHIVE_LIBRARY}" "${CURL_LIBRARY}")
 target_compile_definitions(listista PRIVATE LISTISTA_VERSION="${PROJECT_VERSION}")
 
+# The window icon must be there even on a system with no icon theme or a
+# package installed outside the XDG data dirs, so embed the same icons the
+# package installs and use the resource as the primary window icon.
+qt_add_resources(listista "app-icons"
+    BASE "."
+    PREFIX "/"
+    FILES icons/listista-32.png icons/listista-48.png icons/listista-256.png)
+
 install(TARGETS listista RUNTIME DESTINATION bin)
 # A freedesktop entry belongs to Unix desktops (Linux, the BSDs); Windows and
 # macOS find the program through their own package formats. The entry's Exec and

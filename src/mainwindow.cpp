@@ -519,8 +519,6 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
                 refreshOperationsView();
             });
 
-    resize(1180, 640);
-
     newTab();
 
     m_active = m_source;
@@ -539,6 +537,12 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     buildButtonBank();
     buildMenus();
     buildPlaces();
+
+    // A first run opens at the documented size; a restored session keeps the
+    // geometry read from its own settings. The panels' width hint is wider,
+    // so size the window only after the whole workspace exists.
+    if (QSettings().value(QStringLiteral("window/geometry")).toByteArray().isEmpty())
+        resize(1180, 640);
 
     if (!QSettings().value(QStringLiteral("ui/welcomeShown"), false).toBool())
         QTimer::singleShot(400, this, &MainWindow::showWelcome);

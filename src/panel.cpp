@@ -64,6 +64,13 @@ Panel::Panel(QWidget *parent)
     m_viewStack->setCurrentWidget(m_view);
 
     m_status = new QLabel(m_frame);
+    // The status line is informational and its text grows with the folder
+    // ("12 items · 10 folders · 2 files · sort · free space"). A QLabel reports
+    // its text width as its minimum, which would make the whole window
+    // unshrinkable on a narrow screen. Ignore that hint and clip the text
+    // instead of blocking the layout.
+    m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_status->setMinimumWidth(0);
 
     m_preview = new QLabel(m_frame);
     m_preview->setAlignment(Qt::AlignCenter);

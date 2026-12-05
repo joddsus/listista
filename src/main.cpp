@@ -15,6 +15,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
+#include <QStandardPaths>
 #include <QMap>
 #include <QSettings>
 #include <QTimer>
@@ -75,6 +77,18 @@ int main(int argc, char *argv[])
     QApplication::setApplicationDisplayName(QStringLiteral("Listista"));
     QApplication::setApplicationVersion(QString::fromLatin1(LISTISTA_VERSION));
     QApplication::setDesktopFileName(QStringLiteral("listista"));
+
+    // Use the packaged icon for the window. The same icon is embedded in
+    // the binary, so a bare system with no icon theme (or a package installed
+    // outside the XDG data dirs) still gets a window icon; a theme icon is a
+    // fallback for a build that has no resources.
+    QIcon appIcon(QStringLiteral(":/icons/listista-256.png"));
+    if (appIcon.isNull() || appIcon.pixmap(32, 32).isNull())
+        appIcon = QIcon::fromTheme(QStringLiteral("listista"));
+    if (appIcon.isNull() || appIcon.pixmap(32, 32).isNull())
+        appIcon = QIcon::fromTheme(QStringLiteral("system-file-manager"));
+    if (!appIcon.isNull() && !appIcon.pixmap(32, 32).isNull())
+        QApplication::setWindowIcon(appIcon);
 
     migrateLegacySettings();
 

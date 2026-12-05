@@ -13,6 +13,19 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
 
+# Qt's QtGui still declares a link dependency on the AGL framework, which
+# Apple removed from the macOS SDK (macOS 11+). The symbol set is unused, so
+# an empty stub archive satisfies the linker on modern macOS.
+if(APPLE)
+    set(_agl_stub "${CMAKE_BINARY_DIR}/agl-stub")
+    set(_agl_fw "${_agl_stub}/AGL.framework")
+    if(NOT EXISTS "${_agl_fw}/AGL")
+        file(MAKE_DIRECTORY "${_agl_fw}")
+        execute_process(COMMAND ar rcs "${_agl_fw}/AGL" RESULT_VARIABLE _agl_rc)
+    endif()
+    add_link_options(-F${_agl_stub})
+endif()
+
 # Two C libraries carry the "everything is a folder" promise: libarchive reads
 # every archive format worth naming, libcurl speaks FTP, FTPS and SFTP.
 find_path(ARCHIVE_INCLUDE_DIR archive.h REQUIRED)

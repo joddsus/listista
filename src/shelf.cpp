@@ -111,6 +111,19 @@ QList<Entry> entriesFromMimeData(const QMimeData *data)
     return entries;
 }
 
+int addFromMimeData(Store &store, const QMimeData *data)
+{
+    const QList<Entry> entries = entriesFromMimeData(data);
+    int added = 0;
+    for (const Entry &entry : entries) {
+        if (store.contains(entry.uri))
+            continue;
+        store.add(entry);
+        ++added;
+    }
+    return added;
+}
+
 QStringList encodeEntries(const QList<Entry> &entries)
 {
     QStringList lines;

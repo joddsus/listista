@@ -349,8 +349,10 @@ Last updated: 2026-12-05.
   fixed in the process: `moverecheck.cpp` read `st.st_mtim`, which macOS
   spells `st_mtimespec`; the millisecond timestamp now comes from QFileInfo.
   FreeBSD, OpenBSD and NetBSD remain unverified.
-- [ ] Add a test seam for the Shelf drop path if the parser grows beyond the
-  current `Shelf::entriesFromMimeData` coverage.
+- [x] Add a test seam for the Shelf drop path: `Shelf::addFromMimeData(Store &,
+  const QMimeData *)` encapsulates parse + dedup + add and returns the number
+  added, so the drop path can be exercised without a real drag. Covered by
+  `tests/test_shelf.cpp::addFromMimeDataAddsAndSkipsDuplicates`.
 - [ ] Decide whether a freedesktop trash still makes sense on macOS and Windows.
   The Places sidebar only offers Trash when `~/.local/share/Trash/files` exists,
   and a delete without a usable trash goes to the recovery bin, so nothing is

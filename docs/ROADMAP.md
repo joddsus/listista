@@ -102,8 +102,15 @@ See also:
   sidebar only offers Trash when `~/.local/share/Trash/files` exists, and a
   delete without a usable trash goes to the recovery bin, so nothing is
   lost, but creating a freedesktop trash on a Mac or PC is not native.
-- **Shelf drop path** has no dedicated test seam beyond
-  `Shelf::entriesFromMimeData`.
+
+## Closed since the last roadmap update
+
+- **Shelf drop path test seam** (2026-12-05): `Shelf::addFromMimeData(Store &,
+  const QMimeData *)` encapsulates parse + dedup + add and returns the number
+  added, so the drop path can be exercised without a real drag. Covered by
+  `tests/test_shelf.cpp::addFromMimeDataAddsAndSkipsDuplicates`. The rest of
+  the drop handling (refresh, dock visibility, status message) stays in
+  `MainWindow::eventFilter` and is unchanged.
 
 ## Known blockers and environment limits
 
@@ -129,7 +136,7 @@ vertical slice with a test.
 3. Produce and verify a macOS `.dmg` (or decide to stay with `.tar.gz`).
 4. Run SMB against a real server or a local Samba container and record the
    result; drop the code if it cannot be verified.
-5. Add a test seam for the Shelf drop path.
+5. Add a test seam for the Shelf drop path. *(Done 2026-12-05.)*
 6. Drive the conflict dialog and tab restore under a real display (or a
    virtual framebuffer with fonts) and close those two open TODO items.
 7. Decide on freedesktop trash for macOS/Windows.

@@ -16,6 +16,7 @@ private slots:
     void encodeRemovesPasswords();
     void entriesFromListerDrag();
     void entriesFromExternalUrls();
+    void addFromMimeDataAddsAndSkipsDuplicates();
 };
 
 void TestShelf::addAndCount()
@@ -132,6 +133,29 @@ void TestShelf::entriesFromExternalUrls()
     QCOMPARE(entries.at(0).isDir, false);
     QCOMPARE(entries.at(1).name, QStringLiteral("report.pdf"));
     QCOMPARE(entries.at(1).uri, QStringLiteral("https://example.test/report.pdf"));
+}
+
+void TestShelf::addFromMimeDataAddsAndSkipsDuplicates()
+{
+    Shelf::Store store;
+    Shelf::Entry existing;
+    existing.uri = QStringLiteral("file:///tmp/a.txt");
+    existing.name = QStringLiteral("a.txt");
+    store.add(existing);
+
+    QMimeData mime;
+    mime.setData(QStringLiteral("application/x-lister-items"),
+                 QByteArray("f|file:///tmp/a.txt\nf|file:///tmp/b.txt"));
+
+    const int added = Shelf::addFromMimeData(store, &mime);
+    QCOMPARE(added, 1);
+    QCOMPARE(store.count(), 2);
+    QVERIFY(store.contains(QStringLiteral("file:///tmp/a.txt")));
+    QVERIFY(store.contains(QStringLiteral("file:///tmp/b.txt")));
+
+    // A null payload adds nothing and changes nothing.
+    QCOMPARE(Shelf::addFromMimeData(store, nullptr), 0);
+    QCOMPARE(store.count(), 2);
 }
 
 QTEST_MAIN(TestShelf)

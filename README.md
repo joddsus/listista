@@ -386,6 +386,17 @@ distribution's matching package or extend the list in `tools/build-qt64.sh`.
   keys are added next to the plain combos above instead of replacing them, so
   both keysets work, and a key you rebind yourself wins over the preset.
 
+## Roadmap and known gaps
+
+What is still missing, platform by platform, is recorded honestly in
+[docs/ROADMAP.md](docs/ROADMAP.md): it separates what has been built and
+verified, what is built but only cross-compiled, and what is not implemented
+yet (ARJ/CAB/LHA/RAR5 writers, SMB against a real server, macOS/Windows
+extended attributes, macOS and Windows native builds and tests, and a few
+Haiku-specific features that are out of scope). The dated work log is in
+[docs/TODO.md](docs/TODO.md) and the parity matrix against Listi is in
+[docs/PORTING.md](docs/PORTING.md).
+
 ## Credits
 
 Listi is the original project and the reference for Listista:

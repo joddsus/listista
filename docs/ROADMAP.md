@@ -1,0 +1,154 @@
+# Listista Roadmap
+
+Last updated: 2026-12-05.
+
+Listista is an alpha adaptation of an alpha application. This roadmap is
+deliberately honest: it records what has actually been built and verified,
+what is built but only verified in part, and what is missing. A menu entry
+that does nothing is worse than a missing one, so anything listed here as
+"missing" is either absent or disabled rather than half-wired.
+
+See also:
+
+- `docs/PORTING.md` — pinned Listi reference, development principles and the
+  parity matrix.
+- `docs/CAPABILITY_GAP.md` — capability gap audit against Listi 0.32.1.
+- `docs/TODO.md` — dated work log of completed and open items.
+- `docs/SAFETY_FIXES.md` — file-operation safety audit and regression tests.
+
+## Snapshot
+
+- Off-screen test suite: 60+ test programs, 600+ checks, all passing on
+  Ubuntu 24.04 amd64 with Qt 6.4.2 (GCC 13).
+- Linux `.deb` and `.tar.gz`: built, packaged, installed into a temporary
+  prefix, and run under Xvfb; the installed window opens and is viewable.
+- Windows x86_64: cross-built with MinGW-w64, started under Wine; a real
+  top-level `Listista` window is created and stays alive.
+- macOS arm64 and the BSDs: source and tests compile for the macOS target
+  on a Linux machine; no native build or CTest run has been performed.
+- SMB: code present (mkdir, rename, delete, upload), never run against a
+  real server.
+
+## Verified in this environment
+
+- Linux build, tests, packaging and installed-payload run (Ubuntu 24.04
+  amd64, Qt 6.4.2).
+- Windows cross-build and Wine run (x86_64-windows-gnu, MinGW-w64).
+- Off-screen GUI tests on the `offscreen` platform: keyboard, generated
+  menus, settings round-trip and drop paths. No dialog, menu popup or drag
+  is actually shown.
+- Remote write verification for SFTP, explicit-TLS FTPS and implicit-TLS
+  FTPS against local test servers.
+- Archive read/write for ZIP, 7z, tar (gzip/bzip2/xz/zstd/compress), ISO,
+  ar and cpio, including password retention across rebuilds.
+
+## Not verified (builds that need another machine)
+
+- **macOS native build and CTest.** The `.github/workflows/build.yml`
+  `macos` job builds with Qt 6.9.0 on `macos-latest`, but it has never been
+  run from this workspace, and the local macOS cross-configure fails because
+  there is no macOS compiler or SDK. The `Listista.app` bundle, its
+  `Info.plist` and `Listista.icns` are defined in CMake but untested on a
+  real Mac.
+- **Windows native build and CTest.** The cross-build proves the code
+  compiles and the binary runs under Wine, but the test suite has not run on
+  Windows. The CI `windows` job (MSYS2/MinGW-w64) contains a diagnostic
+  step for `test_atomicfile`, which suggests that test is known to be
+  fragile there. The vcpkg/MSVC path is written in the README but has never
+  been built.
+- **FreeBSD, OpenBSD and NetBSD.** The Unix install rules are portable and
+  the source compiles for the macOS target, but no BSD build has run. A
+  FreeBSD configure on a Linux machine fails because no FreeBSD Qt is
+  installed.
+- **Interactive GUI.** There is no display in the verification environment
+  and the off-screen capture has no fonts, so menus, tooltips and layout are
+  checked by the `WindowUi` suite and by reading code, not by eye. Several
+  items in `docs/TODO.md` are explicitly marked "still open" because they
+  need a modal dialog that cannot be driven headless (conflict dialog,
+  multi-tab session restore scroll/selection/filter).
+
+## Not implemented (parity and feature gaps)
+
+- **Haiku-only features are out of scope.** BFS attributes / Tracker
+  metadata, saved versions, automatic folder history, working sets and
+  icon-lookup device-open avoidance are Haiku-specific and are not planned
+  for the Qt port.
+- **Archive writers for ARJ, CAB, LHA and RAR5.** libarchive can read them
+  but has no writers; Listista writes archives only through libarchive, so
+  creation is refused with a clear message rather than producing a
+  mislabelled archive. Split sets (`.z01`...`.zip`, `.001`...) are
+  intentionally read-only so the parts are never flattened.
+- **SMB against a real server.** The write code (mkdir, rename, delete,
+  upload) exists and mirrors the FTP/SFTP path, but `libsmbclient` is
+  optional and no SMB server or credentials exist in the build environment,
+  so it has never been run.
+- **macOS and Windows extended attributes.** xattrs are preserved on Linux
+  (`user.*` namespace). macOS keeps attributes in the system namespace and
+  Windows has none, so copies there preserve modes and timestamps only.
+- **Per-panel shell is a command field, not a terminal.** Full-screen
+  terminal programs are not supported because there is no pseudo-terminal.
+- **Preferences dialog edits one key per command.** A command with two
+  built-in keys (Up, Redo) replaces both with the single typed key, and no
+  warning is given when a key is assigned to a second command in the same
+  pass.
+- **Multi-tab session restore** remembers folders and the active side but not
+  each tab's scroll position, selection or filter.
+- **macOS packaging** ships a `.tar.gz` containing `Listista.app`; no `.dmg`
+  is produced.
+- **Windows packaging** ships `bin/listista.exe`, `listista.ico`, LICENSE and
+  README, but not the Qt runtime. A Windows user needs Qt installed or a
+  `windeployqt` step that is not yet in the build.
+- **Freedesktop trash on macOS and Windows** is undecided: the Places
+  sidebar only offers Trash when `~/.local/share/Trash/files` exists, and a
+  delete without a usable trash goes to the recovery bin, so nothing is
+  lost, but creating a freedesktop trash on a Mac or PC is not native.
+- **Shelf drop path** has no dedicated test seam beyond
+  `Shelf::entriesFromMimeData`.
+
+## Known blockers and environment limits
+
+- `libsmbclient` is not available in conda-forge and root was not available
+  to install it, so SMB cannot be tested here.
+- `gtk-update-icon-cache` and `update-desktop-database` are not installed in
+  the container; the package's postinst guards them with `command -v`, so
+  the installed icon cache is not refreshed automatically.
+- macOS CI uses Qt 6.9.0 while the documented minimum is 6.4.2; the
+  minimum-version build is only exercised on Linux.
+- Wayland needs a Qt built with the wayland platform plugin, or
+  `QT_QPA_PLATFORM=xcb` under XWayland.
+
+## Near-term (next slices)
+
+These are candidates, not a committed schedule. Each is small enough to be a
+vertical slice with a test.
+
+1. Run the Windows and macOS CI jobs and fix whatever fails; record the
+   results here. This is the single biggest honesty gap today.
+2. Add a `windeployqt` step to the Windows packaging so the zip is
+   self-contained, or document the Qt runtime requirement prominently.
+3. Produce and verify a macOS `.dmg` (or decide to stay with `.tar.gz`).
+4. Run SMB against a real server or a local Samba container and record the
+   result; drop the code if it cannot be verified.
+5. Add a test seam for the Shelf drop path.
+6. Drive the conflict dialog and tab restore under a real display (or a
+   virtual framebuffer with fonts) and close those two open TODO items.
+7. Decide on freedesktop trash for macOS/Windows.
+
+## Non-goals
+
+- Haiku native application (Listi is the native Haiku application; Listista
+  does not target Haiku).
+- BFS attributes / Tracker metadata.
+- Replacing Listi's BeAPI UI; Listista reimplements the interaction with
+  Qt widgets.
+- Sharing Listi's settings file format; Listista uses INI.
+- Shipping a pseudo-terminal in the per-panel shell.
+
+## How to read status claims
+
+- "Verified" means built and exercised on the named platform with the named
+  Qt version, including tests where applicable.
+- "Cross-compiled" means the sources and tests compile for the target on a
+  Linux machine; it says nothing about runtime behaviour.
+- "Code present" means the implementation exists but has not been run.
+- Nothing here claims a feature works on a platform it has not been run on.

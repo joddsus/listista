@@ -35,4 +35,19 @@ bool isValidUtf8(const QByteArray &bytes);
 // Returns an empty string when neither decoding is allowed.
 QString decodeText(const QByteArray &bytes, bool latin1Fallback, bool *usedFallback = nullptr);
 
+// The encoding a text file uses, as far as Listista can tell: anything that is
+// not valid UTF-8 is treated as Latin-1, the other encoding a text file is
+// commonly written in. An editor writes a file back in the encoding it read.
+enum class Encoding {
+    Utf8,
+    Latin1,
+};
+
+Encoding detectEncoding(const QByteArray &bytes);
+
+// Encodes text back into `encoding`. `lossless` is false when the text holds
+// characters that encoding cannot represent, so the caller refuses the write
+// instead of storing question marks in the file.
+QByteArray encodeText(const QString &text, Encoding encoding, bool *lossless = nullptr);
+
 } // namespace TextDiff

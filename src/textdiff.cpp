@@ -231,4 +231,25 @@ QString unifiedDiff(const QString &oldText, const QString &newText, int context)
     return unifiedDiff(oldText.split(QLatin1Char('\n')), newText.split(QLatin1Char('\n')), context);
 }
 
+Encoding detectEncoding(const QByteArray &bytes)
+{
+    return isValidUtf8(bytes) ? Encoding::Utf8 : Encoding::Latin1;
+}
+
+QByteArray encodeText(const QString &text, Encoding encoding, bool *lossless)
+{
+    if (encoding == Encoding::Utf8) {
+        if (lossless)
+            *lossless = true;
+        return text.toUtf8();
+    }
+
+    const QByteArray bytes = text.toLatin1();
+    // toLatin1() turns every character it cannot hold into '?', so a round trip
+    // is what tells a lossless write from a lossy one.
+    if (lossless)
+        *lossless = (QString::fromLatin1(bytes) == text);
+    return bytes;
+}
+
 } // namespace TextDiff

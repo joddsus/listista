@@ -704,7 +704,10 @@ void MainWindow::newTab(const QString &sourceUri)
     tab.source = source;
     tab.dest = dest;
     tab.page = page;
-    tab.active = source;
+    // A new tab opens on the side the user was working in. In Einn and Askr
+    // only the active panel is visible, so always choosing the source would
+    // switch the view to the other panel.
+    tab.active = (m_active && m_active == m_dest) ? dest : source;
     m_tabs.append(tab);
 
     wirePanel(source);
@@ -750,7 +753,9 @@ void MainWindow::updateTabTitle(int index)
 
     m_tabWidget->setTabText(
         index, m_tabWidget->fontMetrics().elidedText(title, Qt::ElideMiddle, 180));
-    m_tabWidget->setTabToolTip(index, panel->uri());
+    // A tooltip is display text like the address bar, so a server password
+    // must never show up in it.
+    m_tabWidget->setTabToolTip(index, VfsUri::redactCredentials(panel->uri()));
 }
 
 void MainWindow::closeTab(int index)
@@ -945,6 +950,9 @@ void MainWindow::viewFiles(bool edit)
         bool readable = false;
         QDateTime diskModified;
         qint64 diskSize = -1;
+        // The text is written back in the encoding it was read in: saving a
+        // Latin-1 file as UTF-8 silently rewrites every accented character.
+        TextDiff::Encoding encoding = TextDiff::Encoding::Utf8;
         if (Vfs::isLocal(uri)) {
             const QString path = Vfs::localPathOf(uri);
             QFile f(path);
@@ -955,8 +963,11 @@ void MainWindow::viewFiles(bool edit)
             const bool special = localInfo.exists() && !localInfo.isFile()
                 && !localInfo.isDir() && !localInfo.isSymLink();
             if (!special && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                content = QString::fromUtf8(f.readAll());
+                const QByteArray raw = f.readAll();
                 f.close();
+                bool latin1 = false;
+                content = TextDiff::decodeText(raw, true, &latin1);
+                encoding = latin1 ? TextDiff::Encoding::Latin1 : TextDiff::Encoding::Utf8;
                 readable = true;
                 diskModified = QFileInfo(path).lastModified();
                 diskSize = QFileInfo(path).size();
@@ -970,8 +981,11 @@ void MainWindow::viewFiles(bool edit)
             }
             QFile f(tempPath);
             if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                content = QString::fromUtf8(f.readAll());
+                const QByteArray raw = f.readAll();
                 f.close();
+                bool latin1 = false;
+                content = TextDiff::decodeText(raw, true, &latin1);
+                encoding = latin1 ? TextDiff::Encoding::Latin1 : TextDiff::Encoding::Utf8;
                 readable = true;
             }
             needUpload = Vfs::instance().writable(VfsUri::parentUri(uri));
@@ -988,7 +1002,12 @@ void MainWindow::viewFiles(bool edit)
         // Saving stays open on failure: the text the user typed is never
         // thrown away because a write, an upload or a replaced-on-disk check
         // went wrong.
-        const bool canSave = edit && (Vfs::isLocal(uri) || needUpload);
+        // A local file the user cannot write is viewed, not saved: replacing
+        // it through a rename would quietly bypass its mode.
+        const bool writable = Vfs::isLocal(uri)
+            ? QFileInfo(Vfs::localPathOf(uri)).isWritable()
+            : needUpload;
+        const bool canSave = edit && writable;
         bool saved = false;
         while (!saved) {
             QDialog dialog(this);
@@ -1000,8 +1019,8 @@ void MainWindow::viewFiles(bool edit)
             editor->setReadOnly(!canSave);
             layout->addWidget(editor);
             if (edit && !canSave) {
-                auto *note = new QLabel(tr("This location is read-only; the text can be viewed "
-                                          "only."),
+                auto *note = new QLabel(tr("This file or location is read-only, so the text "
+                                          "can be viewed only."),
                                         &dialog);
                 note->setWordWrap(true);
                 layout->addWidget(note);
@@ -1020,7 +1039,20 @@ void MainWindow::viewFiles(bool edit)
             if (dialog.exec() != QDialog::Accepted || !canSave)
                 break;
 
-            const QByteArray newData = editor->toPlainText().toUtf8();
+            // Write the text back in the file's own encoding. Text that the
+            // encoding cannot hold (an emoji in a Latin-1 file) is refused
+            // instead of being replaced with question marks.
+            bool lossless = false;
+            const QByteArray newData = TextDiff::encodeText(editor->toPlainText(), encoding,
+                                                            &lossless);
+            if (!lossless) {
+                QMessageBox::warning(this, tr("Save"),
+                                     tr("%1 is not UTF-8, and the text now has characters "
+                                        "it cannot hold. Nothing was saved.")
+                                         .arg(name));
+                content = editor->toPlainText();
+                continue;
+            }
 
             if (Vfs::isLocal(uri)) {
                 const QString path = Vfs::localPathOf(uri);
@@ -1177,7 +1209,15 @@ void MainWindow::findFiles()
                 ++i;
         }
         list.append(map);
-        settings.setValue(QStringLiteral("search/saved"), list);
+        // Through the validated writer, like every other write the window
+        // makes: an unreadable settings file must not be replaced.
+        QMap<QString, QVariant> updates;
+        updates.insert(QStringLiteral("search/saved"), list);
+        QString saveError;
+        if (!SettingsSafety::updateSettings(settings.fileName(), updates, &saveError)) {
+            QMessageBox::warning(&criteria, tr("Save search"), saveError);
+            return;
+        }
         loadSavedList();
         const int idx = savedCombo->findText(name.trimmed());
         if (idx >= 0)
@@ -1217,11 +1257,28 @@ void MainWindow::findFiles()
 
     const QString needle = nameEdit->text().trimmed();
     const QString ext = extEdit->text().trimmed();
-    const qint64 minBytes = minSize->text().trimmed().isEmpty() ? 0
-        : minSize->text().trimmed().toLongLong() * 1024;
-    const qint64 maxBytes = maxSize->text().trimmed().isEmpty() ? -1
-        : maxSize->text().trimmed().toLongLong() * 1024;
-    const int days = daysEdit->text().trimmed().isEmpty() ? -1 : daysEdit->text().trimmed().toInt();
+
+    // A size that is not a number used to become a bound of zero, so "max size
+    // abc" quietly searched for empty files only. Every bound is validated
+    // before the search starts instead.
+    const QString minText = minSize->text().trimmed();
+    const QString maxText = maxSize->text().trimmed();
+    const QString daysText = daysEdit->text().trimmed();
+    bool minOk = true;
+    bool maxOk = true;
+    bool daysOk = true;
+    const qint64 minKb = minText.isEmpty() ? 0 : minText.toLongLong(&minOk);
+    const qint64 maxKb = maxText.isEmpty() ? -1 : maxText.toLongLong(&maxOk);
+    const int dayCount = daysText.isEmpty() ? -1 : daysText.toInt(&daysOk);
+    if (!minOk || !maxOk || !daysOk || minKb < 0 || maxKb < -1 || dayCount < -1) {
+        QMessageBox::information(&criteria, tr("Find files"),
+                                 tr("The size fields take a number of kB and the age field a "
+                                    "number of days."));
+        return;
+    }
+    const qint64 minBytes = minKb * 1024;
+    const qint64 maxBytes = maxKb < 0 ? -1 : maxKb * 1024;
+    const int days = dayCount;
     const QDateTime cutoff = days > 0 ? QDateTime::currentDateTime().addDays(-days) : QDateTime();
 
     const QString root = localRoot ? Vfs::localPathOf(panel->uri()) : panel->uri();
@@ -5153,8 +5210,11 @@ Workspace MainWindow::loadWorkspace() const
     // Numeric ids are the stable on-disk form; the ASCII id is easier to read
     // and is what a newer build writes beside it.
     if (settings.contains(QStringLiteral("workspace/current"))) {
-        const int stored = settings.value(QStringLiteral("workspace/current")).toInt();
-        if (stored >= 0 && stored <= 3)
+        // A value that is not a number is not workspace 0: fall through to
+        // the readable id instead of opening the wrong layout.
+        bool ok = false;
+        const int stored = settings.value(QStringLiteral("workspace/current")).toInt(&ok);
+        if (ok && stored >= 0 && stored <= 3)
             return static_cast<Workspace>(stored);
     }
 
@@ -5210,7 +5270,7 @@ void MainWindow::refreshShelfView()
         auto *item = new QListWidgetItem(entry.name, m_shelfList);
         item->setData(Qt::UserRole, entry.uri);
         item->setData(Qt::UserRole + 1, entry.isDir);
-        item->setToolTip(entry.uri);
+        item->setToolTip(VfsUri::redactCredentials(entry.uri));
     }
 }
 
@@ -5646,15 +5706,24 @@ void MainWindow::loadBindings()
         {QStringLiteral("view.commander"), QStringLiteral("view.tviskipt")},
         {QStringLiteral("view.workbench"), QStringLiteral("view.smidja")},
     };
+    QHash<QString, QString> keymap;
     for (const QString &key : settings.allKeys()) {
-        if (key.startsWith(QStringLiteral("keymap/"))) {
-            const QString id = key.mid(7);
-            const QString target = legacyWorkspaceCommands.value(id, id);
-            // If both the old and the new id are present, the new one wins.
-            if (target != id && overrides.contains(target))
-                continue;
-            overrides.insert(target, settings.value(key).toString());
-        }
+        if (key.startsWith(QStringLiteral("keymap/")))
+            keymap.insert(key.mid(7), settings.value(key).toString());
+    }
+    // First the ids the current build knows, then the old workspace aliases.
+    // Relying on the order of allKeys() made the old id win whenever the file
+    // listed it after the new one, which is the sorted order of the INI file.
+    for (auto it = keymap.constBegin(); it != keymap.constEnd(); ++it) {
+        if (legacyWorkspaceCommands.contains(it.key()))
+            continue;
+        overrides.insert(it.key(), it.value());
+    }
+    for (auto it = keymap.constBegin(); it != keymap.constEnd(); ++it) {
+        const QString target = legacyWorkspaceCommands.value(it.key(), it.key());
+        if (target == it.key() || overrides.contains(target))
+            continue;
+        overrides.insert(target, it.value());
     }
 
     for (const Command &command : registry.all()) {

@@ -61,6 +61,31 @@ private slots:
         QVERIFY(!diff.error.isEmpty());
         QVERIFY(diff.text.isEmpty());
     }
+
+    void latin1IsKeptForTheEditor()
+    {
+        const QByteArray latin1("caf\xe9");
+        QVERIFY(TextDiff::detectEncoding(latin1) == TextDiff::Encoding::Latin1);
+        QVERIFY(TextDiff::detectEncoding(QByteArray("caf\xc3\xa9"))
+                == TextDiff::Encoding::Utf8);
+        QVERIFY(TextDiff::detectEncoding(QByteArray("plain")) == TextDiff::Encoding::Utf8);
+
+        bool lossless = false;
+        QCOMPARE(TextDiff::encodeText(QString::fromUtf8("caf\xc3\xa9"),
+                                      TextDiff::Encoding::Latin1, &lossless),
+                 latin1);
+        QVERIFY(lossless);
+
+        // A character Latin-1 cannot hold is refused instead of becoming '?'.
+        TextDiff::encodeText(QString::fromUtf8("caf\xc3\xa9 \xe2\x98\x95"),
+                             TextDiff::Encoding::Latin1, &lossless);
+        QVERIFY(!lossless);
+
+        // UTF-8 holds everything, so its write is always lossless.
+        TextDiff::encodeText(QString::fromUtf8("caf\xc3\xa9 \xe2\x98\x95"),
+                             TextDiff::Encoding::Utf8, &lossless);
+        QVERIFY(lossless);
+    }
 };
 
 QTEST_MAIN(TestTextDiff)

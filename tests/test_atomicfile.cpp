@@ -35,6 +35,7 @@ private slots:
     void publishRefusesDirectoryTarget();
     void writeReplacesAndKeepsPermissions();
     void writeFailureKeepsOriginal();
+    void writeThroughSymlinkKeepsTheLink();
 };
 
 void TestAtomicFile::publishReplacesExisting()
@@ -113,6 +114,32 @@ void TestAtomicFile::writeFailureKeepsOriginal()
     QVERIFY(!AtomicFile::write(target, QByteArray("data"), &error));
     QVERIFY(!error.isEmpty());
     QVERIFY(QDir(target).exists());
+}
+
+void TestAtomicFile::writeThroughSymlinkKeepsTheLink()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString real = tmp.path() + QStringLiteral("/real.txt");
+    write(real, "old");
+    const QString link = tmp.path() + QStringLiteral("/link.txt");
+    QVERIFY(QFile::link(real, link));
+
+    QString error;
+    QVERIFY(AtomicFile::write(link, QByteArray("new"), &error));
+    QVERIFY(error.isEmpty());
+
+    // Writing through a link replaces the file it names and keeps the link.
+    QVERIFY(QFileInfo(link).isSymLink());
+    QCOMPARE(read(real), QByteArray("new"));
+    QCOMPARE(read(link), QByteArray("new"));
+
+    // A dangling link has no file to write, and is not replaced either.
+    const QString dangling = tmp.path() + QStringLiteral("/dangling.txt");
+    QVERIFY(QFile::link(tmp.path() + QStringLiteral("/nowhere.txt"), dangling));
+    QVERIFY(!AtomicFile::write(dangling, QByteArray("x"), &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(QFileInfo(dangling).isSymLink());
 }
 
 QTEST_MAIN(TestAtomicFile)

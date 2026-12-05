@@ -100,7 +100,20 @@ bool publish(const QString &staged, const QString &target, QString *error)
 
 bool write(const QString &target, const QByteArray &data, QString *error)
 {
-    const QString staged = stagingPath(target, QStringLiteral("save"));
+    // Writing through a symlink replaces the file it names, not the link: a
+    // dot-file setup keeps its links, and the editor's Save must not turn a
+    // link into an ordinary file.
+    QString destination = target;
+    if (QFileInfo(target).isSymLink()) {
+        destination = QFileInfo(target).canonicalFilePath();
+        if (destination.isEmpty()) {
+            if (error)
+                *error = QObject::tr("%1 points at a file that is not there").arg(target);
+            return false;
+        }
+    }
+
+    const QString staged = stagingPath(destination, QStringLiteral("save"));
     QFile out(staged);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (error)
@@ -126,11 +139,11 @@ bool write(const QString &target, const QByteArray &data, QString *error)
     }
 
     // Keep the mode of the file being replaced; a fresh file keeps the umask.
-    const QFileInfo existing(target);
+    const QFileInfo existing(destination);
     if (existing.exists() && !existing.isSymLink())
         QFile::setPermissions(staged, existing.permissions());
 
-    if (!publish(staged, target, error)) {
+    if (!publish(staged, destination, error)) {
         QFile::remove(staged);
         return false;
     }

@@ -40,6 +40,39 @@ Last updated: 2026-12-05.
 - [x] Rename the hidden-files command to "Show or hide hidden entries": the
   View menu item said "Show hidden" while it was hiding them.
 
+## Interactive UI bug hunt, second pass (5 December 2026)
+
+- [x] A new tab no longer forces the left panel active: Einn and Askr show
+  only the active panel, so opening a tab while the right side was active hid
+  the folder the user was working in. `Tab::active` follows the active side.
+  `TestWindowUi::newTabKeepsTheActiveSide` fails without the fix.
+- [x] A `workspace/current` that is not a number falls back to
+  `workspace/id` instead of opening Tvískipt.
+  `TestWindowUi::unreadableWorkspaceFallsBackToTheId` fails without it.
+- [x] Saving through a symlink writes the file the link names instead of
+  replacing the link with a regular file (the editor and dot-file
+  configurations). A dangling link is refused and kept.
+  `TestAtomicFile::writeThroughSymlinkKeepsTheLink` fails without it.
+- [x] The editor reads and writes a file in its own encoding: a Latin-1 file
+  is no longer shown as U+FFFD and rewritten as UTF-8, and text the encoding
+  cannot hold is refused instead of being stored as `?`
+  (`TextDiff::detectEncoding`/`encodeText`,
+  `TestTextDiff::latin1IsKeptForTheEditor`). The Save wiring itself is by
+  inspection only, because the editor is a modal dialog.
+- [x] A tab tooltip and a Shelf tooltip redact a server password, as the
+  address bar and saved Shelf collections already did.
+- [x] The editor views a local file the user cannot write, instead of
+  offering a Save that replaces it through a rename.
+- [x] "Find files" refuses a size or age field that is not a number: "max
+  size abc" used to become a bound of zero and searched empty files only.
+- [x] Saving a search goes through `SettingsSafety::updateSettings`, like
+  every other write the window makes.
+- [x] The keymap's legacy alias no longer depends on the order of
+  `QSettings::allKeys()`: the current id wins explicitly. The INI backend
+  happens to list the old id after the new one, so the old code was only
+  accidentally right and this is hardening, not a reproduced defect;
+  `TestWindowUi::legacyKeymapDoesNotOverrideTheNewId` covers the rule.
+
 ## Bug hunt on Linux (5 December 2026)
 
 - [x] Run the three window tests that have no `QT_QPA_PLATFORM` setting

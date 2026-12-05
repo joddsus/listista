@@ -9,6 +9,7 @@
 #include <QMimeData>
 #include <QSettings>
 #include <QShortcut>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -46,6 +47,9 @@ private slots:
     void tabKeyIsNotStolenFromTextFields();
     void menuActionsNameTheirKey();
     void droppedFolderSymlinkStaysALink();
+    void newTabKeepsTheActiveSide();
+    void unreadableWorkspaceFallsBackToTheId();
+    void legacyKeymapDoesNotOverrideTheNewId();
     void firstRunSavesTheSession();
 
 private:
@@ -177,6 +181,59 @@ void TestWindowUi::droppedFolderSymlinkStaysALink()
     QVERIFY(!move);
 }
 
+void TestWindowUi::newTabKeepsTheActiveSide()
+{
+    MainWindow window{QString()};
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+    window.setActivePanel(window.destPanel());
+
+    // A new tab used to force the left panel active: in Einn and Askr only
+    // the active panel is visible, so the user's panel disappeared.
+    CommandContext context;
+    CommandRegistry::instance().run(QStringLiteral("tab.new"), context);
+    QCOMPARE(window.activePanel(), window.destPanel());
+
+    QTabWidget *tabs = window.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QCOMPARE(tabs->count(), 2);
+    window.close();
+}
+
+void TestWindowUi::unreadableWorkspaceFallsBackToTheId()
+{
+    QSettings settings;
+    // A workspace value that is not a number is not workspace 0; the readable
+    // id decides instead of opening the default two-panel layout.
+    settings.setValue(QStringLiteral("workspace/current"), QStringLiteral("smidja"));
+    settings.setValue(QStringLiteral("workspace/id"), QStringLiteral("einn"));
+    settings.sync();
+
+    MainWindow window{QString()};
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+    // Einn shows one panel, so the destination panel is explicitly hidden.
+    QVERIFY(window.destPanel()->isHidden());
+    window.close();
+}
+
+void TestWindowUi::legacyKeymapDoesNotOverrideTheNewId()
+{
+    QSettings settings;
+    // An upgraded configuration holds both the old workspace command id and
+    // the new one; the new key must win whatever order the file lists them
+    // in, and the INI file lists the old one last.
+    settings.setValue(QStringLiteral("keymap/view.simple"), QStringLiteral("F8"));
+    settings.setValue(QStringLiteral("keymap/view.einn"), QStringLiteral("F9"));
+    settings.sync();
+
+    MainWindow window{QString()};
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+
+    CommandRegistry &registry = CommandRegistry::instance();
+    QCOMPARE(registry.shortcutsFor(QStringLiteral("view.einn")),
+             QStringList{QStringLiteral("F9")});
+    window.close();
+}
+
 void TestWindowUi::firstRunSavesTheSession()
 {
     // A first launch has no configuration folder at all. The window used to
@@ -199,6 +256,9 @@ void TestWindowUi::firstRunSavesTheSession()
     QVERIFY2(QFileInfo::exists(path), qPrintable(path));
     QSettings saved(path, QSettings::IniFormat);
     QCOMPARE(saved.value(QStringLiteral("startup/source")).toString(), m_sourceUri);
+
+    // Leave the suite's own configuration path in place for the next test.
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_config.path());
 }
 
 QTEST_MAIN(TestWindowUi)

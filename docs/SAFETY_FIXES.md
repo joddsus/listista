@@ -204,6 +204,52 @@ layer; the settings rules are covered by `tests/test_settingsafety.cpp`.
   `QFileInfo::isDir()`, which follows the link; the drop now keeps it a
   link. **Test:** `TestWindowUi::droppedFolderSymlinkStaysALink`.
 
+### Second pass, same day
+
+Rechecked on the same tree: 61 test programs, 578 checks, no failures.
+
+- **A new tab hid the panel the user was working in.** `newTab()` set
+  `tab.active = source`, and `switchTab()` then activated the left panel; in
+  Einn and Askr only the active panel is visible. `Tab::active` now follows
+  the side that was active. **Test:** `TestWindowUi::newTabKeepsTheActiveSide`
+  (it fails against the previous code: the active panel came back as the
+  source one).
+- **A workspace value that is not a number opened Tvískipt.**
+  `loadWorkspace()` accepted `workspace/current` through `toInt()` without
+  checking `ok`, so `smidja` became workspace 0 and the readable
+  `workspace/id` was never read. **Test:**
+  `TestWindowUi::unreadableWorkspaceFallsBackToTheId` (fails before: the
+  destination panel stayed visible).
+- **Saving through a symlink destroyed the link.** `AtomicFile::write()`
+  staged next to the link and `rename()`d over it, so editing a symlinked
+  file left a regular file and the real file unchanged. It now resolves the
+  link and publishes next to the file it names; a dangling link is refused
+  and left alone. **Test:**
+  `TestAtomicFile::writeThroughSymlinkKeepsTheLink` (fails before: the link
+  was no longer a symlink).
+- **The editor rewrote every non-UTF-8 file.** `viewFiles` decoded with
+  `QString::fromUtf8` and saved `toPlainText().toUtf8()`, so a Latin-1 file
+  showed U+FFFD and Save rewrote it as UTF-8 even with no edit. It now reads
+  and writes in the file's own encoding and refuses a save that would lose
+  characters. **Test:** `TestTextDiff::latin1IsKeptForTheEditor` covers the
+  new helpers; the dialog wiring is by inspection only (modal).
+- **A tab tooltip and a Shelf tooltip showed a server password.** They now
+  use `VfsUri::redactCredentials`, like the address bar, whose rule has its
+  own test.
+- **A local read-only file offered a Save** that replaced it through a
+  rename; it is viewed now. The note no longer says the location is
+  read-only when only the file is.
+- **"Find files" turned a text size into a bound of zero:** "max size abc"
+  became 0 bytes and searched empty files only. Every size and age field is
+  validated before the search starts. Not testable off-screen (modal).
+- **Saving a search bypassed the validated writer**; it now uses
+  `SettingsSafety::updateSettings` like the other window writes.
+- **The legacy keymap alias was resolved in the order `allKeys()` returned.**
+  The INI backend lists keys sorted, which happened to put the new id first,
+  so no wrong key was reproduced; the rule is now explicit (the current id
+  wins) and covered by `TestWindowUi::legacyKeymapDoesNotOverrideTheNewId` as
+  hardening.
+
 ## Follow-up: Linux bug hunt (5 December 2026)
 
 Rechecked on the same tree: 60 test programs, 565 checks, no failures. Each

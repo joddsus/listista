@@ -518,3 +518,26 @@ at `test_windowui.cpp(1177)`; restored, it passes.
   moving and copying between `/tmp` and a `/dev/shm` tmpfs (different
   `st_dev`) with real drop events and compares the bytes. No production
   change was needed for this half.
+
+## A read-only copy refuses in the status line (5 December 2026)
+
+Same tree: 62 test programs, 610 checks, no failures. With only
+`src/mainwindow.cpp` at the previous commit the new test failed with
+`Actual   (window.statusBar()->currentMessage()) : "Copying 1 item to /sys"`
+against `Expected (DirModel::refusalMessage(dest->uri())) :
+"Cannot write to file:///sys."` at `test_windowui.cpp(1215)`; restored, it
+passes.
+
+- **F5 and "Copy here" answered a read-only destination with a modal
+  box.** `runTransfer()` used `QMessageBox::information`, which blocks the
+  whole window and cannot be dismissed from a queued job. It now refuses in
+  the status line with `DirModel::refusalMessage()`, the very words a drop
+  gets, so the drop and the key press read alike.
+- **The local check now matches the drop's.** `Vfs::writable()` asks the
+  backend, and `LocalBackend::writable()` is always true, so a read-only
+  local folder was never refused: the copy was attempted and failed.
+  `runTransfer()` now uses `QFileInfo::isWritable()` for a local
+  destination, the same test `dropMimeData()` makes. **Test:**
+  `TestWindowUi::readOnlyCopyIsRefusedInTheStatusLine` selects a file,
+  copies into `/sys` and compares the status line with the drop's message,
+  then checks the source file and both listings are untouched.

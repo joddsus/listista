@@ -4661,10 +4661,15 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
         return;
     }
 
-    if (!Vfs::instance().writable(targetUri)) {
-        QMessageBox::information(this, tr("Read-only"),
-                                 tr("Cannot write to %1 yet. Choose a writable folder.")
-                                     .arg(Panel::displayFor(targetUri)));
+    // A local folder is writable for the backend whatever its mode, so a
+    // local destination is checked the way a drop checks it. A queued job
+    // cannot dismiss a modal box, so the refusal is the status-line message a
+    // drop gets instead.
+    const bool writable = Vfs::isLocal(targetUri)
+        ? QFileInfo(Vfs::localPathOf(targetUri)).isWritable()
+        : Vfs::instance().writable(targetUri);
+    if (!writable) {
+        statusBar()->showMessage(DirModel::refusalMessage(targetUri), 6000);
         return;
     }
 

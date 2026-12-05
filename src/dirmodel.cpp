@@ -333,6 +333,11 @@ Qt::ItemFlags DirModel::flags(const QModelIndex &index) const
     return base;
 }
 
+QString DirModel::refusalMessage(const QString &targetUri)
+{
+    return tr("Cannot write to %1.").arg(VfsUri::redactCredentials(targetUri));
+}
+
 bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int row, int column,
                             const QModelIndex &parent)
 {
@@ -357,7 +362,7 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
     if (!targetInfo.isDir())
         return false;
     if (!targetInfo.isWritable()) {
-        emit dropRefused(tr("Cannot write to %1.").arg(VfsUri::redactCredentials(targetUri)));
+        emit dropRefused(refusalMessage(targetUri));
         return false;
     }
 

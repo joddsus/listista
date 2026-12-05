@@ -81,6 +81,10 @@ public:
                       const QModelIndex &parent) override;
     Qt::ItemFlags flags(const QModelIndex &index) const override;
 
+    // The message for a destination that cannot be written. A drop and the
+    // F5/copy command both say it in the status line, so they read alike.
+    static QString refusalMessage(const QString &targetUri);
+
     QString lastError() const { return m_lastError; }
 
 signals:

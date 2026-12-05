@@ -37,6 +37,9 @@ Last updated: 2026-12-05.
 - [x] Keep a dropped symlink to a folder a link: `DirModel::dropMimeData`
   used `QFileInfo::isDir()`, which follows the link, so dropping one copied
   the whole tree instead of the link.
+- [x] Refuse an F5/"Copy here" into a read-only folder in the status line
+  with the drop's message, instead of blocking the window with a modal box,
+  and check a local destination the way a drop does.
 - [x] Rename the hidden-files command to "Show or hide hidden entries": the
   View menu item said "Show hidden" while it was hiding them.
 

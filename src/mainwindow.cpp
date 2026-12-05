@@ -5041,6 +5041,7 @@ void MainWindow::buildMenus()
                                                  ? command.title
                                                  : command.title + QLatin1Char('\t')
                                                        + shortcut);
+            action->setData(command.id);
             connect(action, &QAction::triggered, this, [this, id = command.id]() {
                 CommandContext context;
                 context.sourcePath = m_source->uri();
@@ -5049,6 +5050,13 @@ void MainWindow::buildMenus()
                 CommandRegistry::instance().run(id, context);
             });
         }
+
+        // The menu bar is built once, so its actions would keep the state
+        // they had when it was built. Refreshing on open keeps a toggle's
+        // check and a selection command's enablement current, the way a
+        // context menu that is built per open already is.
+        connect(menu, &QMenu::aboutToShow, this, [this, menu]() { refreshMenuState(menu); });
+        refreshMenuState(menu);
     }
 
     QMenu *help = menuBar()->addMenu(tr("Help"));
@@ -5336,6 +5344,90 @@ void MainWindow::persistViewToggle(const QString &key, bool visible)
         qWarning("Listista: could not save the view layout: %s", qPrintable(error));
 }
 
+MainWindow::ActionRequirement MainWindow::requirementFor(const QString &commandId)
+{
+    // Only the file context menu is checked here: a command in it acts on
+    // the selected entries unless it is one of the commands that work on the
+    // folder itself, and a command outside it never needs a selection.
+    if (!fileContextMenu().contains(commandId))
+        return ActionRequirement::None;
+    if (commandId == QLatin1String("tab.openFolder")
+        || commandId == QLatin1String("file.clipboardPaste")
+        || commandId == QLatin1String("file.clipboardToFile")) {
+        return ActionRequirement::None;
+    }
+    // "Export file list" writes the whole visible listing when nothing is
+    // selected; it needs rows, not a selection.
+    if (commandId == QLatin1String("file.exportList"))
+        return ActionRequirement::Rows;
+    return ActionRequirement::Selection;
+}
+
+bool MainWindow::commandIsToggle(const QString &commandId)
+{
+    static const QStringList ids = {
+        QStringLiteral("lister.toggleHidden"),   QStringLiteral("view.togglePlaces"),
+        QStringLiteral("view.toggleFolderTree"), QStringLiteral("view.showShelf"),
+        QStringLiteral("view.toggleOperations"), QStringLiteral("view.toggleShell"),
+    };
+    return ids.contains(commandId);
+}
+
+bool MainWindow::commandIsOn(const QString &commandId, Panel *panel) const
+{
+    if (commandId == QLatin1String("lister.toggleHidden"))
+        return panel && panel->model()->showHidden();
+    if (commandId == QLatin1String("view.togglePlaces"))
+        return m_placesBox && !m_placesBox->isHidden();
+    if (commandId == QLatin1String("view.toggleFolderTree"))
+        return m_folderTreeDock && !m_folderTreeDock->isHidden();
+    if (commandId == QLatin1String("view.showShelf"))
+        return m_shelfDock && !m_shelfDock->isHidden();
+    if (commandId == QLatin1String("view.toggleOperations"))
+        return m_operationsDock && !m_operationsDock->isHidden();
+    if (commandId == QLatin1String("view.toggleShell"))
+        return m_shellDock && !m_shellDock->isHidden();
+    return false;
+}
+
+void MainWindow::applyActionState(QAction *action, Panel *panel)
+{
+    if (!action)
+        return;
+    const QString commandId = action->data().toString();
+    if (commandId.isEmpty())
+        return;
+
+    bool enabled = true;
+    switch (requirementFor(commandId)) {
+    case ActionRequirement::None:
+        break;
+    case ActionRequirement::Rows:
+        enabled = panel && panel->model()->rowCount() > 0;
+        break;
+    case ActionRequirement::Selection:
+        // An empty, unloaded or failed scan has no selection, so the action
+        // is greyed out instead of silently doing nothing.
+        enabled = panel && !panel->selection().isEmpty();
+        break;
+    }
+    action->setEnabled(enabled);
+
+    if (commandIsToggle(commandId)) {
+        action->setCheckable(true);
+        action->setChecked(commandIsOn(commandId, panel));
+    }
+}
+
+void MainWindow::refreshMenuState(QMenu *menu)
+{
+    if (!menu)
+        return;
+    Panel *panel = activePanel();
+    for (QAction *action : menu->actions())
+        applyActionState(action, panel);
+}
+
 void MainWindow::refreshShelfView()
 {
     if (!m_shelfList)
@@ -5523,6 +5615,10 @@ QMenu *MainWindow::createContextMenu(Panel *panel, bool fileMenu)
             label += QLatin1Char('\t') + shortcut;
 
         QAction *action = menu->addAction(label);
+        // The id lets the menu grey out or check the action like the command
+        // it triggers; the menu is built per open, so it is always current.
+        action->setData(commandId);
+        applyActionState(action, panel);
         connect(action, &QAction::triggered, this, [this, commandId]() {
             CommandContext context;
             context.sourcePath = m_source->uri();

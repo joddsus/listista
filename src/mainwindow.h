@@ -34,6 +34,7 @@ enum class Workspace
 
 class OperationDialog;
 class Panel;
+class QAction;
 class ShellWidget;
 class QStackedWidget;
 class QMenu;
@@ -99,6 +100,16 @@ private:
     // workspace's own.
     void restoreViewToggles();
     void persistViewToggle(const QString &key, bool visible);
+
+    // What a menu command needs from its pane before it can act, and
+    // whether a pane toggle is currently on. The menu builders ask these
+    // so an action is greyed out or checked like the command it triggers.
+    enum class ActionRequirement { None, Rows, Selection };
+    static ActionRequirement requirementFor(const QString &commandId);
+    static bool commandIsToggle(const QString &commandId);
+    bool commandIsOn(const QString &commandId, Panel *panel) const;
+    void applyActionState(QAction *action, Panel *panel);
+    void refreshMenuState(QMenu *menu);
 
     void navigateInto(Panel *panel);
     // Sorting is a panel-wide choice: the commands set it for both visible

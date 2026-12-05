@@ -353,7 +353,19 @@ Last updated: 2026-12-05.
   rebuilds the visible rows. `TestSorting::filterResetsBeforeTheRowsChange`
   fails without the fix (row count 1 instead of 3 at the reset).
 
+- [x] Context-menu and menu-bar actions reflect the pane they act on:
+  commands that need a selection are greyed out on an empty, unloaded or
+  failed-to-scan pane, "Export file list" needs rows rather than a
+  selection, "Paste from clipboard" stays available in an empty folder,
+  and the six pane toggles are checkable with their current state shown.
+  The menu bar is built once, so it refreshes on `aboutToShow`.
+  `TestWindowUi::contextMenuFollowsThePaneState`,
+  `menusMarkTogglesAsChecked`, `menuBarFollowsTheActivePane` (all three
+  fail without the fix).
+
 - [ ] Still open: multi-tab session restore does not remember each tab's
   scroll position, selection or filter (only folders and the active side).
   Session restore was exercised off-screen; no real restart was observed on a
-  display.
+  display. A plain folder-watcher refresh (`Panel`/`FolderWatcher`) still
+  drops the selection and current row instead of restoring them by name
+  after the model reset; that is a known gap, not a wrong-target bug.

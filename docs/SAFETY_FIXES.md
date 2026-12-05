@@ -332,3 +332,51 @@ run.
   The reset now comes first. **Test:**
   `TestSorting::filterResetsBeforeTheRowsChange` (fails before: row count 1
   at the reset instead of 3).
+
+## Context-menu state and the model/view signal paths (5 December 2026)
+
+Rechecked on the same tree: 62 test programs, 603 checks, no failures. The
+three fixes below were shown failing against the previous `mainwindow.cpp`:
+`contextMenuFollowsThePaneState` (`'!rename->isEnabled()' returned FALSE.
+(Rename is offered enabled on an empty pane)`), `menusMarkTogglesAsChecked`
+(`'toggleTree->isCheckable()' returned FALSE. (the folder tree command is
+not marked as a toggle)`) and `menuBarFollowsTheActivePane`
+(`'!rename->isEnabled()' returned FALSE. (the Files menu offers Rename on
+an empty pane)`); 14 passed and 3 failed there.
+
+- **A context menu offered commands that silently did nothing on an empty
+  pane.** `createContextMenu` added every file command enabled, while each
+  handler returns early when `selectedUris()` is empty. The requirement is
+  now derived from the same `fileContextMenu()` list that builds the menu:
+  a command needs a selection unless it is "Open in new tab", "Paste from
+  clipboard" or "Save clipboard to file", and "Export file list" needs rows
+  rather than a selection. **Test:**
+  `TestWindowUi::contextMenuFollowsThePaneState`.
+- **Toggles had no state in the menus.** Hiding the folder tree, Places,
+  the Shelf or the hidden-file mode was a plain action, so a menu could not
+  show whether it was on. The six toggle commands are now checkable and
+  checked from the pane or dock they control. **Test:**
+  `TestWindowUi::menusMarkTogglesAsChecked`.
+- **The menu bar never updated.** It is built once at startup, so a command
+  stayed enabled on an empty pane and a toggle kept its build-time check.
+  Each generated menu now refreshes from the active pane on `aboutToShow`,
+  like the context menus that are built per open. **Test:**
+  `TestWindowUi::menuBarFollowsTheActivePane`.
+
+Cleared as non-issues, with the code reason:
+- There is no proxy model in `src`: `grep -rn
+  "QSortFilterProxyModel\|QIdentityProxyModel"` finds nothing, and
+  `Panel::selection()`/`selectedUris()`/`SelectionState` all map rows
+  through the same `DirModel`, so a source-index/proxy-index mismatch
+  cannot occur.
+- The context-menu command context is read from `m_source`/`m_dest` and
+  `activePanel()`, not from the `panel` argument, but `wirePanel` calls
+  `setActivePanel(panel)` before `showContextMenu`, so the menu and the
+  command always name the same pane.
+- Sorting is not a stale-selection source: `Panel::setSort` captures the
+  selected names and the current name before `DirModel::setSort` resets the
+  model and restores both by name afterwards
+  (`TestSorting::panelKeepsTheSelectionAndCurrentFileAcrossASort`).
+- `ListerView::restoreSelection` and `Panel::restorePendingState` both skip
+  rows that no longer exist (`indexOf(name) < 0`), so a reset cannot leave
+  a cursor on another file.

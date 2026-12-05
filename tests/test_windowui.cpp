@@ -38,6 +38,32 @@ bool writeFile(const QString &path, const QByteArray &data)
     return written;
 }
 
+// A menu action named by the command it runs, falling back to its title so
+// a build without the id still shows what the menu offered.
+QAction *menuAction(QMenu *menu, const QString &commandId, const QString &title)
+{
+    if (!menu)
+        return nullptr;
+    for (QAction *action : menu->actions()) {
+        if (action->isSeparator() || action->menu())
+            continue;
+        if (action->data().toString() == commandId)
+            return action;
+        if (action->text().section(QLatin1Char('\t'), 0, 0) == title)
+            return action;
+    }
+    return nullptr;
+}
+
+QMenu *menuFor(MainWindow &window, const QString &title)
+{
+    for (QAction *top : window.menuBar()->actions()) {
+        if (top->menu() && top->text() == title)
+            return top->menu();
+    }
+    return nullptr;
+}
+
 } // namespace
 
 // The window chrome that no other suite drives: the keyboard, the generated
@@ -61,15 +87,20 @@ private slots:
     void damagedSessionFallsBackToTheOldLayout();
     void hiddenPlacesSurviveARestart();
     void unreadableViewToggleKeepsTheWorkspaceDefault();
+    void contextMenuFollowsThePaneState();
+    void menusMarkTogglesAsChecked();
+    void menuBarFollowsTheActivePane();
 
 private:
     QTemporaryDir m_config;
     QTemporaryDir m_sourceFolder;
     QTemporaryDir m_destFolder;
     QTemporaryDir m_secondFolder;
+    QTemporaryDir m_emptyFolder;
     QString m_sourceUri;
     QString m_destUri;
     QString m_secondUri;
+    QString m_emptyUri;
 };
 
 void TestWindowUi::initTestCase()
@@ -78,6 +109,7 @@ void TestWindowUi::initTestCase()
     QVERIFY(m_sourceFolder.isValid());
     QVERIFY(m_destFolder.isValid());
     QVERIFY(m_secondFolder.isValid());
+    QVERIFY(m_emptyFolder.isValid());
     QVERIFY(writeFile(m_sourceFolder.path() + QStringLiteral("/a.txt"), QByteArray("x")));
     QVERIFY(writeFile(m_destFolder.path() + QStringLiteral("/b.txt"), QByteArray("y")));
     QVERIFY(writeFile(m_secondFolder.path() + QStringLiteral("/c.txt"), QByteArray("z")));
@@ -91,6 +123,7 @@ void TestWindowUi::initTestCase()
     m_sourceUri = QUrl::fromLocalFile(m_sourceFolder.path()).toString();
     m_destUri = QUrl::fromLocalFile(m_destFolder.path()).toString();
     m_secondUri = QUrl::fromLocalFile(m_secondFolder.path()).toString();
+    m_emptyUri = QUrl::fromLocalFile(m_emptyFolder.path()).toString();
 }
 
 void TestWindowUi::init()
@@ -405,6 +438,128 @@ void TestWindowUi::unreadableViewToggleKeepsTheWorkspaceDefault()
     QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
     // Tvískipt hides Places by default, so the fallback keeps it hidden.
     QVERIFY(places->parentWidget()->isHidden());
+    window.close();
+}
+
+void TestWindowUi::contextMenuFollowsThePaneState()
+{
+    MainWindow window{m_emptyUri};
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 0, 10000);
+    Panel *panel = window.sourcePanel();
+    window.setActivePanel(panel);
+
+    // An empty, unloaded or failed scan has nothing to act on, so the
+    // commands that need a selection were offered as actions that silently
+    // did nothing.
+    QMenu *menu = window.createContextMenu(panel, true);
+    QAction *rename = menuAction(menu, QStringLiteral("file.rename"), QStringLiteral("Rename"));
+    QVERIFY(rename);
+    QVERIFY2(!rename->isEnabled(), "Rename is offered enabled on an empty pane");
+    QAction *copy = menuAction(menu, QStringLiteral("file.copy"), QStringLiteral("Copy here"));
+    QVERIFY(copy);
+    QVERIFY2(!copy->isEnabled(), "Copy is offered enabled on an empty pane");
+    QAction *exportList = menuAction(menu, QStringLiteral("file.exportList"),
+                                     QStringLiteral("Export file list…"));
+    QVERIFY(exportList);
+    QVERIFY2(!exportList->isEnabled(), "no rows can be exported from an empty pane");
+    // Paste writes into the folder itself, so it stays available.
+    QAction *paste = menuAction(menu, QStringLiteral("file.clipboardPaste"),
+                                QStringLiteral("Paste from clipboard"));
+    QVERIFY(paste);
+    QVERIFY(paste->isEnabled());
+    delete menu;
+
+    // A listing with nothing selected can still export all of it, but not a
+    // command that acts on the selection.
+    panel->setUri(m_sourceUri);
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->clearVisibleSelection();
+    QMenu *listing = window.createContextMenu(panel, true);
+    QVERIFY(!menuAction(listing, QStringLiteral("file.rename"), QStringLiteral("Rename"))
+                 ->isEnabled());
+    QVERIFY(menuAction(listing, QStringLiteral("file.exportList"),
+                       QStringLiteral("Export file list…"))
+                ->isEnabled());
+    delete listing;
+
+    panel->selectAllVisible();
+    QMenu *selected = window.createContextMenu(panel, true);
+    QVERIFY(menuAction(selected, QStringLiteral("file.rename"), QStringLiteral("Rename"))
+                ->isEnabled());
+    QVERIFY(menuAction(selected, QStringLiteral("file.copy"), QStringLiteral("Copy here"))
+                ->isEnabled());
+    delete selected;
+    window.close();
+}
+
+void TestWindowUi::menusMarkTogglesAsChecked()
+{
+    MainWindow window{QString()};
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+
+    // Tvískipt starts with the folder tree hidden, and the View menu had no
+    // way to show that the command was a toggle.
+    auto *tree = window.findChild<QDockWidget *>(QStringLiteral("folderTree"));
+    QVERIFY(tree);
+    QVERIFY(tree->isHidden());
+
+    QMenu *view = menuFor(window, QStringLiteral("View"));
+    QVERIFY(view);
+    QMetaObject::invokeMethod(view, "aboutToShow", Qt::DirectConnection);
+    QAction *toggleTree = menuAction(view, QStringLiteral("view.toggleFolderTree"),
+                                     QStringLiteral("Show or hide folder tree"));
+    QVERIFY(toggleTree);
+    QVERIFY2(toggleTree->isCheckable(), "the folder tree command is not marked as a toggle");
+    QVERIFY(!toggleTree->isChecked());
+
+    CommandContext context;
+    CommandRegistry::instance().run(QStringLiteral("view.toggleFolderTree"), context);
+    QVERIFY(!tree->isHidden());
+    // The menu bar is built once, so it has to refresh when it opens.
+    QMetaObject::invokeMethod(view, "aboutToShow", Qt::DirectConnection);
+    QVERIFY(menuAction(view, QStringLiteral("view.toggleFolderTree"),
+                       QStringLiteral("Show or hide folder tree"))
+                ->isChecked());
+
+    // The same for the hidden-file toggle, in the folder context menu.
+    QMenu *folder = window.createContextMenu(window.activePanel(), false);
+    QAction *hidden = menuAction(folder, QStringLiteral("lister.toggleHidden"),
+                                  QStringLiteral("Show or hide hidden entries"));
+    QVERIFY(hidden);
+    QVERIFY2(hidden->isCheckable(), "the hidden-file command is not marked as a toggle");
+    QCOMPARE(hidden->isChecked(), window.activePanel()->model()->showHidden());
+    delete folder;
+
+    CommandRegistry::instance().run(QStringLiteral("lister.toggleHidden"), context);
+    QMenu *again = window.createContextMenu(window.activePanel(), false);
+    QCOMPARE(menuAction(again, QStringLiteral("lister.toggleHidden"),
+                        QStringLiteral("Show or hide hidden entries"))
+                 ->isChecked(),
+             window.activePanel()->model()->showHidden());
+    delete again;
+    window.close();
+}
+
+void TestWindowUi::menuBarFollowsTheActivePane()
+{
+    MainWindow window{m_emptyUri};
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 0, 10000);
+
+    // The menu bar is built once at startup. It kept the enablement it had
+    // when built, so its Files menu offered Rename on an empty pane.
+    QMenu *files = menuFor(window, QStringLiteral("Files"));
+    QVERIFY(files);
+    QMetaObject::invokeMethod(files, "aboutToShow", Qt::DirectConnection);
+    QAction *rename = menuAction(files, QStringLiteral("file.rename"), QStringLiteral("Rename"));
+    QVERIFY(rename);
+    QVERIFY2(!rename->isEnabled(), "the Files menu offers Rename on an empty pane");
+
+    window.activePanel()->setUri(m_sourceUri);
+    QTRY_COMPARE_WITH_TIMEOUT(window.activePanel()->model()->rowCount(), 1, 10000);
+    window.activePanel()->selectAllVisible();
+    QMetaObject::invokeMethod(files, "aboutToShow", Qt::DirectConnection);
+    QVERIFY(menuAction(files, QStringLiteral("file.rename"), QStringLiteral("Rename"))
+                ->isEnabled());
     window.close();
 }
 

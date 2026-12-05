@@ -109,7 +109,10 @@ jobs:
           echo "=== cygcheck test_atomicfile.exe ==="
           cygcheck ./test_atomicfile.exe || true
           echo "=== direct run test_atomicfile.exe ==="
-          ./test_atomicfile.exe; echo "exit code: $?"
+          ./test_atomicfile.exe > /tmp/atomicout.txt 2>&1; rc=$?
+          echo "exit code: $rc"
+          echo "=== output ==="
+          cat /tmp/atomicout.txt
           cd ../..
       - name: Test
         env:

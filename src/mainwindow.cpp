@@ -15,6 +15,7 @@
 #include "folderviews.h"
 #include "recoverybin.h"
 #include "redo.h"
+#include "sessionstore.h"
 #include "settingsafety.h"
 #include "sortstate.h"
 #include "shellwidget.h"
@@ -2237,33 +2238,38 @@ void MainWindow::registerCommands()
                       // the duplicate marker is still renamed literally.
                       const RenameBatch::Plan plan
                           = RenameBatch::plan(names, currentOptions());
-                      int failed = 0;
-                      QStringList errors;
-                      for (int i = 0; i < uris.size(); ++i) {
-                          if (plan.unchanged.at(i))
-                              continue;
-                          if (plan.invalid.at(i)) {
-                              failed++;
-                              errors.append(tr("Unsafe name: %1").arg(plan.newNames.at(i)));
-                              continue;
-                          }
-                          QString newUri;
-                          QString error;
-                          if (!Vfs::instance().rename(uris.at(i), plan.newNames.at(i),
-                                                      &newUri, &error)) {
-                              failed++;
-                              errors.append(error);
-                          }
+
+                      // Check the whole batch against the folder before
+                      // anything is renamed: an unsafe or duplicate name, or a
+                      // target that already exists, refuses the batch instead
+                      // of leaving half of it renamed.
+                      QStringList existing;
+                      existing.reserve(panel->model()->rowCount());
+                      for (int row = 0; row < panel->model()->rowCount(); ++row)
+                          existing.append(panel->model()
+                                              ->index(row, 0)
+                                              .data(Qt::DisplayRole)
+                                              .toString());
+                      const RenameBatch::Check check
+                          = RenameBatch::check(plan, existing);
+                      if (!check.ok) {
+                          QMessageBox::warning(this, tr("Rename"), check.reason);
+                          return;
                       }
+
+                      const RenameBatch::Outcome outcome = RenameBatch::run(
+                          uris, plan, check,
+                          [](const QString &uri, const QString &newName, QString *newUri,
+                             QString *error) {
+                              return Vfs::instance().rename(uri, newName, newUri, error);
+                          });
                       panel->model()->refresh();
-                      if (failed > 0)
-                          QMessageBox::warning(this, tr("Rename"),
-                                              tr("%1 of %2 renames failed.\n%3")
-                                                  .arg(failed).arg(plan.renameCount())
-                                                  .arg(errors.join(QLatin1Char('\n'))));
-                      else
-                          statusBar()->showMessage(tr("Renamed %1 items.").arg(plan.renameCount()),
-                                                   4000);
+                      if (!outcome.ok) {
+                          QMessageBox::warning(this, tr("Rename"), outcome.error);
+                          return;
+                      }
+                      statusBar()->showMessage(tr("Renamed %1 items.").arg(outcome.renamed),
+                                               4000);
                   }});
 
     registry.add({QStringLiteral("file.trash"), tr("Move to trash"), tr("Files"),
@@ -3742,8 +3748,11 @@ void MainWindow::registerCommands()
 
     registry.add({QStringLiteral("view.toggleFolderTree"), tr("Show or hide folder tree"), tr("View"),
                   [this](CommandContext &) {
-                      if (m_folderTreeDock)
-                          m_folderTreeDock->setVisible(!m_folderTreeDock->isVisible());
+                      if (!m_folderTreeDock)
+                          return;
+                      const bool show = m_folderTreeDock->isHidden();
+                      m_folderTreeDock->setVisible(show);
+                      persistViewToggle(QStringLiteral("view/folderTree"), show);
                   }});
 
     registry.add({QStringLiteral("view.togglePlaces"), tr("Show or hide places"), tr("View"),
@@ -3773,8 +3782,10 @@ void MainWindow::registerCommands()
                   [this](CommandContext &) {
                       if (!m_shelfDock)
                           return;
-                      m_shelfDock->setVisible(!m_shelfDock->isVisible());
-                      if (m_shelfDock->isVisible())
+                      const bool show = m_shelfDock->isHidden();
+                      m_shelfDock->setVisible(show);
+                      persistViewToggle(QStringLiteral("view/shelf"), show);
+                      if (show)
                           refreshShelfView();
                   }});
 
@@ -3843,15 +3854,18 @@ void MainWindow::registerCommands()
                   [this](CommandContext &) {
                       if (!m_operationsDock)
                           return;
-                      m_operationsDock->setVisible(!m_operationsDock->isVisible());
+                      const bool show = m_operationsDock->isHidden();
+                      m_operationsDock->setVisible(show);
+                      persistViewToggle(QStringLiteral("view/operations"), show);
                   }});
 
     registry.add({QStringLiteral("view.toggleShell"), tr("Show or hide shell"), tr("View"),
                   [this](CommandContext &) {
                       if (!m_shellDock)
                           return;
-                      const bool show = !m_shellDock->isVisible();
+                      const bool show = m_shellDock->isHidden();
                       m_shellDock->setVisible(show);
+                      persistViewToggle(QStringLiteral("view/shell"), show);
                       if (!show)
                           return;
                       syncShellToActivePanel();
@@ -4051,10 +4065,15 @@ void MainWindow::registerCommands()
                                                               : Workspace::Tviskipt)
                                          : (layout.folderTree ? Workspace::Askr
                                                               : Workspace::Einn));
-                      if (m_folderTreeDock)
+                      if (m_folderTreeDock) {
                           m_folderTreeDock->setVisible(layout.folderTree);
-                      if (m_placesBox)
+                          persistViewToggle(QStringLiteral("view/folderTree"),
+                                            layout.folderTree);
+                      }
+                      if (m_placesBox) {
                           m_placesBox->setVisible(layout.places);
+                          persistViewToggle(QStringLiteral("view/places"), layout.places);
+                      }
                       if (!layout.sourceUri.isEmpty())
                           m_source->setUri(layout.sourceUri);
                       if (twoPanels && !layout.destUri.isEmpty())
@@ -5183,6 +5202,16 @@ void MainWindow::applyWorkspace(Workspace workspace)
 
     persistWorkspace();
 
+    // A workspace is a choice of layout, so its Places and folder tree are
+    // remembered too. Restoring a session keeps the stored toggles instead: the
+    // workspace only supplies the defaults there.
+    if (!m_restoringSession) {
+        if (m_folderTreeDock)
+            persistViewToggle(QStringLiteral("view/folderTree"), tree);
+        if (m_placesBox)
+            persistViewToggle(QStringLiteral("view/places"), places);
+    }
+
     statusBar()->showMessage(tr("%1 workspace.").arg(workspaceName(workspace)), 2500);
 }
 
@@ -5266,7 +5295,45 @@ void MainWindow::togglePlaces()
 {
     if (!m_placesBox)
         return;
-    m_placesBox->setVisible(!m_placesBox->isVisible());
+    const bool show = m_placesBox->isHidden();
+    m_placesBox->setVisible(show);
+    persistViewToggle(QStringLiteral("view/places"), show);
+}
+
+void MainWindow::restoreViewToggles()
+{
+    const QSettings settings;
+
+    // The workspace has already set its own layout, so each toggle only
+    // overrides it with a value that can actually be read. A missing, empty or
+    // invalid value must not hide every pane at once.
+    if (m_placesBox)
+        m_placesBox->setVisible(SessionStore::storedToggle(
+            settings.value(QStringLiteral("view/places")), !m_placesBox->isHidden()));
+    if (m_folderTreeDock)
+        m_folderTreeDock->setVisible(SessionStore::storedToggle(
+            settings.value(QStringLiteral("view/folderTree")),
+            !m_folderTreeDock->isHidden()));
+    if (m_shelfDock)
+        m_shelfDock->setVisible(SessionStore::storedToggle(
+            settings.value(QStringLiteral("view/shelf")), !m_shelfDock->isHidden()));
+    if (m_operationsDock)
+        m_operationsDock->setVisible(SessionStore::storedToggle(
+            settings.value(QStringLiteral("view/operations")),
+            !m_operationsDock->isHidden()));
+    if (m_shellDock)
+        m_shellDock->setVisible(SessionStore::storedToggle(
+            settings.value(QStringLiteral("view/shell")), !m_shellDock->isHidden()));
+}
+
+void MainWindow::persistViewToggle(const QString &key, bool visible)
+{
+    QSettings settings;
+    QMap<QString, QVariant> updates;
+    updates.insert(key, visible);
+    QString error;
+    if (!SettingsSafety::updateSettings(settings.fileName(), updates, &error))
+        qWarning("Listista: could not save the view layout: %s", qPrintable(error));
 }
 
 void MainWindow::refreshShelfView()
@@ -5472,19 +5539,26 @@ void MainWindow::restoreSession(const QString &startPath)
 {
     const QSettings settings;
 
-    QString source = startPath;
-    if (source.isEmpty())
-        source = VfsUri::redactCredentials(settings.value(QStringLiteral("startup/source"), QDir::homePath()).toString());
-    if (!QFileInfo(Vfs::localPathOf(source)).isDir() && !VfsUri::parse(source).isRemote()
-        && !VfsUri::parse(source).isArchive()) {
-        source = QDir::homePath();
+    // Every open tab is stored. A value this build cannot read (a truncated
+    // session) falls back to the one-pair layout an older configuration has,
+    // which is still read from startup/source and startup/dest.
+    SessionStore::Session session;
+    const QString stored = settings.value(QStringLiteral("session/tabs")).toString();
+    const bool restored = !stored.isEmpty() && SessionStore::deserialize(stored, &session);
+
+    if (!restored) {
+        SessionStore::Tab tab;
+        tab.source = VfsUri::redactCredentials(
+            settings.value(QStringLiteral("startup/source"), QDir::homePath()).toString());
+        tab.dest = VfsUri::redactCredentials(
+            settings.value(QStringLiteral("startup/dest"), QDir::homePath()).toString());
+        session.tabs = {tab};
+        session.current = 0;
     }
 
-    QString dest = VfsUri::redactCredentials(settings.value(QStringLiteral("startup/dest"), QDir::homePath()).toString());
-    if (!QFileInfo(Vfs::localPathOf(dest)).isDir() && !VfsUri::parse(dest).isRemote()
-        && !VfsUri::parse(dest).isArchive()) {
-        dest = QDir::homePath();
-    }
+    // A folder given on the command line still wins over the saved first tab.
+    if (!startPath.isEmpty())
+        session.tabs[0].source = startPath;
 
     const bool showHidden = settings.value(QStringLiteral("view/showHidden"), true).toBool();
     m_source->model()->setShowHidden(showHidden);
@@ -5496,10 +5570,43 @@ void MainWindow::restoreSession(const QString &startPath)
     m_source->setSort(sort.column, sort.order);
     m_dest->setSort(sort.column, sort.order);
 
-    m_source->setUri(source);
-    m_dest->setUri(dest);
+    const auto usable = [](const QString &uri) {
+        if (uri.isEmpty())
+            return false;
+        const VfsUri parsed = VfsUri::parse(uri);
+        return QFileInfo(Vfs::localPathOf(uri)).isDir() || parsed.isRemote()
+            || parsed.isArchive();
+    };
 
+    int index = 0;
+    for (const SessionStore::Tab &saved : session.tabs) {
+        // A folder that no longer exists reopens at home: the tab itself (and
+        // the side it was last used on) is kept rather than dropped.
+        const QString source = usable(saved.source) ? saved.source : QDir::homePath();
+        const QString dest = usable(saved.dest) ? saved.dest : QDir::homePath();
+
+        if (index > 0)
+            newTab();
+
+        Tab &tab = m_tabs[index];
+        if (tab.source)
+            tab.source->setUri(source);
+        if (tab.dest)
+            tab.dest->setUri(dest);
+        if (tab.source && tab.dest)
+            tab.active = saved.destActive ? tab.dest : tab.source;
+        ++index;
+    }
+
+    // The workspace supplies the default panes, folder tree and Places. The
+    // stored toggles are applied afterwards, so a chosen layout survives a
+    // restart while a missing or unreadable value keeps the workspace's own.
+    m_restoringSession = true;
     applyWorkspace(loadWorkspace());
+    m_restoringSession = false;
+
+    switchTab(qBound(0, session.current, int(m_tabs.size()) - 1));
+    restoreViewToggles();
 
     const QByteArray geometry = settings.value(QStringLiteral("window/geometry")).toByteArray();
     if (!geometry.isEmpty())
@@ -5510,14 +5617,42 @@ void MainWindow::saveSession()
 {
     persistWorkspace();
 
+    SessionStore::Session session;
+    session.tabs.reserve(m_tabs.size());
+    for (const Tab &tab : m_tabs) {
+        SessionStore::Tab saved;
+        if (tab.source)
+            saved.source = VfsUri::redactCredentials(tab.source->uri());
+        if (tab.dest)
+            saved.dest = VfsUri::redactCredentials(tab.dest->uri());
+        saved.destActive = tab.active == tab.dest;
+        session.tabs.append(saved);
+    }
+    session.current = m_tabWidget ? m_tabWidget->currentIndex() : 0;
+
     // Persist through the validated, atomic writer so a crash or tampered
     // settings file cannot leave a half-written configuration behind.
     QMap<QString, QVariant> updates;
+    updates.insert(QStringLiteral("session/tabs"), SessionStore::serialize(session));
+    // Keep the active pair in the older keys, so a rollback to the previous
+    // build still opens the folder the user was working in.
     updates.insert(QStringLiteral("startup/source"),
                    VfsUri::redactCredentials(m_source->uri()));
     updates.insert(QStringLiteral("startup/dest"),
                    VfsUri::redactCredentials(m_dest->uri()));
     updates.insert(QStringLiteral("view/showHidden"), m_source->model()->showHidden());
+    // The view toggles also round-trip on a clean exit, so a path that showed
+    // or hid a pane without persisting it is still remembered.
+    if (m_placesBox)
+        updates.insert(QStringLiteral("view/places"), !m_placesBox->isHidden());
+    if (m_folderTreeDock)
+        updates.insert(QStringLiteral("view/folderTree"), !m_folderTreeDock->isHidden());
+    if (m_shelfDock)
+        updates.insert(QStringLiteral("view/shelf"), !m_shelfDock->isHidden());
+    if (m_operationsDock)
+        updates.insert(QStringLiteral("view/operations"), !m_operationsDock->isHidden());
+    if (m_shellDock)
+        updates.insert(QStringLiteral("view/shell"), !m_shellDock->isHidden());
     updates.insert(QStringLiteral("view/sortColumn"), m_source->sortColumn());
     updates.insert(QStringLiteral("view/sortOrder"),
                    SortState::orderName(m_source->sortOrder()));

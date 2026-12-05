@@ -290,3 +290,37 @@ fix.
   `PathSafety::staysWithin` compared against `base + "/"`, which is `//` for
   `/`, so nothing was ever contained in it. **Test:**
   `PathSafety::staysWithinRoot`.
+
+## Follow-up: persisted state and the remaining window paths (5 December 2026)
+
+Rechecked on the same tree: 62 test programs, 599 checks, no failures. The
+session and view-toggle fixes were shown failing against the previous
+`mainwindow.cpp` (`openTabsSurviveARestart`: saved settings had no
+`session/tabs`; `sessionWithUnusableTabsIsSanitised`: one tab instead of two;
+`hiddenPlacesSurviveARestart`: the Places column was hidden again); the new
+pure APIs in `RenameBatch` and `SessionStore` could not compile before the
+change, so their fail-before is the exact compiler error rather than a failing
+run.
+
+- **Only the active tab survived a restart.** `saveSession` wrote
+  `startup/source` and `startup/dest`, so every other tab, its active side and
+  the current tab were lost. `SessionStore` now stores every tab, and
+  `restoreSession` rebuilds them; a missing or unreadable value still falls
+  back to the old pair, an unknown tab kind is skipped and a missing folder
+  reopens at home. **Tests:** `TestWindowUi::openTabsSurviveARestart`,
+  `sessionWithUnusableTabsIsSanitised`, `TestSessionStore`.
+- **A view toggle was forgotten at the next launch.** Hiding Places (or the
+  folder tree, Shelf, Operations or shell dock) never reached QSettings, so
+  the workspace's default came back. The toggles are now persisted when the
+  user changes them and on a clean exit, and a value that is not a real bool
+  keeps the workspace's own layout instead of hiding everything.
+  **Test:** `TestWindowUi::hiddenPlacesSurviveARestart` (plus
+  `unreadableViewToggleKeepsTheWorkspaceDefault`).
+- **A batch rename could stop half way.** The loop renamed files one by one
+  and only counted the failures, so an unsafe name, a duplicate target or an
+  existing file left the folder partly renamed. `RenameBatch::check` refuses
+  the whole batch first (with the reason) and orders the renames so a target
+  is never occupied; `RenameBatch::run` puts the earlier renames back when
+  one fails. **Tests:** `TestRenameBatch::existingTargetRefused`,
+  `duplicateTargetsRefused`, `swappedNamesRefused`,
+  `renamesRunAfterTheirTargetsMove`, `failedRenameUndoesTheEarlierOnes`.

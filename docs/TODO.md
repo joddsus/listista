@@ -322,3 +322,32 @@ Last updated: 2026-12-05.
   The Places sidebar only offers Trash when `~/.local/share/Trash/files` exists,
   and a delete without a usable trash goes to the recovery bin, so nothing is
   lost; but creating a freedesktop trash on a Mac or a PC is not native either.
+
+## Persisted state and the last mainwindow.cpp paths (5 December 2026)
+
+- [x] Every open tab is saved: folder pair, active side and current tab, and
+  they are restored on the next launch. A missing, truncated or unknown value
+  falls back to the older one-pair layout, an unknown tab kind is skipped and a
+  folder that no longer exists reopens at home.
+  `SessionStore` and `TestWindowUi::openTabsSurviveARestart` /
+  `sessionWithUnusableTabsIsSanitised` (both fail without the fix),
+  `TestSessionStore`.
+- [x] The view toggles (Places, folder tree, Shelf, Operations, shell dock)
+  round-trip through QSettings, and a missing, empty or invalid value keeps
+  the workspace's own layout instead of hiding every pane.
+  `TestWindowUi::hiddenPlacesSurviveARestart` fails without the fix;
+  `unreadableViewToggleKeepsTheWorkspaceDefault` and
+  `TestSessionStore::toggleUsesOnlyRealBooleans` cover the fallback.
+- [x] Batch rename is checked against the whole folder before anything is
+  renamed: an unsafe or duplicate name, an existing target, or a swap refuses
+  the batch with its reason, and a rename that fails at runtime puts back the
+  ones that already ran. `RenameBatch::check` / `run` and
+  `TestRenameBatch::existingTargetRefused` / `duplicateTargetsRefused` /
+  `swappedNamesRefused` / `renamesRunAfterTheirTargetsMove` /
+  `failedRenameUndoesTheEarlierOnes`. These tests are new API, so the
+  fail-before is a compile error rather than a failing run.
+
+- [ ] Still open: multi-tab session restore does not remember each tab's
+  scroll position, selection or filter (only folders and the active side).
+  Session restore was exercised off-screen; no real restart was observed on a
+  display.

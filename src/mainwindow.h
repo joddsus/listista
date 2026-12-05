@@ -94,6 +94,11 @@ private:
     void showContextMenu(Panel *panel, const QPoint &globalPos, bool fileMenu);
     void restoreSession(const QString &startPath);
     void saveSession();
+    // The view toggles (Places, folder tree, docks) are remembered like the
+    // tabs: a chosen layout survives, a missing value falls back to the
+    // workspace's own.
+    void restoreViewToggles();
+    void persistViewToggle(const QString &key, bool visible);
 
     void navigateInto(Panel *panel);
     // Sorting is a panel-wide choice: the commands set it for both visible
@@ -175,6 +180,9 @@ private:
     QQueue<PendingTask> m_pendingTasks;
     std::function<void(const TaskOutcome &)> m_currentCompletion;
     Workspace m_workspace = Workspace::Tviskipt;
+    // While a session is restored, applying the workspace's defaults must not
+    // overwrite the toggles the session is about to restore.
+    bool m_restoringSession = false;
     QVector<QShortcut *> m_globalShortcuts;
     QPointer<OperationDialog> m_operation;
     // Identifies files this window put on the clipboard as a cut, so a copy

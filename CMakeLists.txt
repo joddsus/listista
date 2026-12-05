@@ -57,6 +57,7 @@ add_executable(listista
     src/searchscan.cpp
     src/searchtask.cpp
     src/settingsmigration.cpp
+    src/sessionstore.cpp
     src/settingsafety.cpp
     src/selectionstate.cpp
     src/sortstate.cpp

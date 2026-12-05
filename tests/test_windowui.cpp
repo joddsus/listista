@@ -2,8 +2,13 @@
 
 #include <QAction>
 #include <QDir>
+#include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMimeData>
@@ -51,13 +56,20 @@ private slots:
     void unreadableWorkspaceFallsBackToTheId();
     void legacyKeymapDoesNotOverrideTheNewId();
     void firstRunSavesTheSession();
+    void openTabsSurviveARestart();
+    void sessionWithUnusableTabsIsSanitised();
+    void damagedSessionFallsBackToTheOldLayout();
+    void hiddenPlacesSurviveARestart();
+    void unreadableViewToggleKeepsTheWorkspaceDefault();
 
 private:
     QTemporaryDir m_config;
     QTemporaryDir m_sourceFolder;
     QTemporaryDir m_destFolder;
+    QTemporaryDir m_secondFolder;
     QString m_sourceUri;
     QString m_destUri;
+    QString m_secondUri;
 };
 
 void TestWindowUi::initTestCase()
@@ -65,8 +77,10 @@ void TestWindowUi::initTestCase()
     QVERIFY(m_config.isValid());
     QVERIFY(m_sourceFolder.isValid());
     QVERIFY(m_destFolder.isValid());
+    QVERIFY(m_secondFolder.isValid());
     QVERIFY(writeFile(m_sourceFolder.path() + QStringLiteral("/a.txt"), QByteArray("x")));
     QVERIFY(writeFile(m_destFolder.path() + QStringLiteral("/b.txt"), QByteArray("y")));
+    QVERIFY(writeFile(m_secondFolder.path() + QStringLiteral("/c.txt"), QByteArray("z")));
 
     QCoreApplication::setOrganizationName(QStringLiteral("LististaTest"));
     QCoreApplication::setApplicationName(QStringLiteral("WindowUiTest"));
@@ -76,6 +90,7 @@ void TestWindowUi::initTestCase()
     Vfs::instance().addBackend(std::make_shared<LocalBackend>());
     m_sourceUri = QUrl::fromLocalFile(m_sourceFolder.path()).toString();
     m_destUri = QUrl::fromLocalFile(m_destFolder.path()).toString();
+    m_secondUri = QUrl::fromLocalFile(m_secondFolder.path()).toString();
 }
 
 void TestWindowUi::init()
@@ -259,6 +274,138 @@ void TestWindowUi::firstRunSavesTheSession()
 
     // Leave the suite's own configuration path in place for the next test.
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_config.path());
+}
+
+void TestWindowUi::openTabsSurviveARestart()
+{
+    {
+        MainWindow window{QString()};
+        QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+
+        // A second tab in another folder, with its right side active. The
+        // window used to save only the active tab's pair, so every other tab
+        // vanished at the next launch.
+        window.setActivePanel(window.destPanel());
+        CommandContext context;
+        CommandRegistry::instance().run(QStringLiteral("tab.new"), context);
+        window.sourcePanel()->setUri(m_secondUri);
+        window.setActivePanel(window.destPanel());
+        window.destPanel()->focusLister();
+        window.close();
+    }
+
+    QSettings saved;
+    QVERIFY2(saved.contains(QStringLiteral("session/tabs")), qPrintable(saved.fileName()));
+
+    MainWindow restored{QString()};
+    auto *tabs = restored.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 2, 10000);
+    QCOMPARE(tabs->currentIndex(), 1);
+    QCOMPARE(restored.sourcePanel()->uri(), m_secondUri);
+    QCOMPARE(restored.activePanel(), restored.destPanel());
+    restored.close();
+}
+
+void TestWindowUi::sessionWithUnusableTabsIsSanitised()
+{
+    // A session written by a newer build, next to a tab whose folder is gone:
+    // the unknown kind is skipped, the missing folder reopens at home, and the
+    // current index that no longer exists falls back to the last tab.
+    QJsonArray tabs;
+    QJsonObject unknown;
+    unknown.insert(QStringLiteral("source"), m_secondUri);
+    unknown.insert(QStringLiteral("dest"), m_destUri);
+    unknown.insert(QStringLiteral("kind"), QStringLiteral("browser"));
+    tabs.append(unknown);
+    QJsonObject missing;
+    missing.insert(QStringLiteral("source"),
+                   QStringLiteral("/listista-no-such-folder/anywhere"));
+    missing.insert(QStringLiteral("dest"), m_destUri);
+    tabs.append(missing);
+    QJsonObject known;
+    known.insert(QStringLiteral("source"), m_secondUri);
+    known.insert(QStringLiteral("dest"), m_destUri);
+    known.insert(QStringLiteral("active"), QStringLiteral("dest"));
+    tabs.append(known);
+
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("tabs"), tabs);
+    root.insert(QStringLiteral("current"), 9);
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("session/tabs"),
+                      QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+    settings.sync();
+
+    MainWindow window{QString()};
+    auto *tabWidget = window.findChild<QTabWidget *>();
+    QVERIFY(tabWidget);
+    QTRY_COMPARE_WITH_TIMEOUT(tabWidget->count(), 2, 10000);
+    QCOMPARE(tabWidget->currentIndex(), 1);
+    // The tab whose folder is gone reopened at home, not in an empty pane.
+    QCOMPARE(window.sourcePanel()->uri(), m_secondUri);
+    QCOMPARE(window.activePanel(), window.destPanel());
+    window.close();
+}
+
+void TestWindowUi::damagedSessionFallsBackToTheOldLayout()
+{
+    QSettings settings;
+    settings.setValue(QStringLiteral("session/tabs"), QStringLiteral("{\"tabs\":["));
+    settings.sync();
+
+    MainWindow window{QString()};
+    auto *tabs = window.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QTRY_COMPARE_WITH_TIMEOUT(tabs->count(), 1, 10000);
+    QCOMPARE(window.sourcePanel()->uri(), m_sourceUri);
+    QCOMPARE(window.destPanel()->uri(), m_destUri);
+    window.close();
+}
+
+void TestWindowUi::hiddenPlacesSurviveARestart()
+{
+    QWidget *placesBox = nullptr;
+    {
+        MainWindow window{QString()};
+        QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+        auto *places = window.findChild<QListWidget *>(QStringLiteral("places"));
+        QVERIFY(places);
+        placesBox = places->parentWidget();
+        // Tvískipt starts without Places, and a toggle used to be forgotten.
+        QVERIFY(placesBox->isHidden());
+
+        CommandContext context;
+        CommandRegistry::instance().run(QStringLiteral("view.togglePlaces"), context);
+        QVERIFY(!placesBox->isHidden());
+        window.close();
+    }
+
+    MainWindow restored{QString()};
+    auto *places = restored.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QTRY_COMPARE_WITH_TIMEOUT(restored.sourcePanel()->model()->rowCount(), 1, 10000);
+    QVERIFY(!places->parentWidget()->isHidden());
+    restored.close();
+}
+
+void TestWindowUi::unreadableViewToggleKeepsTheWorkspaceDefault()
+{
+    QSettings settings;
+    // A value that is not a bool must not hide the Places column: the
+    // workspace's own layout decides instead.
+    settings.setValue(QStringLiteral("view/places"), QStringLiteral("maybe"));
+    settings.sync();
+
+    MainWindow window{QString()};
+    auto *places = window.findChild<QListWidget *>(QStringLiteral("places"));
+    QVERIFY(places);
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+    // Tvískipt hides Places by default, so the fallback keeps it hidden.
+    QVERIFY(places->parentWidget()->isHidden());
+    window.close();
 }
 
 QTEST_MAIN(TestWindowUi)

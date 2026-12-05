@@ -38,9 +38,10 @@ QIcon iconFor(const QModelIndex &index)
     if (isDir) {
         icon = provider.icon(QFileIconProvider::Folder);
     } else if (Vfs::isLocal(uri)) {
-        icon = provider.icon(QFileInfo(Vfs::localPathOf(uri)));
-        if (icon.isNull())
-            icon = provider.icon(QFileIconProvider::File);
+        // Ask for the generic file icon only. QFileIconProvider::icon(QFileInfo)
+        // internally resolves a MIME type and its comment, which on Windows can
+        // crash inside Qt's locale handling (qt_localeFromLCID).
+        icon = provider.icon(QFileIconProvider::File);
     } else {
         // Remote and archive entries have no local file to ask about, so they
         // share one generic file icon per type.

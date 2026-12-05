@@ -107,6 +107,7 @@
 #include <QStackedWidget>
 #include <QTreeView>
 #include <QFileSystemModel>
+#include <QFileIconProvider>
 #include <QDockWidget>
 #include <QFutureWatcher>
 #include <QSet>
@@ -292,6 +293,19 @@ QString archivePasswordPrompt(const QString &path)
 
 } // namespace
 
+// A QFileIconProvider that never asks QMimeType for a file's comment. The
+// default provider does, which on Windows calls QLocale/QLocale::uiLanguages
+// and can crash inside Qt's qt_localeFromLCID on certain system locales.
+class SafeIconProvider : public QFileIconProvider {
+public:
+    QIcon icon(const QFileInfo &info) const override {
+        if (info.isDir())
+            return QFileIconProvider::icon(QFileIconProvider::Folder);
+        return QFileIconProvider::icon(QFileIconProvider::File);
+    }
+    QString type(const QFileInfo &) const override { return QString(); }
+};
+
 MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     : QMainWindow(parent)
 {
@@ -358,6 +372,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     m_folderTreeDock = new QDockWidget(tr("Folder tree"), this);
     m_folderTreeDock->setObjectName(QStringLiteral("folderTree"));
     m_folderTreeModel = new QFileSystemModel(m_folderTreeDock);
+    m_folderTreeModel->setIconProvider(new SafeIconProvider());
     m_folderTreeModel->setRootPath(QDir::homePath());
     m_folderTree = new QTreeView(m_folderTreeDock);
     m_folderTree->setModel(m_folderTreeModel);

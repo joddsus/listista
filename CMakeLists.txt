@@ -36,7 +36,10 @@ find_library(ARCHIVE_LIBRARY NAMES archive REQUIRED)
 find_path(CURL_INCLUDE_DIR curl/curl.h REQUIRED)
 find_library(CURL_LIBRARY NAMES curl REQUIRED)
 
-add_executable(listista
+# MACOSX_BUNDLE is ignored outside Apple platforms; on macOS it turns the
+# program into Listista.app, the only form Finder gives an icon and a Dock
+# entry to.
+add_executable(listista MACOSX_BUNDLE
     src/main.cpp
     src/command.cpp
     src/commandpalette.cpp
@@ -115,7 +118,30 @@ qt_add_resources(listista "app-icons"
     PREFIX "/"
     FILES icons/listista-32.png icons/listista-48.png icons/listista-256.png)
 
-install(TARGETS listista RUNTIME DESTINATION bin)
+# A macOS program is a .app bundle: Finder takes the icon from the bundle's
+# Info.plist, and a bare executable has neither an icon nor a Dock entry. The
+# bundle carries the same icon as every other edition, converted to .icns by
+# tools/make-platform-icons.py, and the license and README travel with it.
+if(APPLE)
+    set_target_properties(listista PROPERTIES
+        OUTPUT_NAME "Listista"
+        MACOSX_BUNDLE_BUNDLE_NAME "Listista"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.listista.Listista"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_ICON_FILE "Listista.icns"
+        MACOSX_BUNDLE_INFO_STRING
+            "Listista, a fan-made adaptation of the Listi file manager")
+    set_source_files_properties(icons/listista.icns
+        PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    target_sources(listista PRIVATE icons/listista.icns)
+    install(FILES LICENSE README.md
+        DESTINATION "Listista.app/Contents/Resources")
+endif()
+
+# BUNDLE is ignored outside Apple platforms and RUNTIME outside Windows and
+# Unix ones, so one install() call describes every platform's payload.
+install(TARGETS listista BUNDLE DESTINATION . RUNTIME DESTINATION bin)
 # A freedesktop entry belongs to Unix desktops (Linux, the BSDs); Windows and
 # macOS find the program through their own package formats. The entry's Exec and
 # Icon must both name something this install tree provides, so the icons below
@@ -133,8 +159,13 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # A windowed program on Windows must not open a console window behind it.
+# The .rc resource turns the packaged .ico into the icon Explorer shows for
+# listista.exe, and the icon, license and README travel next to the program
+# in the .zip so a shortcut can point at them.
 if(WIN32)
     set_target_properties(listista PROPERTIES WIN32_EXECUTABLE TRUE)
+    target_sources(listista PRIVATE windows/listista.rc)
+    install(FILES windows/listista.ico LICENSE README.md DESTINATION .)
 endif()
 
 # `cmake --build build --target package` turns the install tree into a .deb on

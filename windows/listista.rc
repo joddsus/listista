@@ -1,0 +1,6 @@
+/* The icon Explorer shows for listista.exe, and for any shortcut pointing
+   at it, comes from this resource. It is the same icon the Unix package
+   installs into the hicolor theme. No Windows headers are included: windres
+   only needs to compile the icon, so a cross build does not depend on the
+   system include paths of the toolchain. */
+1 ICON "listista.ico"

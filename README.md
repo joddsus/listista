@@ -38,18 +38,22 @@ off-screen on Ubuntu 24.04 amd64 against Qt 6.4. Every source and test file
 also compiles for the macOS (arm64-apple-macos) and Windows
 (x86_64-windows-gnu, MinGW-w64) targets on a Linux machine, so the
 platform-specific code paths are exercised by a real compiler; see
-`tools/check-cross-compile.sh`. A full CMake configure/build/CTest run on
+`tools/check-cross-compile.sh`. The Windows edition was also cross-built and
+started under Wine on that machine. A full CMake configure/build/CTest run on
 macOS and Windows still needs one of those machines (or the
 `.github/workflows/build.yml` job, which requires a token with the
 `workflow` scope to push).
 
-| Platform | Status |
-| --- | --- |
-| Linux | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
-| FreeBSD, OpenBSD and NetBSD | Portable Qt source; build not verified |
-| macOS | All sources and tests compile for arm64-apple-macos; full build and CTest run not verified |
-| Windows | All sources and tests compile for x86_64-windows-gnu (MinGW-w64); full build and CTest run not verified |
-| Haiku | Not a Listista target; Listi is the native Haiku application |
+Every platform package installs the program together with the icon and the
+launcher that desktop reads, so no payload path points at a missing file.
+
+| Platform | Package payload | Status |
+| --- | --- | --- |
+| Linux | `.deb` and `.tar.gz`: `bin/listista`, `applications/listista.desktop`, every hicolor PNG (16–256) and the scalable SVG plus `pixmaps` the entry names | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
+| FreeBSD, OpenBSD and NetBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Portable Qt source; no BSD build has been run |
+| macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | All sources and tests compile for arm64-apple-macos; no macOS build or CTest run has been verified |
+| Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine, where it keeps running and creates a top-level `Listista` window; CTest still needs a Windows machine |
+| Haiku | none | Not a Listista target; Listi is the native Haiku application |
 
 The current development build has 60 passing off-screen tests covering the
 pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
@@ -140,11 +144,20 @@ To install, and to build a package with CPack:
     sudo cmake --install build --prefix /usr/local
     cmake --build build --target package
 
-`package` produces a `listista_<version>_<arch>.deb` and a `.tar.gz` on Linux,
-a `.tar.gz` on macOS and the BSDs, and a `.zip` on Windows, so the same
-command works everywhere. The `.deb` dependencies are listed in
-`CMakeLists.txt`; override them with
-`-DCPACK_DEBIAN_PACKAGE_DEPENDS="..."` if your distribution uses other names.
+`package` writes a `listista_<version>_<arch>.deb` and a `.tar.gz` on Linux,
+a `Listista.app` inside a `.tar.gz` on macOS, the same Unix install tree in a
+`.tar.gz` on the BSDs, and a `.zip` with `bin/listista.exe`, `listista.ico`,
+LICENSE and README on Windows, so one command describes every platform's
+payload. The `.deb` dependencies are listed in `CMakeLists.txt`; override
+them with `-DCPACK_DEBIAN_PACKAGE_DEPENDS="..."` if your distribution uses
+other names.
+
+The artwork lives in `icons/`: the SVG and the 16–256 PNGs are installed
+into the hicolor theme for Linux and the BSDs, the same PNGs are embedded in
+the binary as the window icon, and `tools/make-platform-icons.py` repacks
+them into `icons/listista.ico` (the Windows executable icon and
+`listista.ico` beside it) and `icons/listista.icns` (the macOS bundle icon)
+when the artwork changes.
 
 ## Running
 

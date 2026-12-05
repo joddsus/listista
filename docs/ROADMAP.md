@@ -91,8 +91,6 @@ See also:
   built-in keys (Up, Redo) replaces both with the single typed key, and no
   warning is given when a key is assigned to a second command in the same
   pass.
-- **Multi-tab session restore** remembers folders and the active side but not
-  each tab's scroll position, selection or filter.
 - **macOS packaging** ships a `.tar.gz` containing `Listista.app`; no `.dmg`
   is produced.
 - **Windows packaging** ships `bin/listista.exe`, `listista.ico`, LICENSE and
@@ -111,6 +109,13 @@ See also:
   `tests/test_shelf.cpp::addFromMimeDataAddsAndSkipsDuplicates`. The rest of
   the drop handling (refresh, dock visibility, status message) stays in
   `MainWindow::eventFilter` and is unchanged.
+
+- **Multi-tab session restore** (2026-12-05): each tab now persists and
+  restores its folder, active side, filter text, selection and scroll
+  position for both panels. Filter is applied synchronously; selection and
+  scroll are restored once the folder has loaded. Covered by
+  `tests/test_sessionstore.cpp::perPanelStateRoundTrip` (data layer) and the
+  existing `tests/test_windowui` session tests (window wiring).
 
 ## Known blockers and environment limits
 

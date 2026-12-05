@@ -11,6 +11,7 @@ class TestSessionStore : public QObject
     Q_OBJECT
 private slots:
     void twoTabsRoundTrip();
+    void perPanelStateRoundTrip();
     void truncatedSessionRejected();
     void missingFoldersSkipped();
     void unknownKindSkipped();
@@ -139,6 +140,51 @@ void TestSessionStore::emptySessionHasNoValue()
     SessionStore::Session session;
     session.tabs = {{QString(), QString(), false}};
     QVERIFY(SessionStore::serialize(session).isEmpty());
+}
+
+void TestSessionStore::perPanelStateRoundTrip()
+{
+    SessionStore::Session session;
+    SessionStore::Tab tab;
+    tab.source = QStringLiteral("file:///a");
+    tab.dest = QStringLiteral("file:///b");
+    tab.sourceFilter = QStringLiteral("*.txt");
+    tab.destFilter = QStringLiteral("report");
+    tab.sourceSelection = {QStringLiteral("one.txt"), QStringLiteral("two.txt")};
+    tab.destSelection = {QStringLiteral("out.pdf")};
+    tab.sourceScroll = 120;
+    tab.destScroll = 0;
+    tab.destActive = true;
+    session.tabs = {tab};
+    session.current = 0;
+
+    const QString text = SessionStore::serialize(session);
+    QVERIFY(!text.isEmpty());
+
+    SessionStore::Session read;
+    QVERIFY(SessionStore::deserialize(text, &read));
+    QCOMPARE(read.tabs.size(), 1);
+    QCOMPARE(read.tabs.at(0).sourceFilter, QStringLiteral("*.txt"));
+    QCOMPARE(read.tabs.at(0).destFilter, QStringLiteral("report"));
+    QCOMPARE(read.tabs.at(0).sourceSelection, tab.sourceSelection);
+    QCOMPARE(read.tabs.at(0).destSelection, tab.destSelection);
+    QCOMPARE(read.tabs.at(0).sourceScroll, 120);
+    QCOMPARE(read.tabs.at(0).destScroll, 0);
+
+    // Older sessions without these fields still deserialize with defaults.
+    QJsonObject legacy;
+    QJsonArray tabs;
+    QJsonObject t;
+    t.insert(QStringLiteral("source"), QStringLiteral("file:///x"));
+    t.insert(QStringLiteral("dest"), QStringLiteral("file:///y"));
+    tabs.append(t);
+    legacy.insert(QStringLiteral("tabs"), tabs);
+    SessionStore::Session old;
+    QVERIFY(SessionStore::deserialize(
+        QString::fromUtf8(QJsonDocument(legacy).toJson(QJsonDocument::Compact)), &old));
+    QVERIFY(old.tabs.at(0).sourceFilter.isEmpty());
+    QVERIFY(old.tabs.at(0).sourceSelection.isEmpty());
+    QCOMPARE(old.tabs.at(0).sourceScroll, 0);
 }
 
 QTEST_MAIN(TestSessionStore)

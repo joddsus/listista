@@ -33,6 +33,26 @@ QString serialize(const Session &session)
             object.insert(QStringLiteral("dest"), tab.dest);
             object.insert(QStringLiteral("active"),
                            tab.destActive ? QStringLiteral("dest") : QStringLiteral("source"));
+            if (!tab.sourceFilter.isEmpty())
+                object.insert(QStringLiteral("sourceFilter"), tab.sourceFilter);
+            if (!tab.destFilter.isEmpty())
+                object.insert(QStringLiteral("destFilter"), tab.destFilter);
+            if (!tab.sourceSelection.isEmpty()) {
+                QJsonArray sel;
+                for (const QString &name : tab.sourceSelection)
+                    sel.append(name);
+                object.insert(QStringLiteral("sourceSelection"), sel);
+            }
+            if (!tab.destSelection.isEmpty()) {
+                QJsonArray sel;
+                for (const QString &name : tab.destSelection)
+                    sel.append(name);
+                object.insert(QStringLiteral("destSelection"), sel);
+            }
+            if (tab.sourceScroll != 0)
+                object.insert(QStringLiteral("sourceScroll"), tab.sourceScroll);
+            if (tab.destScroll != 0)
+                object.insert(QStringLiteral("destScroll"), tab.destScroll);
             tabs.append(object);
         }
         if (tabs.isEmpty())
@@ -90,6 +110,26 @@ bool deserialize(const QString &text, Session *session)
 
         tab.destActive
             = object.value(QStringLiteral("active")).toString() == QLatin1String("dest");
+
+        tab.sourceFilter = object.value(QStringLiteral("sourceFilter")).toString();
+        tab.destFilter = object.value(QStringLiteral("destFilter")).toString();
+
+        const QJsonValue srcSel = object.value(QStringLiteral("sourceSelection"));
+        if (srcSel.isArray()) {
+            for (const QJsonValue &v : srcSel.toArray())
+                if (v.isString())
+                    tab.sourceSelection.append(v.toString());
+        }
+        const QJsonValue dstSel = object.value(QStringLiteral("destSelection"));
+        if (dstSel.isArray()) {
+            for (const QJsonValue &v : dstSel.toArray())
+                if (v.isString())
+                    tab.destSelection.append(v.toString());
+        }
+
+        tab.sourceScroll = object.value(QStringLiteral("sourceScroll")).toInt(0);
+        tab.destScroll = object.value(QStringLiteral("destScroll")).toInt(0);
+
         result.tabs.append(tab);
     }
 

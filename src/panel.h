@@ -54,6 +54,10 @@ public:
     // The same filter the Ctrl+F bar applies, kept on the flat model and every
     // open Miller column so both views summarize the same visible rows.
     void setFilter(const QString &filter);
+    // The text in the folder filter bar, so a session can remember and
+    // restore it. Setting it updates the model and every open Miller column.
+    QString filterText() const;
+    void setFilterText(const QString &text);
 
     bool millerView() const;
     void setMillerView(bool miller);

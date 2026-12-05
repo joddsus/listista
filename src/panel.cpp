@@ -397,6 +397,19 @@ void Panel::setFilter(const QString &filter)
         m_miller->setFilter(filter);
 }
 
+QString Panel::filterText() const
+{
+    return m_filterBar ? m_filterBar->text() : QString();
+}
+
+void Panel::setFilterText(const QString &text)
+{
+    if (m_filterBar)
+        m_filterBar->setText(text);
+    else
+        setFilter(text);
+}
+
 void Panel::setPreviewVisible(bool visible)
 {
     if (m_preview)

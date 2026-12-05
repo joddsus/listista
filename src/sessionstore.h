@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QVector>
 
@@ -15,6 +16,13 @@ struct Tab
     QString source;
     QString dest;
     bool destActive = false;
+    // Per-panel state restored after the folder has loaded.
+    QString sourceFilter;
+    QString destFilter;
+    QStringList sourceSelection;
+    QStringList destSelection;
+    int sourceScroll = 0;
+    int destScroll = 0;
 };
 
 struct Session

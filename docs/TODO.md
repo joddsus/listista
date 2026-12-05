@@ -446,11 +446,10 @@ Last updated: 2026-12-05.
 - [ ] Still open: a destination that exists is resolved by the modal
   conflict dialog, which cannot be driven headless.
 
-- [ ] Still open: multi-tab session restore does not remember each tab's
-  scroll position, selection or filter (only folders and the active side).
-  Session restore was exercised off-screen; no real restart was observed on a
-  display. Miller columns now keep every column's cursor and selection
-  across a rescan (see below); the per-column restore is driven by each
-  column model's own `aboutToReload`/`loaded`, so it is exercised by
-  `TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans`, not by a
-  display.
+- [x] Multi-tab session restore now remembers each tab's folder, active
+  side, filter text, selection and scroll position for both panels
+  (2026-12-05). Filter is applied synchronously; selection and scroll are
+  restored once the folder has loaded. Covered by
+  `TestSessionStore::perPanelStateRoundTrip` and the existing WindowUi
+  session tests. Session restore is exercised off-screen; no real restart
+  was observed on a display.

@@ -70,6 +70,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QHeaderView>
+#include <QScrollBar>
 #include <QPalette>
 
 #include <algorithm>
@@ -5715,10 +5716,80 @@ void MainWindow::restoreSession(const QString &startPath)
             newTab();
 
         Tab &tab = m_tabs[index];
-        if (tab.source)
+        if (tab.source) {
             tab.source->setUri(source);
-        if (tab.dest)
+            // Filter is applied to the model immediately, so it does not have
+            // to wait for the folder to finish loading.
+            tab.source->setFilterText(saved.sourceFilter);
+            // Selection and scroll position need the rows to exist, so they
+            // are restored once the folder has actually loaded.
+            const QStringList srcSel = saved.sourceSelection;
+            const int srcScroll = saved.sourceScroll;
+            if (!srcSel.isEmpty() || srcScroll != 0) {
+                auto conn = std::make_shared<QMetaObject::Connection>();
+                *conn = connect(tab.source->model(), &DirModel::loaded,
+                                tab.source, [conn, tabPtr = tab.source, srcSel, srcScroll](int count) {
+                    if (count <= 0)
+                        return;
+                    QItemSelectionModel *srcSm = tabPtr->view()->selectionModel();
+                    if (srcSm)
+                        srcSm->clearSelection();
+                    bool srcFirst = true;
+                    for (const QString &name : srcSel) {
+                        const int row = tabPtr->model()->indexOf(name);
+                        if (row < 0)
+                            continue;
+                        const QModelIndex idx = tabPtr->model()->index(row, 0);
+                        if (srcSm)
+                            srcSm->select(idx, srcFirst
+                                ? QItemSelectionModel::ClearAndSelect
+                                : QItemSelectionModel::Select);
+                        if (srcFirst) {
+                            tabPtr->view()->setCurrentIndex(idx);
+                            srcFirst = false;
+                        }
+                    }
+                    if (srcScroll != 0 && tabPtr->view()->verticalScrollBar())
+                        tabPtr->view()->verticalScrollBar()->setValue(srcScroll);
+                    QObject::disconnect(*conn);
+                });
+            }
+        }
+        if (tab.dest) {
             tab.dest->setUri(dest);
+            tab.dest->setFilterText(saved.destFilter);
+            const QStringList dstSel = saved.destSelection;
+            const int dstScroll = saved.destScroll;
+            if (!dstSel.isEmpty() || dstScroll != 0) {
+                auto conn = std::make_shared<QMetaObject::Connection>();
+                *conn = connect(tab.dest->model(), &DirModel::loaded,
+                                tab.dest, [conn, tabPtr = tab.dest, dstSel, dstScroll](int count) {
+                    if (count <= 0)
+                        return;
+                    QItemSelectionModel *dstSm = tabPtr->view()->selectionModel();
+                    if (dstSm)
+                        dstSm->clearSelection();
+                    bool dstFirst = true;
+                    for (const QString &name : dstSel) {
+                        const int row = tabPtr->model()->indexOf(name);
+                        if (row < 0)
+                            continue;
+                        const QModelIndex idx = tabPtr->model()->index(row, 0);
+                        if (dstSm)
+                            dstSm->select(idx, dstFirst
+                                ? QItemSelectionModel::ClearAndSelect
+                                : QItemSelectionModel::Select);
+                        if (dstFirst) {
+                            tabPtr->view()->setCurrentIndex(idx);
+                            dstFirst = false;
+                        }
+                    }
+                    if (dstScroll != 0 && tabPtr->view()->verticalScrollBar())
+                        tabPtr->view()->verticalScrollBar()->setValue(dstScroll);
+                    QObject::disconnect(*conn);
+                });
+            }
+        }
         if (tab.source && tab.dest)
             tab.active = saved.destActive ? tab.dest : tab.source;
         ++index;
@@ -5747,10 +5818,20 @@ void MainWindow::saveSession()
     session.tabs.reserve(m_tabs.size());
     for (const Tab &tab : m_tabs) {
         SessionStore::Tab saved;
-        if (tab.source)
+        if (tab.source) {
             saved.source = VfsUri::redactCredentials(tab.source->uri());
-        if (tab.dest)
+            saved.sourceFilter = tab.source->filterText();
+            saved.sourceSelection = tab.source->selection();
+            saved.sourceScroll = tab.source->view()->verticalScrollBar()
+                ? tab.source->view()->verticalScrollBar()->value() : 0;
+        }
+        if (tab.dest) {
             saved.dest = VfsUri::redactCredentials(tab.dest->uri());
+            saved.destFilter = tab.dest->filterText();
+            saved.destSelection = tab.dest->selection();
+            saved.destScroll = tab.dest->view()->verticalScrollBar()
+                ? tab.dest->view()->verticalScrollBar()->value() : 0;
+        }
         saved.destActive = tab.active == tab.dest;
         session.tabs.append(saved);
     }

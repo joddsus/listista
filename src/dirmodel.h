@@ -107,6 +107,9 @@ private:
     void rebuildVisible();
 
     QString m_uri;
+    // The folder whose rows the model holds, so a rescan of the same folder is
+    // told apart from a navigation into a different one.
+    QString m_loadedUri;
     QString m_lastError;
     QVector<Entry> m_entries;
     QVector<int> m_visible;

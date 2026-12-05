@@ -76,10 +76,6 @@ void DirModel::setUri(const QString &uri)
 
 void DirModel::refresh()
 {
-    // The rows are about to be rebuilt from disk. The panel restores its
-    // selection and current row by name afterwards; announce the reload so it
-    // can capture them while the rows still mean what the view shows.
-    emit aboutToReload();
     startScan();
 }
 
@@ -99,6 +95,7 @@ void DirModel::setFilter(const QString &filter)
     // Reset before the rows change. Rebuilding first and announcing the reset
     // afterwards showed the new rows to a view that reads the row count while
     // the model is being reset, under the old model.
+    emit aboutToReload();
     beginResetModel();
     m_filter = filter;
     rebuildVisible();
@@ -126,9 +123,11 @@ void DirModel::setSort(int column, Qt::SortOrder order)
     // The rows keep their indexes but change meaning. Without the reset the
     // view would still paint the old order and any persistent index would point
     // at a different file; the panel reselects by name afterwards.
+    emit aboutToReload();
     beginResetModel();
     sortEntries();
     endResetModel();
+    emit loaded(m_visible.size());
     emit sortChanged(m_sortColumn, m_sortOrder);
 }
 
@@ -157,12 +156,19 @@ void DirModel::applyScan(const QString &uri, quint64 token, const QVector<Entry>
     if (token != m_token || uri != m_uri)
         return;
 
+    // The rows already show this folder: the reset discards the selection and
+    // current row, so let the panel capture them first. A load of a different
+    // folder restores the state its navigation captured instead.
+    if (uri == m_loadedUri)
+        emit aboutToReload();
+
     beginResetModel();
     m_entries = entries;
     m_lastError.clear();
     sortEntries();
     rebuildVisible();
     endResetModel();
+    m_loadedUri = uri;
 
     emit loaded(m_entries.size());
 }
@@ -172,9 +178,13 @@ void DirModel::applyFailure(const QString &uri, quint64 token, const QString &er
     if (token != m_token || uri != m_uri)
         return;
 
+    if (uri == m_loadedUri)
+        emit aboutToReload();
+
     beginResetModel();
     m_entries.clear();
     endResetModel();
+    m_loadedUri = uri;
 
     m_lastError = error;
     emit loaded(0);

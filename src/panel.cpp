@@ -179,6 +179,9 @@ Panel::Panel(QWidget *parent)
     // that follows puts them back through the same pending state a
     // navigation restores, so the watcher and the refresh after a completed
     // operation keep the user's place.
+    // A reset of the rows the panel is showing would drop the selection and
+    // the current row; DirModel announces it right before the reset, so this
+    // captures them while they still name the rows the view shows.
     connect(m_model, &DirModel::aboutToReload, this, [this]() {
         m_hasPendingRestore = true;
         m_pendingUri = m_model->uri();

@@ -363,20 +363,22 @@ Last updated: 2026-12-05.
   `menusMarkTogglesAsChecked`, `menuBarFollowsTheActivePane` (all three
   fail without the fix).
 
-- [x] An automatic reload keeps the user's place: the folder watcher and
-  the refresh after a completed operation capture the selected names and
-  the current file before `DirModel::refresh()` resets the model, and the
-  load that follows restores them by name through the same pending state a
-  navigation uses. Vanished names are skipped, a vanished current file
-  leaves the cursor on the first row, and an empty pane restores nothing.
-  `DirModel::aboutToReload` and
-  `TestWindowUi::automaticRefreshKeepsTheSelectionAndCurrent` (fails
-  without the fix: the current name was empty after a refresh).
+- [x] An automatic reload keeps the user's place: `DirModel` announces
+  `aboutToReload` right before every reset of the folder it already shows
+  (the watcher/operation refresh, the hidden-file toggle, the flat toggle,
+  the filter and the sort), and `Panel` captures the selected names and the
+  current file into the same pending state a navigation uses, restoring
+  them on the following `loaded`. Vanished names are skipped, a vanished
+  current file leaves the cursor on the first row, and an empty pane
+  restores nothing. A load of a *different* folder announces nothing, so
+  the navigation's own remembered state still wins.
+  `TestWindowUi::automaticRefreshKeepsTheSelectionAndCurrent` and
+  `TestWindowUi::hiddenToggleAndFilterKeepTheSelectionAndCurrent` (both
+  fail without the fix: the current name was empty after the reset).
 
 - [ ] Still open: multi-tab session restore does not remember each tab's
   scroll position, selection or filter (only folders and the active side).
   Session restore was exercised off-screen; no real restart was observed on a
-  display. Toggling the hidden-file filter (`DirModel::setShowHidden`)
-  still rescans without the by-name restore; only `refresh()` announces a
-  reload. Miller columns restore the flat cursor but not per-column
-  cursors after a reload.
+  display. Miller columns restore the visible rightmost column's cursor
+  through `Panel`, but the per-column cursors of the columns to its left
+  are not remembered across a rescan.

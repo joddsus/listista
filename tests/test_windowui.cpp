@@ -93,6 +93,7 @@ private slots:
     void menusMarkTogglesAsChecked();
     void menuBarFollowsTheActivePane();
     void automaticRefreshKeepsTheSelectionAndCurrent();
+    void hiddenToggleAndFilterKeepTheSelectionAndCurrent();
 
 private:
     QTemporaryDir m_config;
@@ -619,6 +620,67 @@ void TestWindowUi::automaticRefreshKeepsTheSelectionAndCurrent()
     QTRY_COMPARE_WITH_TIMEOUT(emptied.count(), 1, 10000);
     QCOMPARE(panel->currentName(), QString());
     QVERIFY(panel->selection().isEmpty());
+    window.close();
+}
+
+void TestWindowUi::hiddenToggleAndFilterKeepTheSelectionAndCurrent()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(writeFile(folder.filePath(QStringLiteral("a.txt")), QByteArray("a")));
+    QVERIFY(writeFile(folder.filePath(QStringLiteral("b.txt")), QByteArray("b")));
+    QVERIFY(writeFile(folder.filePath(QStringLiteral("c.txt")), QByteArray("c")));
+    QVERIFY(writeFile(folder.filePath(QStringLiteral(".hidden.txt")), QByteArray("h")));
+
+    MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 3, 10000);
+
+    QItemSelectionModel *selection = panel->view()->selectionModel();
+    QVERIFY(selection);
+    const QModelIndex b = panel->model()->index(panel->model()->indexOf(QStringLiteral("b.txt")), 0);
+    const QModelIndex c = panel->model()->index(panel->model()->indexOf(QStringLiteral("c.txt")), 0);
+    selection->setCurrentIndex(b, QItemSelectionModel::NoUpdate);
+    selection->select(b, QItemSelectionModel::Select);
+    selection->select(c, QItemSelectionModel::Select);
+    QCOMPARE(panel->currentName(), QStringLiteral("b.txt"));
+
+    // The hidden-file toggle rescans the folder. The dotfile appears and
+    // disappears, but b.txt and c.txt keep their selection and b.txt its
+    // current row.
+    panel->setShowHidden(true);
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 4, 10000);
+    QCOMPARE(panel->currentName(), QStringLiteral("b.txt"));
+    QCOMPARE(panel->selection(), (QStringList{QStringLiteral("b.txt"), QStringLiteral("c.txt")}));
+
+    panel->setShowHidden(false);
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 3, 10000);
+    QCOMPARE(panel->currentName(), QStringLiteral("b.txt"));
+    QCOMPARE(panel->selection(), (QStringList{QStringLiteral("b.txt"), QStringLiteral("c.txt")}));
+
+    // A filter that hides b.txt: the name is dropped, not moved onto another
+    // row, the current file falls back to the first row the way focusLister()
+    // would, and the surviving selected name stays selected.
+    panel->setFilter(QStringLiteral("c"));
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    QCOMPARE(panel->currentName(), QStringLiteral("c.txt"));
+    QCOMPARE(panel->selection(), QStringList{QStringLiteral("c.txt")});
+
+    // Clearing the filter brings the rows back and keeps the place.
+    panel->setFilter(QString());
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 3, 10000);
+    QCOMPARE(panel->currentName(), QStringLiteral("c.txt"));
+    QCOMPARE(panel->selection(), QStringList{QStringLiteral("c.txt")});
+
+    // A filter that hides the current file and the selected one: both are
+    // dropped cleanly and the cursor lands on the first remaining row.
+    panel->setFilter(QStringLiteral("a"));
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    QCOMPARE(panel->currentName(), QStringLiteral("a.txt"));
+    QVERIFY(panel->selection().isEmpty());
+
+    panel->setFilter(QString());
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 3, 10000);
     window.close();
 }
 

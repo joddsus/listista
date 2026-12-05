@@ -404,3 +404,25 @@ passed and 1 failed; restored, 18 passed.
   entry when the remembered current file is gone, and an empty pane
   restores nothing. The same test covers the deleted-file case
   (`b.txt` removed: selection becomes `c.txt`, current becomes `a.txt`).
+
+## Every rescan, not only refresh(), keeps the place (5 December 2026)
+
+Same tree: 62 test programs, 605 checks, no failures. Against the previous
+commit the new test failed with `Actual (panel->currentName()): ""` and
+`Expected (QStringLiteral("b.txt")): "b.txt"` at `test_windowui.cpp(653)`,
+17 passed and 2 failed before the fix; restored, 19 passed.
+
+- **The hidden-file toggle, the filter and the sort still dropped the
+  selection and current row.** Only `DirModel::refresh()` announced a
+  reload, and a rescan already in flight could consume the captured state
+  for a new one. `aboutToReload()` is now emitted at the reset itself:
+  `applyScan()` emits it only when the scan is for the folder the rows
+  already show (`m_loadedUri`), `applyFailure()` does the same, and
+  `setFilter()`/`setSort()` emit before their synchronous reset.
+  `setSort()` also emits `loaded()` so the by-name restore runs on the new
+  order. A load of a different folder stays silent, leaving the
+  navigation's remembered state to restore. **Tests:**
+  `TestWindowUi::hiddenToggleAndFilterKeepTheSelectionAndCurrent` covers
+  the dotfile appearing and disappearing, a filter hiding a selected name
+  and the current file (dropped, cursor on the first row), clearing the
+  filter, and a filter hiding both.

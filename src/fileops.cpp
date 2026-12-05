@@ -25,6 +25,11 @@
 #include <sys/xattr.h>
 #endif
 
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <sys/stat.h>
+#endif
+
 // Linux gives every extended-attribute call an l* spelling that does not follow
 // a symlink; macOS has no l* functions and takes XATTR_NOFOLLOW as an option
 // with an extra position argument instead. Windows has no such namespace at
@@ -44,6 +49,14 @@ constexpr qint64 kCopyChunk = 256 * 1024;
 bool cancelledNow(const FileOps::Progress &progress)
 {
     return progress.cancelled && progress.cancelled();
+}
+
+// An entry that cannot be stat'ed, notably a dangling symlink, still owns its
+// name. A plain exists() follows the link, so it would miss it and let a later
+// rename quietly replace the link.
+bool entryExists(const QString &path)
+{
+    return QFileInfo::exists(path) || QFileInfo(path).isSymLink();
 }
 
 void waitIfPaused(const FileOps::Progress &progress)
@@ -214,6 +227,49 @@ QStringList metadataDifferences(const QString &source, const QString &target)
 bool copyFileData(const QString &source, const QString &target, QString *error,
                   const FileOps::Progress &progress)
 {
+#if defined(Q_OS_UNIX)
+    // A pipe has no bytes to read: opening one waits for another process to
+    // write, which would freeze the whole job. It is recreated with the same
+    // mode and timestamps instead, and a device or socket, whose contents
+    // cannot be copied into an ordinary folder, is reported instead of opened.
+    struct ::stat special;
+    if (::lstat(QFile::encodeName(source).constData(), &special) == 0
+        && !S_ISREG(special.st_mode)) {
+        if (!S_ISFIFO(special.st_mode)) {
+            if (error) {
+                *error = QObject::tr("Could not copy %1: it is not a regular file")
+                             .arg(QFileInfo(source).fileName());
+            }
+            return false;
+        }
+
+        const QString staged = AtomicFile::stagingPath(target, QStringLiteral("copy"));
+        const QByteArray nativeStaged = QFile::encodeName(staged);
+        QFile::remove(staged);
+        if (::mkfifo(nativeStaged.constData(), mode_t(special.st_mode & 07777)) != 0) {
+            if (error) {
+                *error = QObject::tr("Could not create the pipe %1")
+                             .arg(QFileInfo(target).fileName());
+            }
+            return false;
+        }
+#if defined(Q_OS_LINUX)
+        const struct timespec times[2] = {special.st_atim, special.st_mtim};
+        ::utimensat(AT_FDCWD, nativeStaged.constData(), times, AT_SYMLINK_NOFOLLOW);
+#endif
+        if (::rename(nativeStaged.constData(), QFile::encodeName(target).constData()) != 0) {
+            QFile::remove(staged);
+            if (error) {
+                *error = QObject::tr("Could not replace %1").arg(QFileInfo(target).fileName());
+            }
+            return false;
+        }
+        if (progress.itemDone)
+            progress.itemDone();
+        return true;
+    }
+#endif
+
     QFile in(source);
     if (!in.open(QIODevice::ReadOnly)) {
         if (error)
@@ -361,7 +417,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
 
     // Conflict check for an existing destination. A top-level conflict has
     // already been answered by the caller, so it must not ask twice.
-    if (!conflictResolved && !TransferPlan::samePath(source, target) && QFileInfo::exists(target)
+    if (!conflictResolved && !TransferPlan::samePath(source, target) && entryExists(target)
         && progress.conflict) {
         const int action = progress.conflict(source, target);
         if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll)
@@ -380,7 +436,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
     // A symlink is copied as a symlink: following it would duplicate data and
     // could loop forever on a directory that points at its own parent.
     if (info.isSymLink()) {
-        if (QFileInfo::exists(destination) && !QFile::remove(destination)) {
+        if (entryExists(destination) && !QFile::remove(destination)) {
             if (error)
                 *error = QObject::tr("Could not overwrite %1").arg(destination);
             return FileOps::CopyFailed;
@@ -2377,7 +2433,7 @@ QString trashBaseDir()
 
 QString uniqueTrashName(const QString &filesDir, const QString &name)
 {
-    if (!QFileInfo::exists(QDir(filesDir).filePath(name)))
+    if (!entryExists(QDir(filesDir).filePath(name)))
         return name;
 
     const QFileInfo info(name);
@@ -2386,7 +2442,7 @@ QString uniqueTrashName(const QString &filesDir, const QString &name)
 
     for (int i = 2; i < 10000; ++i) {
         const QString candidate = QStringLiteral("%1.%2%3").arg(base).arg(i).arg(suffix);
-        if (!QFileInfo::exists(QDir(filesDir).filePath(candidate)))
+        if (!entryExists(QDir(filesDir).filePath(candidate)))
             return candidate;
     }
     return name;
@@ -2572,7 +2628,7 @@ bool restoreFromTrash(const QStringList &trashNames, QString *error)
             for (int i = 2; i < 10000; ++i) {
                 const QString candidate = QDir(dir).filePath(
                     QStringLiteral("%1 (%2)%3").arg(baseName).arg(i).arg(suffix));
-                if (!QFileInfo::exists(candidate)) {
+                if (!entryExists(candidate)) {
                     dest = candidate;
                     break;
                 }
@@ -2644,7 +2700,7 @@ bool restoreLocalPaths(const QStringList &paths, QStringList *restored, QString 
 
         // A selected entry inside the trash itself is restored by its name.
         if (TransferPlan::isInside(normalised, filesDir)
-            && QFileInfo(QDir(filesDir).filePath(QFileInfo(path).fileName())).exists()) {
+            && entryExists(QDir(filesDir).filePath(QFileInfo(path).fileName()))) {
             names.append(QFileInfo(path).fileName());
             continue;
         }
@@ -2671,7 +2727,10 @@ bool emptyTrash(QString *error)
 
     const Progress noProgress;
     QDir files(filesDir);
-    for (const QString &name : files.entryList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
+    // System includes entries whose target does not stat, so a dangling symlink
+    // is emptied too instead of hiding in the trash forever.
+    for (const QString &name : files.entryList(QDir::AllEntries | QDir::System
+                                              | QDir::NoDotAndDotDot)) {
         // A folder symlink in the trash is a link, not the folder it points at.
         if (!removeTreeLocal(filesDir + QLatin1Char('/') + name, error, noProgress))
             return false;

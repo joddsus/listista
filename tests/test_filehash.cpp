@@ -4,6 +4,11 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
+
 class TestFileHash : public QObject
 {
     Q_OBJECT
@@ -46,6 +51,25 @@ private slots:
         const QString digest = FileHash::hexDigest(QStringLiteral("/no/such/file"), FileHash::Algorithm::Sha256, &error);
         QVERIFY(digest.isEmpty());
         QVERIFY(!error.isEmpty());
+    }
+
+    void pipeIsRefusedWithoutOpeningIt()
+    {
+#ifdef Q_OS_UNIX
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("pipe"));
+        QCOMPARE(::mkfifo(QFile::encodeName(path).constData(), 0600), 0);
+        QVERIFY(!FileHash::isRegularFile(path));
+
+        // Opening a pipe would wait for a writer that never comes.
+        QString error;
+        const QString digest = FileHash::hexDigest(path, FileHash::Algorithm::Sha256, &error);
+        QVERIFY(digest.isEmpty());
+        QVERIFY(!error.isEmpty());
+#else
+        QSKIP("Pipes are not available on this platform");
+#endif
     }
 
     void algorithmNames()

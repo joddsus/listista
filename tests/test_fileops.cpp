@@ -3,6 +3,11 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
+
 #include "fileops.h"
 #include "treesnapshot.h"
 
@@ -24,10 +29,14 @@ private slots:
     void moveFolderIntoItselfRejected();
     void moveSymlinkKeepsTargetContents();
     void emptyTrashKeepsSymlinkTarget();
+    void emptyTrashRemovesDanglingSymlink();
+    void trashKeepsDanglingEntryWithSameName();
     void movePreservesModeAndLinks();
     void moveKeepsSourceWhenItChangesDuringCopy();
     void trashReportsPerItem();
     void restoreOnlyTheMatchingTrashEntry();
+    void copyRecreatesPipeWithoutOpeningIt();
+    void copyAsksBeforeReplacingDanglingSymlink();
 };
 
 namespace {
@@ -483,6 +492,51 @@ void TestFileOps::emptyTrashKeepsSymlinkTarget()
     QVERIFY(!QFileInfo(filesDir + QStringLiteral("/link")).isSymLink());
 }
 
+void TestFileOps::emptyTrashRemovesDanglingSymlink()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
+
+    const QString filesDir = FileOps::trashFolderPath();
+    QVERIFY(QDir().mkpath(filesDir));
+    QVERIFY(QDir().mkpath(QFileInfo(filesDir).absolutePath() + QStringLiteral("/info")));
+    const QString entry = filesDir + QStringLiteral("/gone");
+    QVERIFY(QFile::link(tmp.path() + QStringLiteral("/no-such-target"), entry));
+    QVERIFY(QFileInfo(entry).isSymLink());
+    QVERIFY(!QFileInfo::exists(entry));
+
+    QString error;
+    QVERIFY2(FileOps::emptyTrash(&error), qPrintable(error));
+    QVERIFY(error.isEmpty());
+    // A dangling symlink is an entry too: the trash must end up empty.
+    QVERIFY(!QFileInfo(entry).isSymLink());
+}
+
+void TestFileOps::trashKeepsDanglingEntryWithSameName()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
+
+    const QString filesDir = FileOps::trashFolderPath();
+    QVERIFY(QDir().mkpath(filesDir));
+    QVERIFY(QDir().mkpath(QFileInfo(filesDir).absolutePath() + QStringLiteral("/info")));
+    const QString existing = filesDir + QStringLiteral("/gone.txt");
+    QVERIFY(QFile::link(tmp.path() + QStringLiteral("/no-such-target"), existing));
+
+    const QString source = tmp.path() + QStringLiteral("/gone.txt");
+    writeFile(source, QByteArray("text"));
+
+    const FileOps::TrashResult result = FileOps::moveToTrashDetailed({source});
+    QCOMPARE(result.trashed.size(), 1);
+    QCOMPARE(result.failed.size(), 0);
+    QCOMPARE(result.names.value(0), QStringLiteral("gone.2.txt"));
+    // The entry already in the trash was not replaced by the new one.
+    QCOMPARE(TreeSnapshot::readLinkTarget(existing),
+             tmp.path() + QStringLiteral("/no-such-target"));
+}
+
 void TestFileOps::movePreservesModeAndLinks()
 {
     QTemporaryDir tmp;
@@ -610,6 +664,68 @@ void TestFileOps::restoreOnlyTheMatchingTrashEntry()
 
     QVERIFY(FileOps::restoreLocalPaths({original}, nullptr, &error));
     QVERIFY2(QFileInfo::exists(original), qPrintable(error));
+}
+
+void TestFileOps::copyRecreatesPipeWithoutOpeningIt()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    const QString source = tmp.path() + QStringLiteral("/source");
+    const QString targetParent = tmp.path() + QStringLiteral("/target");
+    QVERIFY(QDir().mkpath(source));
+    QVERIFY(QDir().mkpath(targetParent));
+    const QString pipe = source + QStringLiteral("/pipe");
+    QCOMPARE(::mkfifo(QFile::encodeName(pipe).constData(), 0640), 0);
+
+    // Reading the pipe would wait for a writer that never comes.
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetParent, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    const QString copiedPipe = targetParent + QStringLiteral("/source/pipe");
+    QVERIFY(QFileInfo(copiedPipe).exists());
+    QVERIFY(!QFileInfo(copiedPipe).isFile());
+    QCOMPARE(QFileInfo(copiedPipe).permissions(), QFileInfo(pipe).permissions());
+    QCOMPARE(QFileInfo(copiedPipe).lastModified().toSecsSinceEpoch(),
+             QFileInfo(pipe).lastModified().toSecsSinceEpoch());
+#else
+    QSKIP("Pipes are not available on this platform");
+#endif
+}
+
+void TestFileOps::copyAsksBeforeReplacingDanglingSymlink()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    const QString source = tmp.path() + QStringLiteral("/source");
+    const QString targetParent = tmp.path() + QStringLiteral("/target");
+    QVERIFY(QDir().mkpath(source));
+    QVERIFY(QDir().mkpath(targetParent + QStringLiteral("/source")));
+    writeFile(source + QStringLiteral("/name.txt"), QByteArray("new"));
+    // The folder being merged into already holds a dangling link with that name.
+    const QString link = targetParent + QStringLiteral("/source/name.txt");
+    QVERIFY(QFile::link(tmp.path() + QStringLiteral("/no-such-target"), link));
+
+    int asked = 0;
+    FileOps::Progress progress;
+    progress.conflict = [&asked](const QString &, const QString &target) {
+        ++asked;
+        return target.endsWith(QStringLiteral("/source")) ? FileOps::ConflictReplace
+                                                         : FileOps::ConflictSkip;
+    };
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetParent, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    // The link inside the merged folder is a conflict too, not a free name.
+    QCOMPARE(asked, 2);
+    QCOMPARE(result.itemsSkipped, 1);
+    QVERIFY(QFileInfo(link).isSymLink());
 }
 
 QTEST_MAIN(TestFileOps)

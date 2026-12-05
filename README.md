@@ -59,9 +59,11 @@ GoLocations and ArchiveExtract).
 No interactive GUI tests exist yet: the newest suite builds the real window
 and drives its commands off-screen, but nothing clicks through the widgets.
 
-On 4 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13: all 60 test programs (558 checks) pass, and
-the binary starts off-screen and renders a window (`--screenshot`).
+On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
+Ubuntu 24.04 amd64 with GCC 13: all 60 test programs (565 checks) pass, and
+the binary starts off-screen and renders a window (`--screenshot`). Every test
+that needs a window now runs on the offscreen platform, so the suite no longer
+aborts on a headless Linux machine.
 
 ## Building
 
@@ -285,6 +287,13 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
   local test server.
 - Folder compare works on local folders only. Size differences are always
   checked; content differences require the SHA-256 option and read both files.
+- A pipe, socket or device in a folder is listed but never opened by copy,
+  checksums, compare, preview, shredding or the editor. Copying a pipe
+  recreates it with its mode and timestamps instead of waiting for a writer,
+  and the other commands refuse it with a message, so a folder such as `/tmp`
+  cannot freeze the window. The trash keeps and empties a dangling symlink,
+  and trashing an entry whose name is already taken in the trash never
+  replaces the link that is there.
 - Clipboard works: `Ctrl+C`/`Ctrl+X`/`Ctrl+V` move files between folders and
   panels. `Alt+V` views a file and `Alt+E` edits it in the built-in editor.
 - Built-in text viewer/editor and preview panes in Smiðja. The Thumbnails view

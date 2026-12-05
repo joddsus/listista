@@ -122,9 +122,11 @@ bool staysWithin(const QString &baseDir, const QString &candidate)
 
     if (target == base)
         return true;
-    if (target.startsWith(base + QLatin1Char('/')))
-        return true;
-    return false;
+    // The root folder already ends in a separator; adding another one would
+    // compare against "//" and refuse every path below it.
+    const QString prefix = base.endsWith(QLatin1Char('/')) ? base
+                                                            : base + QLatin1Char('/');
+    return target.startsWith(prefix);
 }
 
 QString safeJoin(const QString &baseDir, const QString &name, QString *error)

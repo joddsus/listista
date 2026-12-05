@@ -5,6 +5,8 @@
 #include <QTemporaryDir>
 
 #ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #endif
 
@@ -105,6 +107,24 @@ private slots:
         QFile check(second);
         QVERIFY(check.open(QIODevice::ReadOnly));
         QCOMPARE(check.readAll(), QByteArray("shared contents"));
+    }
+
+    void shredRefusesPipeWithoutOpeningIt()
+    {
+#ifdef Q_OS_UNIX
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("pipe"));
+        QCOMPARE(::mkfifo(QFile::encodeName(path).constData(), 0600), 0);
+
+        // Overwriting a pipe would wait for a reader that never comes.
+        QString error;
+        QVERIFY(!FileShred::shredFile(path, 1, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(QFileInfo(path).exists());
+#else
+        QSKIP("Pipes are not available on this platform");
+#endif
     }
 
     void shredsTree()

@@ -156,4 +156,41 @@ on the completed job.
     QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 
 On a headless runner also set `QT_PLUGIN_PATH` to the Qt platform-plugins
-folder; otherwise the three widget tests abort before running.
+folder. The three widget tests used to abort there because they had no
+platform of their own; each now runs on the offscreen platform, like the other
+window suites.
+
+## Follow-up: Linux bug hunt (5 December 2026)
+
+Rechecked on the same tree: 60 test programs, 565 checks, no failures. Each
+item below has a regression test that fails (or blocks forever) without the
+fix.
+
+- **A pipe, socket or device froze the window.** `QFile::open` on a pipe waits
+  for a writer, so copying `/tmp`, reading checksums of a selection, the
+  duplicate finder, compare, the preview, the editor or shredding could hang
+  the whole application. Copy now recreates a pipe with its mode and
+  timestamps and refuses a device or socket; every other reader checks
+  `FileHash::isRegularFile` (which is `QFileInfo::isFile`, so a dangling
+  symlink is still handled by its own path) or the same test before opening.
+  **Tests:** `FileOps::copyRecreatesPipeWithoutOpeningIt`,
+  `FileHash::pipeIsRefusedWithoutOpeningIt`,
+  `FileShred::shredRefusesPipeWithoutOpeningIt`.
+- **Empty trash left a dangling symlink behind.** `QDir::AllEntries` never
+  lists an entry whose target stat fails, so the file stayed in `Trash/files`
+  while its `.trashinfo` record was removed, and the folder never emptied.
+  `QDir::System` is now included. **Test:**
+  `FileOps::emptyTrashRemovesDanglingSymlink`.
+- **Trashing replaced a dangling symlink that had the same name.**
+  `QFileInfo::exists` follows the link, so a free name was seen and the
+  rename replaced the link already in the trash. The same check is now used
+  for the trash names, the restore candidates and restore-by-name.
+  **Test:** `FileOps::trashKeepsDanglingEntryWithSameName`.
+- **A merged folder replaced a dangling symlink without asking.** The nested
+  conflict check used `exists` where `uniqueTarget` already used
+  `exists || isSymLink`, so no dialog appeared and the copy took the link's
+  name. **Test:** `FileOps::copyAsksBeforeReplacingDanglingSymlink`.
+- **The filesystem root was refused as a destination base.**
+  `PathSafety::staysWithin` compared against `base + "/"`, which is `//` for
+  `/`, so nothing was ever contained in it. **Test:**
+  `PathSafety::staysWithinRoot`.

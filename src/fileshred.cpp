@@ -110,6 +110,14 @@ bool shredFile(const QString &path, int passes, QString *error)
         return false;
     }
 
+    // A pipe, socket or device has no contents to overwrite, and opening a
+    // pipe for writing waits for a reader that may never come.
+    if (!info.isFile()) {
+        if (error)
+            *error = QObject::tr("%1 is not a regular file").arg(path);
+        return false;
+    }
+
     // Shredding one name of a hard-linked file would corrupt every other name.
     if (!hasOtherHardLinks(path)) {
         if (!overwriteFile(path, passes, error))

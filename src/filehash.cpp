@@ -38,10 +38,24 @@ QCryptographicHash::Algorithm toQt(Algorithm algorithm)
     return QCryptographicHash::Sha256;
 }
 
+// Only a regular file has contents to read. A pipe, socket or device shares
+// the name of a file but opening one can block forever or fail, so the readers
+// check this first instead of hanging on the open.
+bool isRegularFile(const QString &path)
+{
+    return QFileInfo(path).isFile();
+}
+
 bool hashFile(const QString &path, Algorithm algorithm, QByteArray *digest, QString *error)
 {
     if (digest)
         digest->clear();
+
+    if (!isRegularFile(path)) {
+        if (error)
+            *error = QObject::tr("%1 is not a regular file").arg(path);
+        return false;
+    }
 
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {

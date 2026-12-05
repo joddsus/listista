@@ -948,7 +948,13 @@ void MainWindow::viewFiles(bool edit)
         if (Vfs::isLocal(uri)) {
             const QString path = Vfs::localPathOf(uri);
             QFile f(path);
-            if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            // Opening a pipe or a device would wait for data that is not there
+            // and freeze the window. It is left unread and the warning below
+            // says it was not opened.
+            const QFileInfo localInfo(path);
+            const bool special = localInfo.exists() && !localInfo.isFile()
+                && !localInfo.isDir() && !localInfo.isSymLink();
+            if (!special && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
                 content = QString::fromUtf8(f.readAll());
                 f.close();
                 readable = true;
@@ -3022,6 +3028,13 @@ void MainWindow::registerCommands()
                       }
                       const QString path1 = Vfs::localPathOf(uris.at(0));
                       const QString path2 = Vfs::localPathOf(uris.at(1));
+                      // Opening a pipe or a device would wait for data that is
+                      // not there, so only regular files are compared.
+                      if (!QFileInfo(path1).isFile() || !QFileInfo(path2).isFile()) {
+                          QMessageBox::information(this, tr("Compare files"),
+                                                  tr("Only regular files can be compared."));
+                          return;
+                      }
                       // Refuse before reading: the size check used to run after
                       // both files had already been read and decoded.
                       constexpr qint64 kMaxCompareBytes = 4 * 1024 * 1024;

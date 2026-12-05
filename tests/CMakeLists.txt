@@ -125,6 +125,7 @@ add_executable(test_clipboardtofile test_clipboardtofile.cpp ../src/clipboardtof
 target_include_directories(test_clipboardtofile PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_clipboardtofile PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 add_test(NAME ClipboardToFile COMMAND test_clipboardtofile)
+set_tests_properties(ClipboardToFile PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_jobreport test_jobreport.cpp ../src/jobreport.cpp)
 target_include_directories(test_jobreport PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -145,6 +146,7 @@ add_executable(test_imagedrop test_imagedrop.cpp ../src/imagedrop.cpp)
 target_include_directories(test_imagedrop PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_imagedrop PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 add_test(NAME ImageDrop COMMAND test_imagedrop)
+set_tests_properties(ImageDrop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_externaltools test_externaltools.cpp ../src/externaltools.cpp)
 target_include_directories(test_externaltools PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -155,6 +157,7 @@ add_executable(test_commandregistry test_commandregistry.cpp ../src/command.cpp)
 target_include_directories(test_commandregistry PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_commandregistry PRIVATE Qt6::Core Qt6::Test Qt6::Gui)
 add_test(NAME CommandRegistry COMMAND test_commandregistry)
+set_tests_properties(CommandRegistry PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_duplicatefinder test_duplicatefinder.cpp ../src/duplicatefinder.cpp ../src/filehash.cpp)
 target_include_directories(test_duplicatefinder PRIVATE ${CMAKE_SOURCE_DIR}/src)

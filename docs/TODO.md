@@ -1,6 +1,6 @@
 # Listista TODO
 
-Last updated: 2026-12-04.
+Last updated: 2026-12-05.
 
 ## Requested fixes
 
@@ -12,6 +12,30 @@ Last updated: 2026-12-04.
 - [x] Make Miller columns a real panel view instead of a small dock: the active
   pane switches between Details and a full-width column browser, with the path
   bar, filter and status line kept in place.
+
+## Bug hunt on Linux (5 December 2026)
+
+- [x] Run the three window tests that have no `QT_QPA_PLATFORM` setting
+  (ClipboardToFile, ImageDrop, CommandRegistry) on the offscreen platform, so
+  the documented `ctest` run passes on a headless machine instead of aborting
+  while loading the `xcb` plugin.
+- [x] Empty the trash down to nothing: a dangling symlink is an entry, so
+  `file.emptyTrash` lists it with `QDir::System` instead of leaving it there
+  beside a removed `.trashinfo` record.
+- [x] Never replace a trashed entry that shares a name: a dangling symlink
+  still owns its name in `Trash/files`, so a new item gets `name.2.suffix`
+  instead of a rename quietly replacing the link.
+- [x] Restore a dangling symlink by its trash name, and pick a free name when
+  the original path is taken by a dangling link, instead of failing or
+  replacing it.
+- [x] Ask before a copy replaces a dangling symlink inside a folder that is
+  being merged, the same way it asks at the top level.
+- [x] Never open a pipe, socket or device: copy, checksums, duplicate finder,
+  compare, preview, the editor and shredding each check that the entry is a
+  regular file. Copying a pipe recreates it with mode and timestamps, the
+  others report it. Opening one used to block the whole window for ever.
+- [x] Treat the filesystem root as contained in itself: `PathSafety::staysWithin`
+  compared against `//`, so every path below `/` was refused.
 
 ## File-operation safety audit (27 November 2026)
 

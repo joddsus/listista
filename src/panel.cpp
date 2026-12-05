@@ -848,6 +848,16 @@ void Panel::updatePreview()
         }
     }
 
+    // A pipe, socket or device in a local folder would block the preview while
+    // the MIME database sniffs it, so it is named instead of opened.
+    const QFileInfo localInfo(localPath);
+    if (localInfo.exists() && !localInfo.isFile() && !localInfo.isDir()
+        && !localInfo.isSymLink()) {
+        m_preview->setPixmap(QPixmap());
+        m_preview->setText(tr("%1\nNot a regular file").arg(name));
+        return;
+    }
+
     QMimeDatabase db;
     const QMimeType mime = db.mimeTypeForFile(localPath);
     if (mime.name().startsWith(QStringLiteral("image/"))) {

@@ -50,6 +50,14 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
 
 bool LocalBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *error)
 {
+    // Opening a pipe or a device would wait for data that is not there, so
+    // only a regular file has contents to fetch.
+    if (!QFileInfo(uri.path).isFile()) {
+        if (error)
+            *error = QStringLiteral("Could not read %1").arg(uri.path);
+        return false;
+    }
+
     // Copy through a sibling so a failed read never truncates an existing
     // target file.
     const QString staged = AtomicFile::stagingPath(targetFile, QStringLiteral("fetch"));

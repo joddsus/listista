@@ -39,6 +39,15 @@ private slots:
         QVERIFY(!PathSafety::sanitizePathComponent(QString()).isEmpty() == false);
     }
 
+    void staysWithinRoot()
+    {
+        QVERIFY(PathSafety::staysWithin(QStringLiteral("/"), QStringLiteral("/")));
+        QVERIFY(PathSafety::staysWithin(QStringLiteral("/"), QStringLiteral("/tmp/a")));
+        QVERIFY(PathSafety::staysWithin(QStringLiteral("/tmp/a"), QStringLiteral("/tmp/a/b")));
+        QVERIFY(!PathSafety::staysWithin(QStringLiteral("/tmp/a"), QStringLiteral("/tmp/ab")));
+        QVERIFY(!PathSafety::staysWithin(QStringLiteral("/tmp/a"), QStringLiteral("/etc/passwd")));
+    }
+
     void staysWithin()
     {
         const QString base = QStringLiteral("/tmp/dest");

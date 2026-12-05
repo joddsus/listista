@@ -324,3 +324,11 @@ run.
   one fails. **Tests:** `TestRenameBatch::existingTargetRefused`,
   `duplicateTargetsRefused`, `swappedNamesRefused`,
   `renamesRunAfterTheirTargetsMove`, `failedRenameUndoesTheEarlierOnes`.
+
+- **Filtering reset the model after changing its rows.** `DirModel::setFilter`
+  rebuilt `m_visible` and only then called `beginResetModel`, so a view that
+  reads the row count while the model announces the reset sees the filtered
+  rows under the old model (and Qt's own reset bookkeeping is out of order).
+  The reset now comes first. **Test:**
+  `TestSorting::filterResetsBeforeTheRowsChange` (fails before: row count 1
+  at the reset instead of 3).

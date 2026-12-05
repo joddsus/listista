@@ -91,9 +91,13 @@ void DirModel::setFilter(const QString &filter)
 {
     if (m_filter == filter)
         return;
+
+    // Reset before the rows change. Rebuilding first and announcing the reset
+    // afterwards showed the new rows to a view that reads the row count while
+    // the model is being reset, under the old model.
+    beginResetModel();
     m_filter = filter;
     rebuildVisible();
-    beginResetModel();
     endResetModel();
     emit loaded(m_visible.size());
 }

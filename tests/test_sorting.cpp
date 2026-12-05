@@ -83,6 +83,7 @@ private slots:
     void directoriesStayFirst();
     void panelKeepsTheSelectionAndCurrentFileAcrossASort();
     void gridModesSortToo();
+    void filterResetsBeforeTheRowsChange();
 
 private:
     QTemporaryDir m_config;
@@ -247,6 +248,29 @@ void TestSorting::gridModesSortToo()
     QCOMPARE(panel.model()->entry(0).name, QStringLiteral("b.txt"));
     QCOMPARE(panel.model()->entry(2).name, QStringLiteral("a.txt"));
     QCOMPARE(panel.viewMode(), FolderViews::Mode::Icons);
+}
+
+void TestSorting::filterResetsBeforeTheRowsChange()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createListing(folder.path()));
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 3, 10000);
+
+    // Filtering used to rebuild the visible rows first and only then reset
+    // the model, so a view that reads the row count while the model is being
+    // reset saw the new rows under the old model. The reset has to come
+    // first, while the rows are still the ones the view is drawing.
+    int rowsWhenReset = -1;
+    connect(&model, &QAbstractItemModel::modelAboutToBeReset, this,
+            [&model, &rowsWhenReset]() { rowsWhenReset = model.rowCount(); });
+    model.setFilter(QStringLiteral("a"));
+    QCOMPARE(rowsWhenReset, 3);
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(names(model), QStringList({QStringLiteral("a.txt")}));
 }
 
 QTEST_MAIN(TestSorting)

@@ -347,6 +347,12 @@ Last updated: 2026-12-05.
   `failedRenameUndoesTheEarlierOnes`. These tests are new API, so the
   fail-before is a compile error rather than a failing run.
 
+- [x] Filtering a listing reset the model after the rows had already
+  changed, so a view that read the row count during the reset saw the new
+  rows under the old model. `DirModel::setFilter` now resets before it
+  rebuilds the visible rows. `TestSorting::filterResetsBeforeTheRowsChange`
+  fails without the fix (row count 1 instead of 3 at the reset).
+
 - [ ] Still open: multi-tab session restore does not remember each tab's
   scroll position, selection or filter (only folders and the active side).
   Session restore was exercised off-screen; no real restart was observed on a

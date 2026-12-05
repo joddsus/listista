@@ -2,6 +2,7 @@ build/
 build-*/
 *.png
 !docs/**/*.png
+!icons/**/*.png
 compile_commands.json
 .cache/
 lister-src.tar.gz

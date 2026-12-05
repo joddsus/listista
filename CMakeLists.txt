@@ -109,9 +109,19 @@ target_compile_definitions(listista PRIVATE LISTISTA_VERSION="${PROJECT_VERSION}
 
 install(TARGETS listista RUNTIME DESTINATION bin)
 # A freedesktop entry belongs to Unix desktops (Linux, the BSDs); Windows and
-# macOS find the program through their own package formats.
+# macOS find the program through their own package formats. The entry's Exec and
+# Icon must both name something this install tree provides, so the icons below
+# are installed alongside it.
 if(UNIX AND NOT APPLE)
     install(FILES listista.desktop DESTINATION share/applications)
+    install(FILES icons/listista.svg
+        DESTINATION share/icons/hicolor/scalable/apps)
+    foreach(_size IN ITEMS 16 24 32 48 64 128 256)
+        install(FILES "icons/listista-${_size}.png"
+            DESTINATION "share/icons/hicolor/${_size}x${_size}/apps"
+            RENAME listista.png)
+    endforeach()
+    install(FILES icons/listista-48.png DESTINATION share/pixmaps RENAME listista.png)
 endif()
 
 # A windowed program on Windows must not open a console window behind it.
@@ -150,6 +160,10 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS
 set(CPACK_DEBIAN_PACKAGE_CONFLICTS "lister")
 set(CPACK_DEBIAN_PACKAGE_REPLACES "lister")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Listista maintainers")
+# Refresh the icon cache and desktop database after install/removal so the menu
+# entry appears (and disappears) without waiting for another package to do it.
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+    "${CMAKE_SOURCE_DIR}/packaging/postinst;${CMAKE_SOURCE_DIR}/packaging/postrm")
 # The Debian generator only exists on Debian-style systems. Everywhere else
 # CPack still produces a portable archive, and Windows gets a ZIP that can be
 # unpacked anywhere, so `--target package` works on every supported platform.

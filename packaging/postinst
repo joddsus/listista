@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+# Refresh the icon cache and desktop database so the menu entry picks up the
+# freshly installed icon. Both helpers are optional; a minimal system may not
+# ship them, which must not fail the install.
+if [ -x /usr/bin/gtk-update-icon-cache ]; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if [ -x /usr/bin/update-desktop-database ]; then
+    update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+fi
+exit 0

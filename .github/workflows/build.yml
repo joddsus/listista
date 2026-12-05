@@ -78,37 +78,35 @@ jobs:
           path: build/*.tar.gz
 
   windows:
-    name: Windows (windows-latest, MinGW-w64)
+    name: Windows (windows-latest, MSYS2/MinGW-w64)
     runs-on: windows-latest
-    env:
-      QT_QPA_PLATFORM: offscreen
+    defaults:
+      run:
+        shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Qt (MinGW)
-        uses: jurplel/install-qt-action@v4
+      - uses: msys2/setup-msys2@v2
         with:
-          version: '6.8.1'
-          arch: win64_mingw
-          cache: true
-      - name: Install libarchive and curl
-        shell: msys2 {0}
-        run: |
-          pacman -Sy --noconfirm
-          pacman -S --noconfirm --needed mingw-w64-x86_64-libarchive mingw-w64-x86_64-curl
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-qt6-base
+            mingw-w64-x86_64-qt6-tools
+            mingw-w64-x86_64-libarchive
+            mingw-w64-x86_64-curl
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
       - name: Configure
-        shell: msys2 {0}
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DLISTISTA_BUILD_TESTS=ON \
-            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+            -DLISTISTA_BUILD_TESTS=ON
       - name: Build
-        shell: msys2 {0}
         run: cmake --build build --parallel
       - name: Test
-        shell: msys2 {0}
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: ctest --test-dir build --output-on-failure
       - name: Package
-        shell: msys2 {0}
         run: cmake --build build --target package
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

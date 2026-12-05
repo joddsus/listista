@@ -62,7 +62,7 @@ round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
 On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13: all 62 test programs (611 checks) pass, and
+Ubuntu 24.04 amd64 with GCC 13: all 62 test programs (612 checks) pass, and
 the binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a
 first launch and renders a window (`--screenshot`). Every test that needs a
 window runs on the offscreen platform, so the suite no longer aborts on a
@@ -345,8 +345,11 @@ system Qt can build and run the tests. If a tool still fails to start with a
 missing shared library, that library is not in the pinned list yet; install the
 distribution's matching package or extend the list in `tools/build-qt64.sh`.
 - Black or empty window on Wayland: `QT_QPA_PLATFORM=xcb ./build/listista`.
-- Want the old function-key bindings back: add `keymap/file.copy=F5` (and so
-  on) to `~/.config/Listista/Listista.conf`.
+- Want the Commander keyset (F3 view, F4 edit, F5 copy, F6 move, F7 new
+  folder, F8 delete): tick “Function keys work too” in `Ctrl+,` Preferences,
+  or set `keys/commander=true` in `~/.config/Listista/Listista.conf`. The
+  keys are added next to the plain combos above instead of replacing them, so
+  both keysets work, and a key you rebind yourself wins over the preset.
 
 ## Credits
 

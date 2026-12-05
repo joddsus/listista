@@ -92,6 +92,7 @@ private slots:
     void newTabKeepsTheActiveSide();
     void unreadableWorkspaceFallsBackToTheId();
     void legacyKeymapDoesNotOverrideTheNewId();
+    void commanderFunctionKeysAreOptIn();
     void firstRunSavesTheSession();
     void openTabsSurviveARestart();
     void sessionWithUnusableTabsIsSanitised();
@@ -299,6 +300,45 @@ void TestWindowUi::legacyKeymapDoesNotOverrideTheNewId()
     QCOMPARE(registry.shortcutsFor(QStringLiteral("view.einn")),
              QStringList{QStringLiteral("F9")});
     window.close();
+}
+
+void TestWindowUi::commanderFunctionKeysAreOptIn()
+{
+    CommandRegistry &registry = CommandRegistry::instance();
+
+    // The default keys use no function key at all; F5 is what a laptop sends
+    // for volume and is out of reach on many keyboards.
+    MainWindow window{m_sourceUri};
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+    QCOMPARE(registry.shortcutsFor(QStringLiteral("file.copy")),
+             QStringList{QStringLiteral("Alt+C")});
+    QVERIFY(registry.commandFor(QKeySequence(Qt::Key_F5)).isEmpty());
+    window.close();
+
+    // The Commander keyset is one setting away: it adds F3–F8 next to the
+    // plain combos instead of replacing them, so both keysets work.
+    QSettings settings;
+    settings.setValue(QStringLiteral("keys/commander"), true);
+    settings.sync();
+
+    MainWindow commanderWindow{m_sourceUri};
+    QTRY_COMPARE_WITH_TIMEOUT(commanderWindow.sourcePanel()->model()->rowCount(), 1, 10000);
+    QCOMPARE(registry.shortcutsFor(QStringLiteral("file.copy")),
+             (QStringList{QStringLiteral("Alt+C"), QStringLiteral("F5")}));
+    QCOMPARE(registry.shortcutsFor(QStringLiteral("file.mkdir")),
+             (QStringList{QStringLiteral("Ctrl+Shift+N"), QStringLiteral("F7")}));
+    QCOMPARE(registry.commandFor(QKeySequence(Qt::Key_F5)), QStringLiteral("file.copy"));
+
+    // Each preset key is a real window shortcut, so it fires even when no file
+    // list has focus.
+    bool f5IsGlobal = false;
+    for (QShortcut *shortcut : commanderWindow.findChildren<QShortcut *>()) {
+        if (shortcut->key() == QKeySequence(Qt::Key_F5)
+            && shortcut->context() == Qt::WindowShortcut)
+            f5IsGlobal = true;
+    }
+    QVERIFY2(f5IsGlobal, "the Commander F5 was not a window-wide shortcut");
+    commanderWindow.close();
 }
 
 void TestWindowUi::firstRunSavesTheSession()

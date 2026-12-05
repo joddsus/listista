@@ -52,6 +52,15 @@ Last updated: 2026-12-05.
 - [x] Rename the hidden-files command to "Show or hide hidden entries": the
   View menu item said "Show hidden" while it was hiding them.
 
+## Keysets (5 December 2026)
+
+- [x] Route every key away from the function keys by default, and keep the
+  Commander keyset (F3 view, F4 edit, F5 copy, F6 move, F7 new folder, F8
+  delete) as an opt-in in Preferences (`keys/commander`). The preset is added
+  next to the plain combos, so both keysets work and a key the person rebinds
+  wins over it. `TestWindowUi::commanderFunctionKeysAreOptIn` fails without
+  the fix.
+
 ## Interactive UI bug hunt, second pass (5 December 2026)
 
 - [x] A new tab no longer forces the left panel active: Einn and Askr show

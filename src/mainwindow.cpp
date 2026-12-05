@@ -62,6 +62,7 @@
 #include <QVariant>
 #include <QPlainTextEdit>
 #include <QRadioButton>
+#include <QCheckBox>
 #include <QProgressDialog>
 #include <QDirIterator>
 #include <QKeySequenceEdit>
@@ -5820,6 +5821,18 @@ void MainWindow::openPreferences()
                                    "Clear a key to disable it."),
                                  &dialog));
 
+    // The function keys are a preset, not the default: a person who wants the
+    // Commander keyset turns it on here, and every one of those commands keeps
+    // its plain key in the table below either way.
+    const QSettings initial;
+    auto *commander = new QCheckBox(
+        tr("Function keys work too (F3 view, F4 edit, F5 copy, F6 move, "
+           "F7 new folder, F8 delete)"),
+        &dialog);
+    commander->setObjectName(QStringLiteral("commanderKeys"));
+    commander->setChecked(initial.value(QStringLiteral("keys/commander"), false).toBool());
+    layout->addWidget(commander);
+
     auto *table = new QTableWidget(&dialog);
     table->setColumnCount(3);
     table->setHorizontalHeaderLabels({tr("Command"), tr("Category"), tr("Key")});
@@ -5860,6 +5873,9 @@ void MainWindow::openPreferences()
         return;
 
     QMap<QString, QVariant> updates;
+    const bool commanderWasOn = initial.value(QStringLiteral("keys/commander"), false).toBool();
+    if (commander->isChecked() != commanderWasOn)
+        updates.insert(QStringLiteral("keys/commander"), commander->isChecked());
     for (int row = 0; row < editors.size(); ++row) {
         const QString id = registry.all().value(row).id;
         const QString updated = editors.value(row)->keySequence().toString(QKeySequence::PortableText);
@@ -5893,9 +5909,10 @@ void MainWindow::loadBindings()
     qDeleteAll(m_globalShortcuts);
     m_globalShortcuts.clear();
 
-    // No function keys anywhere: on a laptop they are volume, brightness and
-    // media, and on a desktop they are simply out of reach. Every default sits
-    // under the left hand instead.
+    // No function keys by default: on a laptop they are volume, brightness
+    // and media, and on a desktop they are simply out of reach. Every default
+    // sits under the left hand instead. The Commander keyset below is the
+    // opt-in way back for the people who want function keys.
     const QVector<QPair<QString, QString>> defaults = {
         {QStringLiteral("lister.open"), QStringLiteral("Return")},
         {QStringLiteral("lister.parent"), QStringLiteral("Backspace")},
@@ -5986,6 +6003,29 @@ void MainWindow::loadBindings()
         }
         for (const QString &sequence : sequences)
             registry.bind(QKeySequence(sequence), command.id);
+    }
+
+    // The Commander keyset is opt-in: it adds F3–F8 next to the plain combos
+    // above instead of replacing them, so a person who wants the function keys
+    // from Norton/Midnight Commander keeps the default keys too. A key the
+    // person chose themselves, for this command or for another one, always
+    // wins over the preset.
+    static const QVector<QPair<QString, QString>> commanderKeys = {
+        {QStringLiteral("file.view"), QStringLiteral("F3")},
+        {QStringLiteral("file.edit"), QStringLiteral("F4")},
+        {QStringLiteral("file.copy"), QStringLiteral("F5")},
+        {QStringLiteral("file.move"), QStringLiteral("F6")},
+        {QStringLiteral("file.mkdir"), QStringLiteral("F7")},
+        {QStringLiteral("file.trash"), QStringLiteral("F8")},
+    };
+    if (settings.value(QStringLiteral("keys/commander"), false).toBool()) {
+        for (const auto &binding : commanderKeys) {
+            if (overrides.contains(binding.first))
+                continue;
+            if (!registry.commandFor(QKeySequence(binding.second)).isEmpty())
+                continue;
+            registry.bind(QKeySequence(binding.second), binding.first);
+        }
     }
 
     // Tab is not a window-wide shortcut: a QShortcut with WindowShortcut is

@@ -25,13 +25,14 @@ Stat statPath(const QString &path)
     result.mtimeMs = modified.isValid() ? modified.toMSecsSinceEpoch() : 0;
 
 #ifdef Q_OS_UNIX
+    // Only the identity and the size come from stat: QFileInfo above already
+    // reports the modification time to the millisecond, and struct stat spells
+    // those nanoseconds st_mtim on Linux but st_mtimespec on macOS.
     struct ::stat st;
     if (::stat(path.toLocal8Bit().constData(), &st) == 0) {
         result.deviceId = static_cast<quint64>(st.st_dev);
         result.inode = static_cast<quint64>(st.st_ino);
         result.size = static_cast<qint64>(st.st_size);
-        result.mtimeMs = static_cast<qint64>(st.st_mtime) * 1000
-                         + static_cast<qint64>(st.st_mtim.tv_nsec / 1000000);
     }
 #endif
 

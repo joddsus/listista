@@ -33,16 +33,22 @@ development principles and the parity matrix.
 
 ## Platform support
 
-Listista is currently developed and verified on Linux. The package is built and
-checked off-screen on Ubuntu 24.04 amd64 against Qt 6.4. The source uses Qt 6
-and portable libraries, but the other platforms have not been verified.
+Listista is developed and verified on Linux: the package is built and checked
+off-screen on Ubuntu 24.04 amd64 against Qt 6.4. Every source and test file
+also compiles for the macOS (arm64-apple-macos) and Windows
+(x86_64-windows-gnu, MinGW-w64) targets on a Linux machine, so the
+platform-specific code paths are exercised by a real compiler; see
+`tools/check-cross-compile.sh`. A full CMake configure/build/CTest run on
+macOS and Windows still needs one of those machines (or the
+`.github/workflows/build.yml` job, which requires a token with the
+`workflow` scope to push).
 
 | Platform | Status |
 | --- | --- |
 | Linux | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
 | FreeBSD, OpenBSD and NetBSD | Portable Qt source; build not verified |
-| macOS | Portable Qt source; build not verified |
-| Windows | Portable Qt source; build not verified |
+| macOS | All sources and tests compile for arm64-apple-macos; full build and CTest run not verified |
+| Windows | All sources and tests compile for x86_64-windows-gnu (MinGW-w64); full build and CTest run not verified |
 | Haiku | Not a Listista target; Listi is the native Haiku application |
 
 The current development build has 60 passing off-screen tests covering the
@@ -99,6 +105,12 @@ macOS (Homebrew):
 Windows (vcpkg with the Qt and CMake toolchains):
 
     vcpkg install qtbase libarchive curl --triplet x64-windows
+
+The `.github/workflows/build.yml` job instead builds the Windows edition with
+the MinGW-w64 toolchain that ships with Qt (MSYS2 provides libarchive and
+curl there), because that is the toolchain the cross-compile check in
+`tools/check-cross-compile.sh` can exercise on a Linux machine; the vcpkg/MSVC
+path is written but has not been built here.
 
 Pass the vcpkg toolchain so CMake finds Qt and the two C libraries:
 

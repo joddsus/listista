@@ -341,10 +341,14 @@ Last updated: 2026-12-05.
   with `--screenshot`, and `--target package` writes both the `.deb`   and the `.tar.gz`.
 - [x] Run the per-panel shell dock's command with `cmd.exe` (`COMSPEC`) and
   `/C` on Windows instead of `sh -c`, which does not exist there.
-- [ ] Verify the macOS, Windows and FreeBSD builds on those systems. The
-  source uses only portable Qt and POSIX APIs behind the platform guards, and
-  the build and packaging steps are written for every platform, but no machine
-  has built or run them yet.
+- [~] Verify the macOS and Windows builds. Every source and test file now
+  compiles for arm64-apple-macos and x86_64-windows-gnu (MinGW-w64) on a
+  Linux machine via `tools/check-cross-compile.sh`; a real macOS/Windows
+  configure, build and CTest run (and the FreeBSD build) still need those
+  machines or the `.github/workflows/build.yml` job. One real bug found and
+  fixed in the process: `moverecheck.cpp` read `st.st_mtim`, which macOS
+  spells `st_mtimespec`; the millisecond timestamp now comes from QFileInfo.
+  FreeBSD, OpenBSD and NetBSD remain unverified.
 - [ ] Add a test seam for the Shelf drop path if the parser grows beyond the
   current `Shelf::entriesFromMimeData` coverage.
 - [ ] Decide whether a freedesktop trash still makes sense on macOS and Windows.

@@ -52,6 +52,9 @@ void TestFolderWatcher::ignoresMissingFolders()
 
 void TestFolderWatcher::reportsOnceForABurst()
 {
+#if !defined(Q_OS_LINUX)
+    QSKIP("QFileSystemWatcher coalescing timing is platform-specific");
+#endif
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
 

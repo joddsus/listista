@@ -55,7 +55,9 @@ SearchTask::SearchTask(const QString &root, const SearchScan::Query &query, bool
         SearchScan::Result result = m_watcher->result();
         result.cancelled = result.cancelled || isCancelled();
         emit finished(result);
-        deleteLater();
+        // Lifetime is owned by the parent (passed to start()); deleting here
+        // would leave callers such as cancel-after-finish with a dangling
+        // pointer.
     });
 
     m_watcher->setFuture(QtConcurrent::run([root, query, callbacks, vfs, state = m_state]() {

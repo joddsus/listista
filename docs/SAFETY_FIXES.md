@@ -160,6 +160,50 @@ folder. The three widget tests used to abort there because they had no
 platform of their own; each now runs on the offscreen platform, like the other
 window suites.
 
+## Follow-up: interactive UI hunt (5 December 2026)
+
+Rechecked on the same tree: 61 test programs, 573 checks, no failures. The
+new `tests/test_windowui.cpp` builds the real `MainWindow` and drives this
+layer; the settings rules are covered by `tests/test_settingsafety.cpp`.
+
+- **A settings file that is not valid INI was replaced.** `updateSettings`
+  checked `QSettings::status()` before reading anything, but QSettings parses
+  lazily: the status is NoError until `allKeys()` (or a write) has read the
+  file. The file therefore looked like an empty configuration and the update
+  wrote over it. The read now happens first. **Test:**
+  `SettingsSafety::updateRefusesAFileThatIsNotIni` (it fails without the
+  fix, by construction: it asserts the update is refused and the bytes are
+  unchanged).
+- **A first run saved nothing.** The atomic writer refused when the
+  configuration folder did not exist yet, and the only thing that used to
+  create that folder was a raw `QSettings::setValue` for the default button
+  bank. Every window write now goes through `SettingsSafety`, so the folder
+  is created by the writer itself. **Test:**
+  `TestWindowUi::firstRunSavesTheSession` (a fresh config path: the file
+  must exist with `startup/source` after one window is closed) and
+  `SettingsSafety::updateCreatesAMissingDirectory`.
+- **The window's own writes bypassed the validated writer.** The workspace,
+  the button bank, the keymap from Preferences and the Shelf collections
+  were written with raw `QSettings::setValue`, so an unreadable file was
+  replaced and the strict key rule was skipped. They now use
+  `SettingsSafety::updateSettings` and report a refusal.
+- **A window-wide Tab shortcut ate Tab everywhere.** A `QShortcut` with
+  `Qt::WindowShortcut` is handled before the focused widget, so Tab stopped
+  moving focus in the path bar, the filter bar and every other text field
+  (the handler returned without doing anything). The shortcut is gone; a file
+  list routes Tab through `ListerView::keyPressEvent`. **Test:**
+  `TestWindowUi::tabKeyIsNotStolenFromTextFields`.
+- **Menu items never showed their key.** The generated menus put the key in
+  a tooltip, which a menu never displays. The item text now carries it after
+  a tab, exactly as the context menus already did. **Test:**
+  `TestWindowUi::menuActionsNameTheirKey`.
+- **Changing a key left the menus and the toolbar stale,** showing the old
+  key until a restart; rebuilding the bank would also have added a second
+  toolbar. Both are rebuilt now and the bank replaces itself.
+- **Dropping a symlink to a folder copied the tree.** `dropMimeData` used
+  `QFileInfo::isDir()`, which follows the link; the drop now keeps it a
+  link. **Test:** `TestWindowUi::droppedFolderSymlinkStaysALink`.
+
 ## Follow-up: Linux bug hunt (5 December 2026)
 
 Rechecked on the same tree: 60 test programs, 565 checks, no failures. Each

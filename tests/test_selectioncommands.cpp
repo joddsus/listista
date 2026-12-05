@@ -51,7 +51,9 @@ bool menuHas(const QMainWindow &window, const QString &menuTitle, const QString 
         if (menuAction->text() != menuTitle || !menuAction->menu())
             continue;
         for (QAction *action : menuAction->menu()->actions()) {
-            if (action->text() == actionTitle)
+            // The item text carries the key after a tab; the title is what
+            // the menu shows on the left.
+            if (action->text().section(QLatin1Char('\t'), 0, 0) == actionTitle)
                 return true;
         }
     }

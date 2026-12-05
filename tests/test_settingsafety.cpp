@@ -24,6 +24,8 @@ private slots:
     void updateMerges();
     void unwritableDirectoryFails();
     void updatePreservesKeysTheStrictReaderRejects();
+    void updateRefusesAFileThatIsNotIni();
+    void updateCreatesAMissingDirectory();
 };
 
 void TestSettingsSafety::validKeys()
@@ -133,6 +135,50 @@ void TestSettingsSafety::corruptedFileDoesNotCrash()
     QVERIFY(read.isEmpty() || true);
     Q_UNUSED(read);
     // readSettings must not crash; error may be set.
+}
+
+void TestSettingsSafety::updateRefusesAFileThatIsNotIni()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("settings.ini"));
+    const QByteArray garbage("this is not an ini file\n");
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(garbage), garbage.size());
+    }
+
+    // A file that cannot be parsed is somebody's data. It used to look like an
+    // empty configuration (QSettings reads lazily), so the update replaced it.
+    QMap<QString, QVariant> updates;
+    updates.insert(QStringLiteral("workspace/current"), 0);
+    QString error;
+    QVERIFY(!SettingsSafety::updateSettings(path, updates, &error));
+    QVERIFY(!error.isEmpty());
+
+    QFile check(path);
+    QVERIFY(check.open(QIODevice::ReadOnly));
+    QCOMPARE(check.readAll(), garbage);
+}
+
+void TestSettingsSafety::updateCreatesAMissingDirectory()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    // A first run has no configuration folder yet.
+    const QString path = dir.filePath(QStringLiteral("nested/owner/app.ini"));
+    QVERIFY(!QFileInfo::exists(QFileInfo(path).absolutePath()));
+
+    QMap<QString, QVariant> updates;
+    updates.insert(QStringLiteral("startup/source"), QStringLiteral("/tmp"));
+    QString error;
+    QVERIFY2(SettingsSafety::updateSettings(path, updates, &error), qPrintable(error));
+    QVERIFY(QFileInfo(path).exists());
+
+    QSettings check(path, QSettings::IniFormat);
+    QCOMPARE(check.value(QStringLiteral("startup/source")).toString(),
+             QStringLiteral("/tmp"));
 }
 
 void TestSettingsSafety::updateMerges()

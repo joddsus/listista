@@ -359,7 +359,10 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
                 continue;
             FileOps::CopyItem item;
             item.uri = url.toString();
-            item.isDir = QFileInfo(url.toLocalFile()).isDir();
+            // A dropped link to a folder is a link, not the folder it names:
+            // copying it as a folder would duplicate the whole tree.
+            const QFileInfo dropped(url.toLocalFile());
+            item.isDir = dropped.isDir() && !dropped.isSymLink();
             items.append(item);
         }
     }

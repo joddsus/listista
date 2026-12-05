@@ -275,6 +275,16 @@ static bool writeSettingsFile(const QString &path, const QMap<QString, QVariant>
         }
     }
 
+    // A first run has no configuration folder yet. Refusing there would mean
+    // the session, the workspace and the keys are never saved at all, so the
+    // atomic write creates the one folder it needs.
+    const QDir settingsDir(QFileInfo(path).absolutePath());
+    if (!settingsDir.exists() && !QDir().mkpath(settingsDir.absolutePath())) {
+        if (error)
+            *error = QStringLiteral("could not create the settings directory");
+        return false;
+    }
+
     if (!canWriteFile(path, error))
         return false;
 
@@ -369,12 +379,17 @@ bool updateSettings(const QString &path, const QMap<QString, QVariant> &updates,
         if (!canReadFile(path, error))
             return false;
         QSettings settings(path, QSettings::IniFormat);
+        // Read the file before checking the status: QSettings parses it
+        // lazily, so a file that is not valid INI only reports the error
+        // once it has been read. Checking first treated it as an empty
+        // configuration and replaced somebody else's file.
+        const QStringList keys = settings.allKeys();
         if (settings.status() != QSettings::NoError) {
             if (error)
                 *error = QStringLiteral("settings file could not be parsed");
             return false;
         }
-        for (const QString &key : settings.allKeys())
+        for (const QString &key : keys)
             current.insert(key, settings.value(key));
     }
 

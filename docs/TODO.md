@@ -13,6 +13,33 @@ Last updated: 2026-12-05.
   pane switches between Details and a full-width column browser, with the path
   bar, filter and status line kept in place.
 
+## Interactive UI bug hunt (5 December 2026)
+
+- [x] Stop a window-wide `Tab` shortcut from swallowing Tab in every path
+  bar, filter bar and text field. A file list already routes Tab through the
+  command registry in its key handler, so switching panes still works.
+- [x] Show each command's key in the menu item itself (`title` + tab + key,
+  as the context menus already did) and in the Help menu; a tooltip on a menu
+  item is never visible.
+- [x] Rebuild the menu bar and the button bank after the Preferences dialog
+  changes a key, and make the bank replace itself instead of adding a second
+  toolbar with the old tooltips.
+- [x] Fix `SettingsSafety::updateSettings` replacing a settings file that is
+  not valid INI: QSettings reads lazily, so the parse error only appears
+  after `allKeys()`, and checking first treated the file as empty.
+- [x] Create the missing configuration folder in the atomic writer. On a first
+  run nothing was ever saved: the old raw button-bank write created the
+  folder as a side effect, so routing the window's writes through the
+  validated writer silently turned first-run saving off.
+- [x] Route the window's own settings writes (workspace, button bank,
+  keymap, Shelf collections) through `SettingsSafety::updateSettings`, so an
+  unreadable file is not replaced and unrelated keys survive.
+- [x] Keep a dropped symlink to a folder a link: `DirModel::dropMimeData`
+  used `QFileInfo::isDir()`, which follows the link, so dropping one copied
+  the whole tree instead of the link.
+- [x] Rename the hidden-files command to "Show or hide hidden entries": the
+  View menu item said "Show hidden" while it was hiding them.
+
 ## Bug hunt on Linux (5 December 2026)
 
 - [x] Run the three window tests that have no `QT_QPA_PLATFORM` setting

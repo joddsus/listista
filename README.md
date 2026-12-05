@@ -60,10 +60,11 @@ No interactive GUI tests exist yet: the newest suite builds the real window
 and drives its commands off-screen, but nothing clicks through the widgets.
 
 On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13: all 60 test programs (565 checks) pass, and
-the binary starts off-screen and renders a window (`--screenshot`). Every test
-that needs a window now runs on the offscreen platform, so the suite no longer
-aborts on a headless Linux machine.
+Ubuntu 24.04 amd64 with GCC 13: all 61 test programs (573 checks) pass, and
+the binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a
+first launch and renders a window (`--screenshot`). Every test that needs a
+window runs on the offscreen platform, so the suite no longer aborts on a
+headless Linux machine.
 
 ## Building
 
@@ -268,6 +269,20 @@ file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand.
 
 ## Known limitations
 
+- Menus and buttons say which key runs them, and the keys themselves are
+  session-wide. A key is not stolen from a text field: the path bar, the
+  filter bar and the shell keep Tab, Return, Delete and the editing keys, and
+  a file list routes them to the command registry instead. `Tab` switches
+  panes only while a file list has focus.
+- The Preferences dialog edits one key per command. A command that has two
+  built-in keys (Up is `Backspace` and `Alt+Up`, redo is `Ctrl+Shift+Z` and
+  `Ctrl+Y`) replaces both with the single key typed there, and nothing warns
+  when a key is given to a second command in the same pass, where the later
+  command wins.
+- The GUI has still not been clicked through: there is no display in the
+  verification environment, and the off-screen capture has no fonts (every
+  glyph renders as a box). Menus, tooltips and layout are checked by the
+  WindowUi suite and by reading the code, not by eye.
 - Extended attributes are only copied on Linux, where the portable `user.*`
   namespace exists. macOS keeps its attributes in the system namespace and
   Windows has none, so a copy there preserves modes and timestamps only.

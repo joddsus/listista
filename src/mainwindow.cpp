@@ -1720,7 +1720,8 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("view.sortDescending"), tr("Sort descending"), tr("View"),
                   [this](CommandContext &) { applySortOrder(Qt::DescendingOrder); }});
 
-    registry.add({QStringLiteral("lister.toggleHidden"), tr("Show hidden"), tr("View"),
+    registry.add({QStringLiteral("lister.toggleHidden"), tr("Show or hide hidden entries"),
+                  tr("View"),
                   [this](CommandContext &) {
                       const bool show = !activePanel()->model()->showHidden();
                       m_source->setShowHidden(show);
@@ -3732,10 +3733,16 @@ void MainWindow::registerCommands()
                       if (!ok || name.trimmed().isEmpty())
                           return;
                       QSettings settings;
-                      settings.beginGroup(QStringLiteral("shelf/collections"));
-                      settings.setValue(name.trimmed(),
-                                        Shelf::encodeEntries(m_shelf.entries()));
-                      settings.endGroup();
+                      QMap<QString, QVariant> updates;
+                      updates.insert(QStringLiteral("shelf/collections/") + name.trimmed(),
+                                     Shelf::encodeEntries(m_shelf.entries()));
+                      QString error;
+                      if (!SettingsSafety::updateSettings(settings.fileName(), updates,
+                                                         &error)) {
+                          QMessageBox::warning(this, tr("Save Shelf collection"),
+                                              error);
+                          return;
+                      }
                       statusBar()->showMessage(
                           tr("Saved Shelf collection “%1”." ).arg(name.trimmed()), 3000);
                   }});
@@ -4943,10 +4950,13 @@ void MainWindow::buildMenus()
             if (command.category != category)
                 continue;
 
-            QAction *action = menu->addAction(command.title);
+            // The key is part of the item text, which is how a menu shows a
+            // shortcut; a tooltip is never visible on a menu item.
             const QString shortcut = registry.shortcutFor(command.id);
-            if (!shortcut.isEmpty())
-                action->setToolTip(shortcut);
+            QAction *action = menu->addAction(shortcut.isEmpty()
+                                                 ? command.title
+                                                 : command.title + QLatin1Char('\t')
+                                                       + shortcut);
             connect(action, &QAction::triggered, this, [this, id = command.id]() {
                 CommandContext context;
                 context.sourcePath = m_source->uri();
@@ -4961,7 +4971,11 @@ void MainWindow::buildMenus()
     for (const Command &command : registry.all()) {
         if (command.category != QLatin1String("Help"))
             continue;
-        QAction *action = help->addAction(command.title);
+        const QString shortcut = registry.shortcutFor(command.id);
+        QAction *action = help->addAction(shortcut.isEmpty()
+                                              ? command.title
+                                              : command.title + QLatin1Char('\t')
+                                                    + shortcut);
         connect(action, &QAction::triggered, this, [this, id = command.id]() {
             CommandContext context;
             CommandRegistry::instance().run(id, context);
@@ -5164,12 +5178,20 @@ Workspace MainWindow::loadWorkspace() const
 
 void MainWindow::persistWorkspace()
 {
-    QSettings settings;
-    settings.setValue(QStringLiteral("workspace/current"), static_cast<int>(m_workspace));
-    settings.setValue(QStringLiteral("workspace/id"), workspaceId(m_workspace));
+    QMap<QString, QVariant> updates;
+    updates.insert(QStringLiteral("workspace/current"), static_cast<int>(m_workspace));
+    updates.insert(QStringLiteral("workspace/id"), workspaceId(m_workspace));
     // Keep the old flag in sync so a rollback to the previous build still opens
     // the same number of panels.
-    settings.setValue(QStringLiteral("ui/singlePanel"), singlePaneWorkspace());
+    updates.insert(QStringLiteral("ui/singlePanel"), singlePaneWorkspace());
+
+    // Through the validated writer, like the session: a settings file that
+    // cannot be read must not be replaced just to record the workspace.
+    QSettings settings;
+    QString error;
+    if (!SettingsSafety::updateSettings(settings.fileName(), updates, &error)) {
+        statusBar()->showMessage(tr("Could not save the workspace: %1").arg(error), 5000);
+    }
 }
 
 void MainWindow::togglePlaces()
@@ -5528,15 +5550,30 @@ void MainWindow::openPreferences()
     if (dialog.exec() != QDialog::Accepted)
         return;
 
-    QSettings settings;
+    QMap<QString, QVariant> updates;
     for (int row = 0; row < editors.size(); ++row) {
         const QString id = registry.all().value(row).id;
         const QString updated = editors.value(row)->keySequence().toString(QKeySequence::PortableText);
         if (updated == original.value(row))
             continue;
-        settings.setValue(QStringLiteral("keymap/") + id, updated);
+        updates.insert(QStringLiteral("keymap/") + id, updated);
     }
+
+    if (!updates.isEmpty()) {
+        QSettings settings;
+        QString error;
+        if (!SettingsSafety::updateSettings(settings.fileName(), updates, &error)) {
+            QMessageBox::warning(this, tr("Preferences"),
+                                 tr("The keys were not saved. %1").arg(error));
+            return;
+        }
+    }
+
     loadBindings();
+    // The menu bar and the button bank read the key text when they are built:
+    // rebuild both so a new key shows up at once instead of after a restart.
+    buildMenus();
+    buildButtonBank();
     statusBar()->showMessage(tr("Keys updated."), 3000);
 }
 
@@ -5633,20 +5670,10 @@ void MainWindow::loadBindings()
             registry.bind(QKeySequence(sequence), command.id);
     }
 
-    // Tab is consumed by focus navigation, so it needs a real shortcut too.
-    auto *tabShortcut = new QShortcut(QKeySequence(Qt::Key_Tab), this);
-    tabShortcut->setContext(Qt::WindowShortcut);
-    m_globalShortcuts.append(tabShortcut);
-    connect(tabShortcut, &QShortcut::activated, this, [this]() {
-        if (qobject_cast<QLineEdit *>(QApplication::focusWidget())
-            || qobject_cast<QTextEdit *>(QApplication::focusWidget())
-            || qobject_cast<QPlainTextEdit *>(QApplication::focusWidget()))
-            return;
-        CommandContext context;
-        context.sourcePath = m_source->uri();
-        context.destPath = m_dest->uri();
-        CommandRegistry::instance().run(QStringLiteral("panel.next"), context);
-    });
+    // Tab is not a window-wide shortcut: a QShortcut with WindowShortcut is
+    // handled before the focused widget, so one for Tab swallowed Tab in every
+    // path bar, filter bar and other text field and did nothing there. A file
+    // list routes Tab through the registry itself, so it still switches panes.
 
     // Global shortcuts: every binding works even when a panel does not have
     // focus, but never steal keys from a text field.
@@ -5688,6 +5715,10 @@ void MainWindow::loadBindings()
 
 void MainWindow::buildButtonBank()
 {
+    // Rebuilding the bank must replace it; adding a toolbar each time would
+    // leave the previous one (with its old shortcuts) on screen.
+    if (m_toolbar)
+        delete m_toolbar;
     m_toolbar = addToolBar(tr("Buttons"));
     m_toolbar->setObjectName(QStringLiteral("buttonBank"));
     m_toolbar->setMovable(false);
@@ -5707,7 +5738,13 @@ void MainWindow::buildButtonBank()
     QStringList bank = settings.value(QStringLiteral("ui/buttons")).toStringList();
     if (bank.isEmpty()) {
         bank = defaultBank;
-        settings.setValue(QStringLiteral("ui/buttons"), bank);
+        // Persist the default through the validated writer: an unreadable
+        // settings file is never replaced to write the first-run button bank.
+        QMap<QString, QVariant> updates;
+        updates.insert(QStringLiteral("ui/buttons"), bank);
+        QString error;
+        if (!SettingsSafety::updateSettings(settings.fileName(), updates, &error))
+            qWarning("Listista: could not save the button bank: %s", qPrintable(error));
     }
 
     for (const QString &commandId : bank) {

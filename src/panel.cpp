@@ -139,7 +139,7 @@ Panel::Panel(QWidget *parent)
     connect(m_view, &ListerView::contextMenuRequested, this, &Panel::contextMenuRequested);
     connect(m_view, &ListerView::imageDropped, this, [this](const QImage &image) {
         const QString targetDir = Vfs::isLocal(uri()) ? Vfs::localPathOf(uri()) : QString();
-        if (targetDir.isEmpty() || !Vfs::instance().writable(uri()))
+        if (targetDir.isEmpty() || !Vfs::writableLocation(uri()))
             return;
         QString written;
         QString error;
@@ -835,7 +835,7 @@ void Panel::updateStatus()
     // into the grids where it would otherwise be invisible.
     parts << SortState::indicator({m_model->sortColumn(), m_model->sortOrder()});
 
-    if (!Vfs::instance().writable(uri()))
+    if (!Vfs::writableLocation(uri()))
         parts << tr("read-only");
 
     if (Vfs::isLocal(uri())) {

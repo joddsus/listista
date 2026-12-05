@@ -43,6 +43,12 @@ Last updated: 2026-12-05.
 - [x] Refuse **New folder**, **Rename** and **Compress to archive** in a
   read-only folder in the status line with the drop's message too; one shared
   `Vfs::writableLocation()` now checks a local folder the way a drop does.
+- [x] Finish the read-only refusal cleanup: **New file**, **Move to trash**,
+  **Save clipboard to file**, **Convert image** and **Extract to new folder**
+  use the shared `Vfs::writableLocation()` check and report
+  `DirModel::refusalMessage()` in the status line, so no command opens a
+  modal box to say a location is read-only. The panel footer's "read-only"
+  marker uses the same check.
 - [x] Rename the hidden-files command to "Show or hide hidden entries": the
   View menu item said "Show hidden" while it was hiding them.
 

@@ -1255,6 +1255,13 @@ void TestWindowUi::readOnlyCommandsRefuseInTheStatusLine()
     QVERIFY2(!window.statusBar()->currentMessage().isEmpty(),
              "the read-only folder creation was refused silently");
 
+    // New file refuses the same way, before it asks for a name.
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.newFile"), context));
+    QCOMPARE(window.statusBar()->currentMessage(), DirModel::refusalMessage(source->uri()));
+    QVERIFY2(!window.statusBar()->currentMessage().isEmpty(),
+             "the read-only new file was refused silently");
+
     // Rename refuses the same way, before it asks for a name.
     const QModelIndex row = source->model()->index(0, 0);
     QVERIFY(row.isValid());
@@ -1265,6 +1272,14 @@ void TestWindowUi::readOnlyCommandsRefuseInTheStatusLine()
     QCOMPARE(window.statusBar()->currentMessage(), DirModel::refusalMessage(source->uri()));
     QVERIFY2(!window.statusBar()->currentMessage().isEmpty(),
              "the read-only rename was refused silently");
+
+    // Move to trash refuses with the same words, before it confirms or
+    // starts a delete.
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.trash"), context));
+    QCOMPARE(window.statusBar()->currentMessage(), DirModel::refusalMessage(source->uri()));
+    QVERIFY2(!window.statusBar()->currentMessage().isEmpty(),
+             "the read-only move to trash was refused silently");
 
     // Compress picks whichever pane is writable; with both panes read-only it
     // must refuse instead of opening the archive-name dialog.

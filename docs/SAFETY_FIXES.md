@@ -566,3 +566,27 @@ first command assertion: the old modal box blocked the headless run until
   `TestWindowUi::readOnlyCommandsRefuseInTheStatusLine` points both panes at
   `/sys`, runs `file.mkdir`, `file.rename` and `file.compress`, and compares
   each status line with the drop's message while both listings stay put.
+
+## No command reports read-only with a modal box (5 December 2026)
+
+Same tree: 62 test programs, 611 checks, no failures. With only the New file
+and Move to trash blocks in `src/mainwindow.cpp` reverted to the old modal
+path, the test passed the folder-creation assertions and then hung at the New
+file command until `timeout` killed it after 20 s (SIGTERM, no PASS line;
+`-v2` showed the last check at the `file.mkdir` refusal on line 1255);
+restored, it passes in 48 ms.
+
+- **New file and Move to trash still answered a read-only folder with a
+  modal box.** Both used `QMessageBox::information` with "This location is
+  read-only." and `Vfs::instance().writable()`, which answers true for every
+  local path. They now use `Vfs::writableLocation()` and report
+  `DirModel::refusalMessage()` in the status line, like New folder, Rename,
+  Compress, F5 and a drop.
+- **The rest of the cleanup.** "Save clipboard to file", "Convert image…",
+  "Extract to new folder" and the panel footer's read-only marker used the
+  same backend-only check, so they treated `/sys` as writable; they now share
+  `Vfs::writableLocation()` too. A search for
+  `QMessageBox…Read-only` finds no match left in `src/`. **Test:**
+  `TestWindowUi::readOnlyCommandsRefuseInTheStatusLine` now also runs
+  `file.newFile` and `file.trash` against `/sys` and compares their status
+  messages with a drop's.

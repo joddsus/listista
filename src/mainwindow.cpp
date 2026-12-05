@@ -2045,9 +2045,11 @@ void MainWindow::registerCommands()
                                                   tr("New files can be created in local folders."));
                           return;
                       }
-                      if (!Vfs::instance().writable(panel->uri())) {
-                          QMessageBox::information(this, tr("Read-only"),
-                                                  tr("This location is read-only."));
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          // A modal box blocks the whole window and cannot be
+                          // covered by a headless run, so the refusal is the
+                          // status-line message a drop gets instead.
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
                           return;
                       }
 
@@ -2283,9 +2285,8 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("file.trash"), tr("Move to trash"), tr("Files"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      if (!Vfs::instance().writable(panel->uri())) {
-                          QMessageBox::information(this, tr("Read-only"),
-                                                  tr("This location is read-only."));
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
                           return;
                       }
 
@@ -2469,7 +2470,7 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("file.extract"), tr("Extract to new folder"), tr("Files"),
                   [this](CommandContext &) {
                       Panel *from = activePanel();
-                      Panel *target = Vfs::instance().writable(from->uri()) ? from : inactivePanel();
+                      Panel *target = Vfs::writableLocation(from->uri()) ? from : inactivePanel();
                       if (!Vfs::isLocal(target->uri())) {
                           statusBar()->showMessage(
                               tr("Choose a local folder to extract into."), 4000);
@@ -2691,9 +2692,8 @@ void MainWindow::registerCommands()
                                                   tr("This works in local folders."));
                           return;
                       }
-                      if (!Vfs::instance().writable(panel->uri())) {
-                          QMessageBox::information(this, tr("Read-only"),
-                                                  tr("This location is read-only."));
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
                           return;
                       }
 
@@ -2735,9 +2735,8 @@ void MainWindow::registerCommands()
                                                   tr("This works in local folders."));
                           return;
                       }
-                      if (!Vfs::instance().writable(panel->uri())) {
-                          QMessageBox::information(this, tr("Read-only"),
-                                                  tr("This location is read-only."));
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
                           return;
                       }
 

@@ -102,6 +102,7 @@ private slots:
     void hiddenToggleAndFilterKeepTheSelectionAndCurrent();
     void millerColumnsKeepTheirPlaceAcrossRescans();
     void dropsBetweenPanesAndTooltips();
+    void multiFileDropsAndStaleMime();
 
 private:
     QTemporaryDir m_config;
@@ -914,6 +915,152 @@ void TestWindowUi::dropsBetweenPanesAndTooltips()
     QVERIFY(!destModel->dropMimeData(folderMime.get(), Qt::MoveAction, -1, -1, destFileRow));
     QVERIFY(QFileInfo(left.filePath(QStringLiteral("folder"))).isDir());
     QCOMPARE(destModel->rowCount(), 3);
+    window.close();
+}
+
+void TestWindowUi::multiFileDropsAndStaleMime()
+{
+    QTemporaryDir left;
+    QTemporaryDir right;
+    QVERIFY(left.isValid() && right.isValid());
+    QVERIFY(QDir().mkpath(left.filePath(QStringLiteral("keep"))));
+    QVERIFY(writeFile(left.filePath(QStringLiteral("a.txt")), QByteArray("a")));
+    QVERIFY(writeFile(left.filePath(QStringLiteral("b.txt")), QByteArray("b")));
+    QVERIFY(QDir().mkpath(right.filePath(QStringLiteral("target"))));
+
+    const QString leftUri = QUrl::fromLocalFile(left.path()).toString();
+    const QString rightUri = QUrl::fromLocalFile(right.path()).toString();
+
+    MainWindow window{leftUri};
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    dest->setUri(rightUri);
+    window.resize(900, 600);
+    window.show();
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 3, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 1, 10000);
+    QTRY_VERIFY(source->view()->viewport()->width() > 50);
+    QTRY_VERIFY(dest->view()->viewport()->width() > 50);
+
+    DirModel *sourceModel = source->model();
+    DirModel *destModel = dest->model();
+
+    const auto rowOf = [](DirModel *model, const QString &name) {
+        const int row = model->indexOf(name);
+        return row >= 0 ? model->index(row, 0) : QModelIndex();
+    };
+    const auto dropOn = [](QWidget *viewport, const QMimeData *mime, Qt::DropAction action,
+                           Qt::KeyboardModifiers modifiers) {
+        const QPoint pos = viewport->rect().center();
+        QDragEnterEvent enter(pos, Qt::MoveAction | Qt::CopyAction, mime, Qt::LeftButton,
+                              modifiers);
+        QApplication::sendEvent(viewport, &enter);
+        QDropEvent drop(QPointF(pos), Qt::MoveAction | Qt::CopyAction, mime, Qt::LeftButton,
+                        modifiers);
+        drop.setDropAction(action);
+        QApplication::sendEvent(viewport, &drop);
+        return drop.isAccepted();
+    };
+
+    // A multi-file selection dragged to the other pane's folder moves every
+    // file, and the source keeps no selection or current row on the vanished
+    // entries.
+    QItemSelectionModel *selection = source->view()->selectionModel();
+    const QModelIndex aRow = rowOf(sourceModel, QStringLiteral("a.txt"));
+    const QModelIndex bRow = rowOf(sourceModel, QStringLiteral("b.txt"));
+    QVERIFY(aRow.isValid() && bRow.isValid());
+    selection->select(aRow, QItemSelectionModel::Select);
+    selection->select(bRow, QItemSelectionModel::Select);
+    selection->setCurrentIndex(bRow, QItemSelectionModel::NoUpdate);
+    QCOMPARE(source->selection(),
+             (QStringList{QStringLiteral("a.txt"), QStringLiteral("b.txt")}));
+
+    std::unique_ptr<QMimeData> manyMime(sourceModel->mimeData({aRow, bRow}));
+    const QByteArray manyBytes = manyMime->data(QStringLiteral("application/x-lister-items"));
+    QVERIFY(manyBytes.contains("a.txt"));
+    QVERIFY(manyBytes.contains("b.txt"));
+    QVERIFY(dropOn(dest->view()->viewport(), manyMime.get(), Qt::MoveAction, Qt::NoModifier));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(left.filePath(QStringLiteral("a.txt"))), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(left.filePath(QStringLiteral("b.txt"))), 15000);
+    QVERIFY(QFile::exists(right.filePath(QStringLiteral("a.txt"))));
+    QVERIFY(QFile::exists(right.filePath(QStringLiteral("b.txt"))));
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 1, 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(destModel->rowCount(), 3, 15000);
+    QVERIFY(source->selection().isEmpty());
+    QCOMPARE(source->currentName(), QStringLiteral("keep"));
+
+    // A real drop event with CopyAction copies: the file is in both panes.
+    QVERIFY(writeFile(left.filePath(QStringLiteral("c.txt")), QByteArray("c")));
+    sourceModel->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 2, 15000);
+    const QModelIndex cRow = rowOf(sourceModel, QStringLiteral("c.txt"));
+    QVERIFY(cRow.isValid());
+    selection->select(cRow, QItemSelectionModel::ClearAndSelect);
+    selection->setCurrentIndex(cRow, QItemSelectionModel::NoUpdate);
+    std::unique_ptr<QMimeData> copyMime(sourceModel->mimeData({cRow}));
+    QVERIFY(dropOn(dest->view()->viewport(), copyMime.get(), Qt::CopyAction, Qt::ControlModifier));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(right.filePath(QStringLiteral("c.txt"))), 15000);
+    QVERIFY(QFile::exists(left.filePath(QStringLiteral("c.txt"))));
+    QTRY_COMPARE_WITH_TIMEOUT(destModel->rowCount(), 4, 15000);
+    QCOMPARE(source->currentName(), QStringLiteral("c.txt"));
+    QCOMPARE(source->selection(), QStringList{QStringLiteral("c.txt")});
+
+    // A plain CopyAction (a cross-device proposal) copies too, without a
+    // keyboard modifier asking for it.
+    QVERIFY(writeFile(left.filePath(QStringLiteral("g.txt")), QByteArray("g")));
+    sourceModel->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 3, 15000);
+    const QModelIndex gRow = rowOf(sourceModel, QStringLiteral("g.txt"));
+    QVERIFY(gRow.isValid());
+    selection->select(gRow, QItemSelectionModel::ClearAndSelect);
+    selection->setCurrentIndex(gRow, QItemSelectionModel::NoUpdate);
+    std::unique_ptr<QMimeData> plainCopy(sourceModel->mimeData({gRow}));
+    QVERIFY(dropOn(dest->view()->viewport(), plainCopy.get(), Qt::CopyAction, Qt::NoModifier));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(right.filePath(QStringLiteral("g.txt"))), 15000);
+    QVERIFY(QFile::exists(left.filePath(QStringLiteral("g.txt"))));
+
+    // A drag keeps its payload across a source-model reset: the drop still
+    // moves the file the mime data names.
+    QVERIFY(writeFile(left.filePath(QStringLiteral("d.txt")), QByteArray("d")));
+    sourceModel->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 4, 15000);
+    const QModelIndex dRow = rowOf(sourceModel, QStringLiteral("d.txt"));
+    QVERIFY(dRow.isValid());
+    std::unique_ptr<QMimeData> staleMime(sourceModel->mimeData({dRow}));
+    const QByteArray handed = staleMime->data(QStringLiteral("application/x-lister-items"));
+    sourceModel->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 4, 15000);
+    QCOMPARE(staleMime->data(QStringLiteral("application/x-lister-items")), handed);
+    QVERIFY(handed.contains("d.txt"));
+    QVERIFY(dropOn(dest->view()->viewport(), staleMime.get(), Qt::MoveAction, Qt::NoModifier));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(left.filePath(QStringLiteral("d.txt"))), 15000);
+    QVERIFY(QFile::exists(right.filePath(QStringLiteral("d.txt"))));
+
+    // An invalid item mixed into the payload is skipped; the valid one moves.
+    QVERIFY(writeFile(left.filePath(QStringLiteral("e.txt")), QByteArray("e")));
+    QVERIFY(writeFile(left.filePath(QStringLiteral("f.txt")), QByteArray("f")));
+    sourceModel->refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(sourceModel->rowCount(), 5, 15000);
+    QMimeData mixed;
+    mixed.setData(QStringLiteral("application/x-lister-items"),
+                  QString(QStringLiteral("f|") + leftUri + QStringLiteral("/e.txt\n")
+                          + QStringLiteral("d|") + rightUri)
+                      .toUtf8());
+    QVERIFY(dropOn(dest->view()->viewport(), &mixed, Qt::MoveAction, Qt::NoModifier));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(left.filePath(QStringLiteral("e.txt"))), 15000);
+    QVERIFY(QFile::exists(right.filePath(QStringLiteral("e.txt"))));
+    QVERIFY(QFile::exists(left.filePath(QStringLiteral("f.txt"))));
+    QVERIFY(!QFile::exists(right.filePath(QStringLiteral("target/") + QStringLiteral("target"))));
+
+    // A payload with nothing valid left changes nothing.
+    const int beforeLeft = sourceModel->rowCount();
+    const int beforeRight = destModel->rowCount();
+    QMimeData nothing;
+    nothing.setData(QStringLiteral("application/x-lister-items"),
+                    (QStringLiteral("d|") + rightUri).toUtf8());
+    QVERIFY(!dropOn(dest->view()->viewport(), &nothing, Qt::MoveAction, Qt::NoModifier));
+    QCOMPARE(sourceModel->rowCount(), beforeLeft);
+    QCOMPARE(destModel->rowCount(), beforeRight);
     window.close();
 }
 

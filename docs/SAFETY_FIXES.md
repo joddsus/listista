@@ -478,3 +478,21 @@ folderMime.get(), Qt::MoveAction)' returned FALSE. (empty)` at
   `TestWindowUi::dropsBetweenPanesAndTooltips` synthesises
   `QDragEnterEvent`/`QDropEvent` on the real list viewports and asserts
   the file system and both listings, the invalid drops and the tooltip.
+
+## Multi-file, copy and stale-payload drops verified (5 December 2026)
+
+Same tree: 62 test programs, 608 checks, no failures. No production
+code changed in this pass: `TestWindowUi::multiFileDropsAndStaleMime`
+passed against the previous commit, so the item loop, the invalid-item
+filter and the `Qt::MoveAction`/`Qt::CopyAction` handling added there
+already cover the remaining hard cases. The test now locks them in:
+
+- a two-file selection moved with a real `QDropEvent` (`MoveAction`);
+- a copy through a real `Qt::CopyAction` event, both with Ctrl and
+  without a modifier, leaving the sources in place;
+- a payload captured before a source-model reset, dropped afterwards;
+- an invalid item mixed into a payload is skipped and a payload with no
+  valid item changes nothing.
+
+The only failure seen while writing it was the test's own row-count
+expectation (`'dRow.isValid()' returned FALSE`), fixed in the test.

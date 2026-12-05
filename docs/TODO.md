@@ -393,7 +393,12 @@ Last updated: 2026-12-05.
   `Qt::ToolTipRole` naming the entry's real URI.
   `TestWindowUi::dropsBetweenPanesAndTooltips` drops a file from one pane
   on the other (moved), copies one, and checks the rejected drops and the
-  tooltip.
+  tooltip. `TestWindowUi::multiFileDropsAndStaleMime` moves a two-file
+  selection with a real drop event, copies through a real
+  `Qt::CopyAction` event (Ctrl and plain), drops a payload whose source
+  model was reset, and skips an invalid item of a mixed payload. No
+  production code changed for it: the item loop and the drop-action
+  handling from the previous pass already covered those cases.
 - [ ] Still open: a destination that exists is resolved by the modal
   conflict dialog, which cannot be driven headless.
 

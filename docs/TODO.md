@@ -15,6 +15,27 @@ Last updated: 2026-12-05.
   vectors, SFV/SHA-256 round trip, tampered and missing entries, hostile
   names, comments, folders/links and cancellation).
 
+- [x] Destination-filesystem preflight (2026-12-05). `Check destination…`
+  reports per-file hard errors vs. metadata-loss warnings for FAT32, exFAT,
+  NTFS, ext4, HFS+ and APFS: size limits, name/path lengths, forbidden
+  characters, reserved device names, trailing dot/space, case-insensitive
+  sibling collisions and lost owner/permissions or coarser timestamps. The
+  filesystem is chosen in the dialog, never guessed; `Destination` is
+  widget-free and covered by `tests/test_destinationrules.cpp`.
+
+- [x] Global dry run (2026-12-05). `Dry run transfer…` asks the declared
+  destination filesystem and conflict policy, then runs the same
+  `FileOps::copyUrisResult` planning/conflict path with `Progress::planned`
+  set, so nothing is written, removed or journaled. It reports what would be
+  created, overwritten, kept as new copies, skipped or rejected.
+  `tests/test_transferpreflight.cpp` checksums the destination before and
+  after (byte-for-byte unchanged), then performs the real job and checks the
+  plan's names and actions match what was actually created.
+
+- [x] `ConflictAbort` shared `ConflictKeepBothAll`'s number (2026-12-05): the
+  `ConflictKeep = ConflictKeepBoth` alias made the following enumerator 5,
+  so "keep both" also aborted. `ConflictAbort` is now explicitly 6.
+
 ## Requested fixes
 
 - [x] Add **Send to Shelf** to the file context menu.

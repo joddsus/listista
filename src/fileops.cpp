@@ -362,6 +362,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     return true;
 }
 
+QString uniqueTargetAvoiding(const QString &targetDir, const QString &name,
+                             const QSet<QString> &taken);
 QString uniqueTarget(const QString &targetDir, const QString &name);
 
 // Removing an entry never walks into a symlink: the link is the thing the
@@ -579,10 +581,12 @@ FileOps::CopyStatus moveLocalEntry(const QString &source, const QString &destina
     return FileOps::CopyOk;
 }
 
-QString uniqueTarget(const QString &targetDir, const QString &name)
+QString uniqueTargetAvoiding(const QString &targetDir, const QString &name,
+                             const QSet<QString> &taken)
 {
     QString candidate = QDir(targetDir).filePath(name);
-    if (!QFileInfo::exists(candidate) && !QFileInfo(candidate).isSymLink())
+    if (!QFileInfo::exists(candidate) && !QFileInfo(candidate).isSymLink()
+        && !taken.contains(candidate))
         return candidate;
 
     const QFileInfo info(name);
@@ -591,10 +595,48 @@ QString uniqueTarget(const QString &targetDir, const QString &name)
 
     for (int i = 2; i < 10000; ++i) {
         candidate = QDir(targetDir).filePath(QStringLiteral("%1 (%2)%3").arg(base).arg(i).arg(suffix));
-        if (!QFileInfo::exists(candidate) && !QFileInfo(candidate).isSymLink())
+        if (!QFileInfo::exists(candidate) && !QFileInfo(candidate).isSymLink()
+            && !taken.contains(candidate))
             return candidate;
     }
     return QDir(targetDir).filePath(name);
+}
+
+QString uniqueTarget(const QString &targetDir, const QString &name)
+{
+    return uniqueTargetAvoiding(targetDir, name, {});
+}
+
+// Existing names plus the names earlier items of this same job would add, so a
+// dry run sees the destination as it will look while a real job runs.
+QStringList destinationSiblings(const QString &targetDir, const QStringList &plannedNames)
+{
+    QStringList names = QDir(targetDir).entryList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
+    names.append(plannedNames);
+    return names;
+}
+
+// The declared destination rules for one item. None declared means empty.
+QVector<Destination::Problem> destinationProblems(const FileOps::Progress &progress,
+                                                  const QString &targetDir,
+                                                  const QFileInfo &sourceInfo,
+                                                  const QString &name,
+                                                  const QStringList &plannedNames)
+{
+    if (progress.filesystem == Destination::Filesystem::None)
+        return {};
+    Destination::Context rules;
+    rules.filesystem = progress.filesystem;
+    rules.destinationPath = targetDir;
+    rules.fileSize = sourceInfo.isDir() ? -1 : sourceInfo.size();
+    rules.hasPermissions = true;
+    const qint64 granularity
+        = Destination::timestampGranularityMs(progress.filesystem);
+    rules.hasTimestamp = granularity > 1
+        && sourceInfo.lastModified().toMSecsSinceEpoch() % granularity != 0;
+    rules.siblings = destinationSiblings(targetDir, plannedNames);
+    return Destination::check(rules, name);
 }
 
 } // namespace
@@ -662,6 +704,12 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
     if (wrapped.total)
         wrapped.total(totalBytes);
 
+    // Names earlier items of this same job would add. Only used by a planning
+    // pass, so a dry run sees the destination as it will look during the real
+    // job; a real job sees its own files on disk.
+    QSet<QString> plannedPaths;
+    QStringList plannedNames;
+
     for (const QString &source : sources) {
         waitIfPaused(wrapped);
         if (cancelled(wrapped))
@@ -672,13 +720,24 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
 
         // Moving or copying an entry onto itself leaves the original alone.
         if (TransferPlan::samePath(source, destination)) {
+            if (wrapped.planned) {
+                FileOps::PlanItem item;
+                item.action = FileOps::PlanItem::Action::Skip;
+                item.source = source;
+                item.name = info.fileName();
+                item.destination = destination;
+                item.reason = QObject::tr("the entry is already there");
+                wrapped.planned->append(item);
+            }
             ++result.itemsCopied;
             continue;
         }
 
-        bool destinationExisted
-            = QFileInfo::exists(destination) || QFileInfo(destination).isSymLink();
+        bool destinationExisted = QFileInfo::exists(destination)
+            || QFileInfo(destination).isSymLink()
+            || (wrapped.planned && plannedPaths.contains(destination));
         bool skip = false;
+        bool keptBoth = false;
 
         // Conflict resolution: when a destination already exists and a conflict
         // callback is available, ask instead of silently renaming.
@@ -691,14 +750,46 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
                     wrapped.requestCancel();
                 break;
             } else if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
-                destination = uniqueTarget(targetDir, info.fileName());
+                destination = uniqueTargetAvoiding(targetDir, info.fileName(), plannedPaths);
                 destinationExisted = false;
+                keptBoth = true;
             }
             // Replace / ReplaceAll: overwrite below.
         } else if (destinationExisted && !wrapped.conflict) {
             // No conflict callback: keep the old auto-rename behaviour.
-            destination = uniqueTarget(targetDir, info.fileName());
+            destination = uniqueTargetAvoiding(targetDir, info.fileName(), plannedPaths);
             destinationExisted = false;
+            keptBoth = true;
+        }
+
+        const QString finalName = QFileInfo(destination).fileName();
+        const QVector<Destination::Problem> problems
+            = destinationProblems(wrapped, targetDir, info, finalName, plannedNames);
+        const bool blocked = Destination::hasError(problems);
+
+        if (wrapped.planned) {
+            FileOps::PlanItem item;
+            item.source = source;
+            item.name = finalName;
+            item.destination = destination;
+            item.problems = problems;
+            if (skip)
+                item.action = FileOps::PlanItem::Action::Skip;
+            else if (blocked) {
+                item.action = FileOps::PlanItem::Action::Reject;
+                item.reason = problems.first().detail;
+            } else if (keptBoth)
+                item.action = FileOps::PlanItem::Action::KeepBoth;
+            else if (destinationExisted)
+                item.action = FileOps::PlanItem::Action::Overwrite;
+            else
+                item.action = FileOps::PlanItem::Action::Create;
+            wrapped.planned->append(item);
+            if (!skip && !blocked) {
+                plannedPaths.insert(destination);
+                plannedNames.append(finalName);
+            }
+            continue; // a planning pass writes nothing at all
         }
 
         if (skip) {
@@ -706,6 +797,24 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
             ++result.skipped;
             continue;
         }
+
+        if (blocked) {
+            ++result.itemsSkipped;
+            ++result.skipped;
+            for (const Destination::Problem &problem : problems) {
+                if (problem.severity == Destination::Severity::Error)
+                    result.notes.append(
+                        QObject::tr("%1: %2").arg(info.fileName(), problem.detail));
+            }
+            continue;
+        }
+        for (const Destination::Problem &problem : problems) {
+            if (problem.severity == Destination::Severity::Warning)
+                result.notes.append(
+                    QObject::tr("%1: %2").arg(info.fileName(), problem.detail));
+        }
+        if (!finalName.isEmpty())
+            plannedNames.append(finalName);
 
         const FileOps::CopyStatus status
             = moveFiles ? moveLocalEntry(source, destination, destinationExisted, error, wrapped)
@@ -1019,6 +1128,11 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
     if (wrapped.total)
         wrapped.total(totalBytes);
 
+    // Names earlier items of this same job would add, so a planning pass sees
+    // the destination as it will look during the real job.
+    QSet<QString> plannedPaths;
+    QStringList plannedNames;
+
     for (const CopyItem &item : items) {
         waitIfPaused(wrapped);
         if (cancelled(wrapped))
@@ -1026,8 +1140,9 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
 
         const VfsUri parsed = VfsUri::parse(item.uri);
         const QString name = vfsLeafName(item.uri);
-        if (name.isEmpty())
+        if (name.isEmpty()) {
             continue;
+        }
 
         // Defend against a crafted URI whose leaf name is not a safe single
         // component (path traversal, reserved device name, control chars).
@@ -1047,12 +1162,24 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
         }
 
         if (parsed.isLocal() && TransferPlan::samePath(parsed.path, target)) {
+            if (wrapped.planned) {
+                FileOps::PlanItem plannedItem;
+                plannedItem.action = FileOps::PlanItem::Action::Skip;
+                plannedItem.source = item.uri;
+                plannedItem.name = name;
+                plannedItem.destination = target;
+                plannedItem.reason = QObject::tr("the entry is already there");
+                wrapped.planned->append(plannedItem);
+            }
             ++result.itemsCopied;
             continue;
         }
 
-        bool destinationExisted = QFileInfo::exists(target) || QFileInfo(target).isSymLink();
+        bool destinationExisted = QFileInfo::exists(target)
+            || QFileInfo(target).isSymLink()
+            || (wrapped.planned && plannedPaths.contains(target));
         bool skip = false;
+        bool keptBoth = false;
         if (destinationExisted && wrapped.conflict) {
             const int action = wrapped.conflict(item.uri, target);
             if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll) {
@@ -1062,12 +1189,58 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
                     wrapped.requestCancel();
                 break;
             } else if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
-                target = uniqueTarget(targetDir, name);
+                target = uniqueTargetAvoiding(targetDir, name, plannedPaths);
                 destinationExisted = false;
+                keptBoth = true;
             }
         } else if (destinationExisted && !wrapped.conflict) {
-            target = uniqueTarget(targetDir, name);
+            target = uniqueTargetAvoiding(targetDir, name, plannedPaths);
             destinationExisted = false;
+            keptBoth = true;
+        }
+
+        const QFileInfo sourceInfo = parsed.isLocal() ? QFileInfo(parsed.path) : QFileInfo();
+        const QString finalName = QFileInfo(target).fileName();
+        QVector<Destination::Problem> problems;
+        if (wrapped.filesystem != Destination::Filesystem::None) {
+            Destination::Context rules;
+            rules.filesystem = wrapped.filesystem;
+            rules.destinationPath = targetDir;
+            rules.fileSize = sourceInfo.isDir() || !parsed.isLocal()
+                ? -1 : sourceInfo.size();
+            rules.hasPermissions = parsed.isLocal();
+            const qint64 granularity
+                = Destination::timestampGranularityMs(wrapped.filesystem);
+            rules.hasTimestamp = parsed.isLocal() && granularity > 1
+                && sourceInfo.lastModified().toMSecsSinceEpoch() % granularity != 0;
+            rules.siblings = destinationSiblings(targetDir, plannedNames);
+            problems = Destination::check(rules, finalName);
+        }
+        const bool blocked = Destination::hasError(problems);
+
+        if (wrapped.planned) {
+            FileOps::PlanItem plannedItem;
+            plannedItem.source = item.uri;
+            plannedItem.name = finalName;
+            plannedItem.destination = target;
+            plannedItem.problems = problems;
+            if (skip)
+                plannedItem.action = FileOps::PlanItem::Action::Skip;
+            else if (blocked) {
+                plannedItem.action = FileOps::PlanItem::Action::Reject;
+                plannedItem.reason = problems.first().detail;
+            } else if (keptBoth)
+                plannedItem.action = FileOps::PlanItem::Action::KeepBoth;
+            else if (destinationExisted)
+                plannedItem.action = FileOps::PlanItem::Action::Overwrite;
+            else
+                plannedItem.action = FileOps::PlanItem::Action::Create;
+            wrapped.planned->append(plannedItem);
+            if (!skip && !blocked) {
+                plannedPaths.insert(target);
+                plannedNames.append(finalName);
+            }
+            continue; // a planning pass writes nothing at all
         }
 
         if (skip) {
@@ -1075,6 +1248,24 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             ++result.skipped;
             continue;
         }
+
+        if (blocked) {
+            ++result.itemsSkipped;
+            ++result.skipped;
+            for (const Destination::Problem &problem : problems) {
+                if (problem.severity == Destination::Severity::Error)
+                    result.notes.append(
+                        QObject::tr("%1: %2").arg(finalName, problem.detail));
+            }
+            continue;
+        }
+        for (const Destination::Problem &problem : problems) {
+            if (problem.severity == Destination::Severity::Warning)
+                result.notes.append(
+                    QObject::tr("%1: %2").arg(finalName, problem.detail));
+        }
+        if (!finalName.isEmpty())
+            plannedNames.append(finalName);
 
         if (parsed.isLocal()) {
             const FileOps::CopyStatus localStatus

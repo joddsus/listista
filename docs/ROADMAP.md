@@ -129,6 +129,33 @@ See also:
   SFV/SHA-256 round trip, tampering, missing entries, hostile names and
   cancellation.
 
+- **Destination-filesystem preflight** (2026-12-05): the planned transfer
+  compatibility check. `Check destination…` asks which filesystem the
+  destination is (FAT32, exFAT, NTFS, ext4, HFS+ or APFS; never guessed) and
+  reports per file whether the job would be rejected (size beyond the 4 GiB-1
+  FAT32 limit, name or path length, forbidden characters, reserved device
+  names, trailing dot/space, case-insensitive sibling collisions) or silently
+  lose metadata (POSIX owner/permissions, coarser timestamps). Hard errors
+  and warnings are distinguished. `Destination` is widget-free and covered
+  by `tests/test_destinationrules.cpp`.
+
+- **Global dry run for transfers** (2026-12-05): the planned dry run.
+  `Dry run transfer…` asks the declared destination filesystem and the
+  conflict policy, then runs the same `FileOps::copyUrisResult` planning and
+  conflict code path as a real job with `Progress::planned` set, so nothing is
+  created, overwritten, removed or journaled. It reports what would be
+  created, overwritten, kept as new copies, skipped or rejected.
+  `tests/test_transferpreflight.cpp` checksums a fixture tree before and after
+  the dry run (byte-for-byte unchanged), then performs the real job and
+  checks that the created names and actions match the reported plan.
+
+- **`ConflictAbort` reused `ConflictKeepBothAll`'s number** (2026-12-05): the
+  `ConflictKeep = ConflictKeepBoth` alias was followed by an uninitialised
+  `ConflictAbort`, which C++ numbers as alias + 1, so "keep both" (5) also
+  matched Abort (5) and aborted the job. `ConflictAbort` is now explicitly
+  6; `tests/test_transferpreflight.cpp` exercises keep-both through the real
+  copy path.
+
 ## Known blockers and environment limits
 
 - `libsmbclient` is not available in conda-forge and root was not available

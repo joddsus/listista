@@ -131,6 +131,11 @@ private:
     void clipboardCopy(bool cut);
     void clipboardPaste();
     void copyToOtherPanel(bool moveFiles);
+    // The two sides of the pre-transfer check: a dry run reports the whole
+    // plan, while the destination check reports only the problems.
+    void previewTransfer(bool reportPlan);
+    void showTransferPlan(const QVector<FileOps::PlanItem> &plan, bool reportPlan,
+                          Destination::Filesystem filesystem, bool moveFiles);
     void runTransfer(const QVector<FileOps::CopyItem> &items, const QString &targetUri,
                      bool moveFiles);
     bool startTask(const QString &title, const FileTask::Job &job,

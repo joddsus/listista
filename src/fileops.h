@@ -6,6 +6,7 @@
 
 #include <functional>
 
+#include "destinationrules.h"
 #include "uploadrecord.h"
 
 // File operations used by the commands. Kept free of UI so that the same code
@@ -44,7 +45,22 @@ enum ConflictAction
     ConflictKeepBoth,
     ConflictKeepBothAll,
     ConflictKeep = ConflictKeepBoth,
-    ConflictAbort,
+    // Explicit, because without it the next enumerator would reuse the
+    // alias's value: Abort and Keep both would be one number and "keep both"
+    // would abort the job.
+    ConflictAbort = 6,
+};
+
+// What the planner (and a dry run) decided for one source.
+struct PlanItem
+{
+    enum class Action { Create, Overwrite, KeepBoth, Skip, Reject };
+    Action action = Action::Create;
+    QString source;
+    QString name;        // destination base name after any conflict rename
+    QString destination; // full destination path
+    QVector<Destination::Problem> problems;
+    QString reason;      // why it was skipped or rejected
 };
 
 // How an operation tells the outside world what it is doing. Every callback is
@@ -52,6 +68,15 @@ enum ConflictAction
 // what the tests and any later scripted API want.
 struct Progress
 {
+    // The destination filesystem the caller declared, for the pre-transfer
+    // rules. None means the caller declared nothing, so no rule is enforced.
+    // The filesystem is never guessed from the path.
+    Destination::Filesystem filesystem = Destination::Filesystem::None;
+    // When non-null this is a planning pass (a dry run): every decision is
+    // appended here and nothing at all is written, moved, removed or recorded.
+    // Conflict questions still go through `conflict` exactly as in a real job.
+    QVector<PlanItem> *planned = nullptr;
+
     std::function<void(qint64 totalBytes)> total;
     std::function<void(qint64 bytes)> step;
     std::function<void()> itemDone;

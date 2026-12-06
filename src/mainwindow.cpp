@@ -2837,6 +2837,14 @@ void MainWindow::registerCommands()
                       });
                   }});
 
+    registry.add({QStringLiteral("file.checkDestination"),
+                  tr("Check destination…"), tr("Files"),
+                  [this](CommandContext &) { previewTransfer(false); }});
+
+    registry.add({QStringLiteral("file.dryRunTransfer"),
+                  tr("Dry run transfer…"), tr("Files"),
+                  [this](CommandContext &) { previewTransfer(true); }});
+
     registry.add({QStringLiteral("file.createChecksumFile"),
                   tr("Create checksum file…"), tr("Files"),
                   [this](CommandContext &) {
@@ -4849,6 +4857,187 @@ bool MainWindow::redoLast(QString *error)
                                  : reason;
     }
     return false;
+}
+
+void MainWindow::previewTransfer(bool reportPlan)
+{
+    if (singlePaneWorkspace()) {
+        statusBar()->showMessage(tr("A transfer preview needs a two-panel workspace."), 4000);
+        return;
+    }
+
+    Panel *from = activePanel();
+    Panel *to = inactivePanel();
+    if (!Vfs::isLocal(to->uri())) {
+        QMessageBox::information(this, tr("Transfer preview"),
+                                 tr("Destination checks work with a local destination."));
+        return;
+    }
+
+    const QModelIndexList selected = from->view()->selectionModel()->selectedIndexes();
+    if (selected.isEmpty()) {
+        statusBar()->showMessage(tr("Select something first."), 3000);
+        return;
+    }
+
+    bool accepted = false;
+    const QStringList filesystems{
+        tr("No checks"), QStringLiteral("FAT32"), QStringLiteral("exFAT"),
+        QStringLiteral("NTFS"), QStringLiteral("ext4"), QStringLiteral("HFS+"),
+        QStringLiteral("APFS")};
+    const QString fsChoice = QInputDialog::getItem(
+        this, tr("Transfer preview"), tr("Destination filesystem:"), filesystems, 0,
+        false, &accepted);
+    if (!accepted)
+        return;
+
+    Destination::Filesystem filesystem = Destination::Filesystem::None;
+    if (fsChoice == QStringLiteral("FAT32"))
+        filesystem = Destination::Filesystem::Fat32;
+    else if (fsChoice == QStringLiteral("exFAT"))
+        filesystem = Destination::Filesystem::ExFat;
+    else if (fsChoice == QStringLiteral("NTFS"))
+        filesystem = Destination::Filesystem::Ntfs;
+    else if (fsChoice == QStringLiteral("ext4"))
+        filesystem = Destination::Filesystem::Ext4;
+    else if (fsChoice == QStringLiteral("HFS+"))
+        filesystem = Destination::Filesystem::HfsPlus;
+    else if (fsChoice == QStringLiteral("APFS"))
+        filesystem = Destination::Filesystem::Apfs;
+
+    const QStringList actions{tr("Copy"), tr("Move")};
+    const QString action = QInputDialog::getItem(
+        this, tr("Transfer preview"), tr("Action:"), actions, 0, false, &accepted);
+    if (!accepted)
+        return;
+    const bool moveFiles = action == actions.at(1);
+
+    int conflict = FileOps::ConflictKeepBothAll;
+    if (reportPlan) {
+        const QStringList policies{tr("Keep both"), tr("Replace"), tr("Skip"), tr("Abort")};
+        const QString policy = QInputDialog::getItem(
+            this, tr("Transfer preview"), tr("When a destination exists:"), policies, 0,
+            false, &accepted);
+        if (!accepted)
+            return;
+        if (policy == policies.at(1))
+            conflict = FileOps::ConflictReplaceAll;
+        else if (policy == policies.at(2))
+            conflict = FileOps::ConflictSkipAll;
+        else if (policy == policies.at(3))
+            conflict = FileOps::ConflictAbort;
+    }
+
+    QVector<FileOps::CopyItem> items;
+    items.reserve(selected.size());
+    for (const QModelIndex &index : selected) {
+        FileOps::CopyItem item;
+        item.uri = index.data(DirModel::UriRole).toString();
+        item.isDir = index.data(DirModel::IsDirRole).toBool();
+        items.append(item);
+    }
+
+    const QString targetDir = Vfs::localPathOf(to->uri());
+    auto plan = std::make_shared<QVector<FileOps::PlanItem>>();
+    startTask(reportPlan ? tr("Previewing transfer") : tr("Checking destination"),
+              [items, targetDir, filesystem, conflict, plan, moveFiles](
+                  FileOps::Progress &progress, QString *) {
+        progress.filesystem = filesystem;
+        progress.planned = plan.get();
+        // A preview cannot open the modal conflict dialog, so the same
+        // conflict code path is answered up front with the chosen policy.
+        progress.conflict = [conflict](const QString &, const QString &) {
+            return conflict;
+        };
+        QString error;
+        FileOps::copyUrisResult(items, targetDir, moveFiles, &error, progress);
+        return QStringList();
+    }, QString(), [this, plan, reportPlan, filesystem, moveFiles](const TaskOutcome &outcome) {
+        if (outcome.cancelled)
+            return;
+        showTransferPlan(*plan, reportPlan, filesystem, moveFiles);
+    });
+}
+
+void MainWindow::showTransferPlan(const QVector<FileOps::PlanItem> &plan, bool reportPlan,
+                                  Destination::Filesystem filesystem, bool moveFiles)
+{
+    int creates = 0;
+    int overwrites = 0;
+    int keepBoths = 0;
+    int skips = 0;
+    int rejects = 0;
+    int warnings = 0;
+    QStringList rows;
+
+    for (const FileOps::PlanItem &item : plan) {
+        QString action;
+        switch (item.action) {
+        case FileOps::PlanItem::Action::Create:
+            ++creates;
+            action = tr("create");
+            break;
+        case FileOps::PlanItem::Action::Overwrite:
+            ++overwrites;
+            action = tr("overwrite");
+            break;
+        case FileOps::PlanItem::Action::KeepBoth:
+            ++keepBoths;
+            action = tr("keep both as %1").arg(item.name);
+            break;
+        case FileOps::PlanItem::Action::Skip:
+            ++skips;
+            action = tr("skip");
+            break;
+        case FileOps::PlanItem::Action::Reject:
+            ++rejects;
+            action = tr("reject");
+            break;
+        }
+
+        bool warned = false;
+        for (const Destination::Problem &problem : item.problems) {
+            if (problem.severity == Destination::Severity::Warning)
+                warned = true;
+        }
+        if (warned)
+            ++warnings;
+
+        if (reportPlan)
+            rows.append(tr("%1 — %2").arg(item.name, action));
+        if (!reportPlan && item.problems.isEmpty())
+            continue;
+        for (const Destination::Problem &problem : item.problems)
+            rows.append(tr("%1: %2").arg(item.name, problem.detail));
+    }
+
+    QString summary;
+    if (reportPlan) {
+        summary = (moveFiles ? tr("Would move: ") : tr("Would copy: "))
+            + tr("%1 to create, %2 to overwrite, %3 to keep as new copies, "
+                 "%4 to skip, %5 rejected.")
+                  .arg(creates)
+                  .arg(overwrites)
+                  .arg(keepBoths)
+                  .arg(skips)
+                  .arg(rejects);
+    } else if (rejects == 0 && warnings == 0) {
+        summary = tr("No destination problems found for %1 item(s).").arg(plan.size());
+    } else {
+        summary = tr("%1 rejected, %2 would lose metadata.").arg(rejects).arg(warnings);
+    }
+
+    if (filesystem != Destination::Filesystem::None)
+        summary += tr("\nChecked against %1.").arg(Destination::label(filesystem));
+
+    if (!rows.isEmpty()) {
+        const int shown = qMin(rows.size(), 40);
+        summary += QStringLiteral("\n\n") + rows.mid(0, shown).join(QLatin1Char('\n'));
+        if (rows.size() > shown)
+            summary += tr("\n… and %1 more").arg(rows.size() - shown);
+    }
+
+    QMessageBox::information(this, tr("Transfer preview"), summary);
 }
 
 void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QString &targetUri,

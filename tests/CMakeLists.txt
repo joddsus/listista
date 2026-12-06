@@ -28,6 +28,7 @@ target_link_libraries(test_sessionstore PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME SessionStore COMMAND test_sessionstore)
 
 add_executable(test_fileops test_fileops.cpp ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/atomicfile.cpp ../src/transferplan.cpp ../src/treesnapshot.cpp)
 target_include_directories(test_fileops PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_fileops PRIVATE Qt6::Core Qt6::Test)
@@ -49,6 +50,7 @@ target_link_libraries(test_atomicfile PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME AtomicFile COMMAND test_atomicfile)
 
 add_executable(test_archivecopy test_archivecopy.cpp ../src/fileops.cpp ../src/filehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp ../src/vfs_archive.cpp
     ../src/archivepaths.cpp ../src/atomicfile.cpp ../src/transferplan.cpp ../src/treesnapshot.cpp)
 target_include_directories(test_archivecopy PRIVATE ${CMAKE_SOURCE_DIR}/src ${ARCHIVE_INCLUDE_DIR2})
@@ -56,6 +58,7 @@ target_link_libraries(test_archivecopy PRIVATE Qt6::Core Qt6::Test ${ARCHIVE_LIB
 add_test(NAME ArchiveCopy COMMAND test_archivecopy)
 
 add_executable(test_upload test_upload.cpp ../src/fileops.cpp ../src/filehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp ../src/vfs_local.cpp
     ../src/vfs_archive.cpp
     ../src/archivepaths.cpp ../src/atomicfile.cpp ../src/transferplan.cpp ../src/treesnapshot.cpp)
@@ -64,6 +67,7 @@ target_link_libraries(test_upload PRIVATE Qt6::Core Qt6::Test ${ARCHIVE_LIBRARY2
 add_test(NAME Upload COMMAND test_upload)
 
 add_executable(test_moveout test_moveout.cpp ../src/fileops.cpp ../src/filehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp ../src/vfs_local.cpp
     ../src/vfs_archive.cpp ../src/archivepaths.cpp ../src/atomicfile.cpp
     ../src/transferplan.cpp ../src/treesnapshot.cpp)
@@ -72,6 +76,7 @@ target_link_libraries(test_moveout PRIVATE Qt6::Core Qt6::Test ${ARCHIVE_LIBRARY
 add_test(NAME MoveOut COMMAND test_moveout)
 
 add_executable(test_recoverybin test_recoverybin.cpp ../src/recoverybin.cpp ../src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/filehash.cpp ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp
     ../src/vfs_local.cpp ../src/vfs_archive.cpp ../src/archivepaths.cpp ../src/atomicfile.cpp
     ../src/transferplan.cpp ../src/treesnapshot.cpp)
@@ -80,6 +85,7 @@ target_link_libraries(test_recoverybin PRIVATE Qt6::Core Qt6::Test ${ARCHIVE_LIB
 add_test(NAME RecoveryBin COMMAND test_recoverybin)
 
 add_executable(test_redo test_redo.cpp ../src/redo.cpp ../src/recoverybin.cpp ../src/undostack.cpp ../src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/filehash.cpp ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp
     ../src/vfs_local.cpp ../src/vfs_archive.cpp ../src/archivepaths.cpp ../src/atomicfile.cpp
     ../src/transferplan.cpp ../src/treesnapshot.cpp)
@@ -88,6 +94,7 @@ target_link_libraries(test_redo PRIVATE Qt6::Core Qt6::Test ${ARCHIVE_LIBRARY2})
 add_test(NAME Redo COMMAND test_redo)
 
 add_executable(test_remotemove test_remotemove.cpp ../src/fileops.cpp ../src/filehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp ../src/vfs_local.cpp
     ../src/vfs_archive.cpp ../src/archivepaths.cpp ../src/atomicfile.cpp
     ../src/transferplan.cpp ../src/treesnapshot.cpp)
@@ -96,6 +103,7 @@ target_link_libraries(test_remotemove PRIVATE Qt6::Core Qt6::Test ${ARCHIVE_LIBR
 add_test(NAME RemoteMove COMMAND test_remotemove)
 
 add_executable(test_uploadundo test_uploadundo.cpp ../src/fileops.cpp ../src/filehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp ../src/vfs_local.cpp
     ../src/vfs_archive.cpp ../src/archivepaths.cpp ../src/atomicfile.cpp
     ../src/transferplan.cpp ../src/treesnapshot.cpp)
@@ -337,6 +345,7 @@ add_executable(test_sortcommands test_sortcommands.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -409,6 +418,7 @@ add_executable(test_windowui test_windowui.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -482,6 +492,7 @@ add_executable(test_selectioncommands test_selectioncommands.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -555,6 +566,7 @@ add_executable(test_navigationhistory test_navigationhistory.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -628,6 +640,7 @@ add_executable(test_statuscounts test_statuscounts.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -700,6 +713,7 @@ add_executable(test_samefolder test_samefolder.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -772,6 +786,7 @@ add_executable(test_selectionsummary test_selectionsummary.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -844,6 +859,7 @@ add_executable(test_typeselection test_typeselection.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -916,6 +932,7 @@ add_executable(test_golocations test_golocations.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -988,6 +1005,7 @@ add_executable(test_archiveextract test_archiveextract.cpp
     ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
     ${CMAKE_SOURCE_DIR}/src/shelf.cpp
     ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ${CMAKE_SOURCE_DIR}/src/filetask.cpp
     ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
     ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
@@ -1034,3 +1052,16 @@ target_link_libraries(test_archiveextract PRIVATE Qt6::Core Qt6::Gui Qt6::Widget
 target_compile_definitions(test_archiveextract PRIVATE LISTISTA_VERSION="test")
 add_test(NAME ArchiveExtract COMMAND test_archiveextract)
 set_tests_properties(ArchiveExtract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_destinationrules test_destinationrules.cpp ../src/destinationrules.cpp)
+target_include_directories(test_destinationrules PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_destinationrules PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME DestinationRules COMMAND test_destinationrules)
+
+add_executable(test_transferpreflight test_transferpreflight.cpp ../src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
+    ../src/filehash.cpp ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp
+    ../src/atomicfile.cpp ../src/transferplan.cpp ../src/treesnapshot.cpp)
+target_include_directories(test_transferpreflight PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_transferpreflight PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME TransferPreflight COMMAND test_transferpreflight)

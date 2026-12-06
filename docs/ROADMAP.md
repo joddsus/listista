@@ -156,6 +156,18 @@ See also:
   6; `tests/test_transferpreflight.cpp` exercises keep-both through the real
   copy path.
 
+- **Refuse a folder copied into itself** (2026-12-05): ported from upstream
+  `product/5684-through-6092` commit `8135827` (upstream's default
+  `haiku-native` has no source changes since `v0.38.2-1`). A dry run now names
+  the refused item instead of returning an unexplained empty plan, and the real
+  job still refuses the batch before writing. A recursive copy also checks
+  containment itself, so a script or a copy reached outside the transfer
+  planning path cannot walk the children it is creating. Sibling names that
+  merely share a prefix (`one` and `one-extra`) are not treated as nested;
+  Windows path comparison is case-insensitive. Covered by
+  `tests/test_transferpreflight.cpp` (copy, move, direct recursion, sibling
+  prefix).
+
 ## Known blockers and environment limits
 
 - `libsmbclient` is not available in conda-forge and root was not available

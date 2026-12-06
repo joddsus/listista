@@ -101,7 +101,8 @@ QString destinationFor(const QString &source, const QString &targetDir)
     return QDir(targetDir).filePath(name);
 }
 
-QString problem(const QString &source, const QString &targetDir, bool moveFiles)
+QString problem(const QString &source, const QString &targetDir, bool moveFiles,
+                bool ignoreSelfCopy)
 {
     const QFileInfo info(source);
     const QString target = destinationFor(source, targetDir);
@@ -114,7 +115,7 @@ QString problem(const QString &source, const QString &targetDir, bool moveFiles)
     if (samePath(source, target))
         return QString();
 
-    if (info.isDir() && !info.isSymLink()) {
+    if (!ignoreSelfCopy && info.isDir() && !info.isSymLink()) {
         if (isInside(targetDir, source)) {
             return moveFiles
                 ? QObject::tr("Cannot move the folder \"%1\" into itself.").arg(info.fileName())
@@ -125,14 +126,15 @@ QString problem(const QString &source, const QString &targetDir, bool moveFiles)
     return QString();
 }
 
-QStringList validate(const QStringList &sources, const QString &targetDir, bool moveFiles)
+QStringList validate(const QStringList &sources, const QString &targetDir, bool moveFiles,
+                     bool ignoreSelfCopy)
 {
     QStringList problems;
     QHash<QString, QString> destinations;
     QStringList targets;
 
     for (const QString &source : sources) {
-        const QString issue = problem(source, targetDir, moveFiles);
+        const QString issue = problem(source, targetDir, moveFiles, ignoreSelfCopy);
         if (!issue.isEmpty()) {
             problems.append(issue);
             continue;

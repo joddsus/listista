@@ -407,6 +407,47 @@ bool removeTreeLocal(const QString &path, QString *error, const FileOps::Progres
     return true;
 }
 
+// A canonical path, even when the entry itself does not exist yet: resolve
+// the nearest existing parent so a destination that is about to be created is
+// still compared against the source folder.
+QString canonicalLocalPath(const QString &path)
+{
+    const QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    if (!canonical.isEmpty())
+        return QDir::cleanPath(canonical);
+    const QString parent = info.absolutePath();
+    if (parent == info.absoluteFilePath())
+        return QDir::cleanPath(info.absoluteFilePath());
+    return QDir::cleanPath(canonicalLocalPath(parent) + QLatin1Char('/')
+                           + info.fileName());
+}
+
+Qt::CaseSensitivity localPathCase()
+{
+#ifdef Q_OS_WIN
+    return Qt::CaseInsensitive;
+#else
+    return Qt::CaseSensitive;
+#endif
+}
+
+// True when the destination folder is the source folder itself or lives inside
+// it. A recursive copy would otherwise walk the new children it is creating.
+bool copiesIntoSource(const QString &source, const QString &targetDir)
+{
+    const QString sourcePath = canonicalLocalPath(source);
+    const QString targetPath = canonicalLocalPath(targetDir);
+    if (sourcePath.isEmpty() || targetPath.isEmpty())
+        return false;
+    const Qt::CaseSensitivity pathCase = localPathCase();
+    if (targetPath.compare(sourcePath, pathCase) == 0)
+        return true;
+    const QString prefix = sourcePath.endsWith(QLatin1Char('/'))
+        ? sourcePath : sourcePath + QLatin1Char('/');
+    return targetPath.startsWith(prefix, pathCase);
+}
+
 FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &target, QString *error,
                                         const FileOps::Progress &progress, bool conflictResolved)
 {
@@ -416,6 +457,11 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
         return FileOps::CopyAborted;
 
     const QFileInfo info(source);
+    if (info.isDir() && !info.isSymLink() && copiesIntoSource(source, target)) {
+        if (error)
+            *error = QObject::tr("Cannot copy a folder into itself or one of its subfolders");
+        return FileOps::CopyFailed;
+    }
 
     // Conflict check for an existing destination. A top-level conflict has
     // already been answered by the caller, so it must not ask twice.
@@ -660,7 +706,10 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
     // Refuse a job that would overwrite its own source before anything is
     // written. This is the check that keeps "Move here" in the same folder from
     // deleting the only copy of a file.
-    const QStringList problems = TransferPlan::validate(sources, targetDir, moveFiles);
+    // A preview plans a folder-into-itself item itself so it can explain the
+    // refusal per file; the real job still refuses the whole batch up front.
+    const QStringList problems = TransferPlan::validate(
+        sources, targetDir, moveFiles, progress.planned != nullptr);
     if (!problems.isEmpty()) {
         result.failed = sources;
         result.error = problems.join(QLatin1Char('\n'));
@@ -733,6 +782,8 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
             continue;
         }
 
+        const bool intoItself = info.isDir() && !info.isSymLink()
+            && copiesIntoSource(source, targetDir);
         bool destinationExisted = QFileInfo::exists(destination)
             || QFileInfo(destination).isSymLink()
             || (wrapped.planned && plannedPaths.contains(destination));
@@ -740,8 +791,9 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         bool keptBoth = false;
 
         // Conflict resolution: when a destination already exists and a conflict
-        // callback is available, ask instead of silently renaming.
-        if (destinationExisted && wrapped.conflict) {
+        // callback is available, ask instead of silently renaming. A folder
+        // that would copy into itself is refused before any question.
+        if (!intoItself && destinationExisted && wrapped.conflict) {
             const int action = wrapped.conflict(source, destination);
             if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll) {
                 skip = true;
@@ -755,7 +807,7 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
                 keptBoth = true;
             }
             // Replace / ReplaceAll: overwrite below.
-        } else if (destinationExisted && !wrapped.conflict) {
+        } else if (!intoItself && destinationExisted && !wrapped.conflict) {
             // No conflict callback: keep the old auto-rename behaviour.
             destination = uniqueTargetAvoiding(targetDir, info.fileName(), plannedPaths);
             destinationExisted = false;
@@ -763,8 +815,14 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         }
 
         const QString finalName = QFileInfo(destination).fileName();
-        const QVector<Destination::Problem> problems
-            = destinationProblems(wrapped, targetDir, info, finalName, plannedNames);
+        QVector<Destination::Problem> problems;
+        if (intoItself) {
+            problems.append(
+                {Destination::Severity::Error,
+                 moveFiles ? QObject::tr("Cannot move a folder into itself or one of its subfolders")
+                           : QObject::tr("Cannot copy a folder into itself or one of its subfolders")});
+        }
+        problems.append(destinationProblems(wrapped, targetDir, info, finalName, plannedNames));
         const bool blocked = Destination::hasError(problems);
 
         if (wrapped.planned) {
@@ -1078,7 +1136,10 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             localSources.append(VfsUri::parse(item.uri).path);
     }
 
-    QStringList problems = TransferPlan::validate(localSources, targetDir, moveFiles);
+    // A preview plans a folder-into-itself item itself so it can explain the
+    // refusal per file; the real job still refuses the whole batch up front.
+    QStringList problems = TransferPlan::validate(
+        localSources, targetDir, moveFiles, progress.planned != nullptr);
     problems += archiveProtectionProblems(items, targetDir);
     if (!problems.isEmpty()) {
         for (const CopyItem &item : items)
@@ -1175,12 +1236,15 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             continue;
         }
 
+        const QFileInfo sourceInfo = parsed.isLocal() ? QFileInfo(parsed.path) : QFileInfo();
+        const bool intoItself = sourceInfo.isDir() && !sourceInfo.isSymLink()
+            && copiesIntoSource(parsed.path, targetDir);
         bool destinationExisted = QFileInfo::exists(target)
             || QFileInfo(target).isSymLink()
             || (wrapped.planned && plannedPaths.contains(target));
         bool skip = false;
         bool keptBoth = false;
-        if (destinationExisted && wrapped.conflict) {
+        if (!intoItself && destinationExisted && wrapped.conflict) {
             const int action = wrapped.conflict(item.uri, target);
             if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll) {
                 skip = true;
@@ -1193,15 +1257,20 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
                 destinationExisted = false;
                 keptBoth = true;
             }
-        } else if (destinationExisted && !wrapped.conflict) {
+        } else if (!intoItself && destinationExisted && !wrapped.conflict) {
             target = uniqueTargetAvoiding(targetDir, name, plannedPaths);
             destinationExisted = false;
             keptBoth = true;
         }
 
-        const QFileInfo sourceInfo = parsed.isLocal() ? QFileInfo(parsed.path) : QFileInfo();
         const QString finalName = QFileInfo(target).fileName();
         QVector<Destination::Problem> problems;
+        if (intoItself) {
+            problems.append(
+                {Destination::Severity::Error,
+                 moveFiles ? QObject::tr("Cannot move a folder into itself or one of its subfolders")
+                           : QObject::tr("Cannot copy a folder into itself or one of its subfolders")});
+        }
         if (wrapped.filesystem != Destination::Filesystem::None) {
             Destination::Context rules;
             rules.filesystem = wrapped.filesystem;

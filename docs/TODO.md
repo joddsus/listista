@@ -36,6 +36,12 @@ Last updated: 2026-12-05.
   `ConflictKeep = ConflictKeepBoth` alias made the following enumerator 5,
   so "keep both" also aborted. `ConflictAbort` is now explicitly 6.
 
+- [x] Refuse a folder copied into itself (2026-12-05), ported from upstream
+  `product/5684-through-6092` commit `8135827`. `Dry run transfer…` names the
+  refused item; the real job refuses the batch up front; and the recursive
+  copy guards itself as a last line of defence. Siblings sharing only a name
+  prefix are not refused. Covered by `tests/test_transferpreflight.cpp`.
+
 ## Requested fixes
 
 - [x] Add **Send to Shelf** to the file context menu.

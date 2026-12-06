@@ -22,11 +22,14 @@ bool isInside(const QString &child, const QString &parent);
 QString destinationFor(const QString &source, const QString &targetDir);
 
 // Why the job cannot run, or an empty string. Identity moves are allowed and
-// are no-ops; moving a folder into itself is not.
-QString problem(const QString &source, const QString &targetDir, bool moveFiles);
+// are no-ops; moving a folder into itself is not. `ignoreSelfCopy` lets a
+// preview plan that one item itself so it can explain the refusal per file.
+QString problem(const QString &source, const QString &targetDir, bool moveFiles,
+                bool ignoreSelfCopy = false);
 
 // Every problem for the whole job, including two sources that would land on
 // the same destination. Empty means the job can start.
-QStringList validate(const QStringList &sources, const QString &targetDir, bool moveFiles);
+QStringList validate(const QStringList &sources, const QString &targetDir, bool moveFiles,
+                     bool ignoreSelfCopy = false);
 
 } // namespace TransferPlan

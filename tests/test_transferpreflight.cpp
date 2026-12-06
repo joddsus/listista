@@ -23,6 +23,10 @@ private slots:
     void caseCollisionDependsOnDeclaredFilesystem();
     void sameLeafNamesRefusedBeforeWriting();
     void movePlanMatchesRealMove();
+    void copyFolderIntoItselfIsRejected();
+    void moveFolderIntoItselfIsRejected();
+    void siblingNamePrefixIsNotInside();
+    void recursiveCopyRefusesFolderIntoItself();
 };
 
 static void writeFile(const QString &path, const QByteArray &data)
@@ -371,6 +375,114 @@ void TestTransferPreflight::movePlanMatchesRealMove()
     QFile moved(destination.filePath(plan.first().name));
     QVERIFY(moved.open(QIODevice::ReadOnly));
     QCOMPARE(moved.readAll(), QByteArray("moving"));
+}
+
+void TestTransferPreflight::copyFolderIntoItselfIsRejected()
+{
+    QTemporaryDir source;
+    QVERIFY(source.isValid());
+    const QString folder = source.filePath(QStringLiteral("folder"));
+    QVERIFY(QDir(source.path()).mkpath(QStringLiteral("folder/child")));
+    writeFile(folder + QStringLiteral("/keep.txt"), QByteArray("keep"));
+    const QString targetDir = folder + QStringLiteral("/child");
+
+    const QVector<FileOps::CopyItem> items{itemFor(folder)};
+    const QString before = treeDigest(source.path());
+
+    QVector<FileOps::PlanItem> plan;
+    dryRun(items, targetDir, FileOps::ConflictKeepBothAll,
+           Destination::Filesystem::None, &plan);
+    QCOMPARE(plan.size(), 1);
+    QCOMPARE(plan.first().action, FileOps::PlanItem::Action::Reject);
+    QVERIFY(plan.first().reason.contains(QStringLiteral("itself")));
+    QCOMPARE(treeDigest(source.path()), before);
+
+    // The real job refuses the whole batch before writing anything, while the
+    // preview above named the refused item.
+    const FileOps::Result real = realRun(
+        items, targetDir, FileOps::ConflictKeepBothAll,
+        Destination::Filesystem::None);
+    QVERIFY(!real.error.isEmpty());
+    QCOMPARE(real.failed.size(), 1);
+    QVERIFY(!QFileInfo::exists(targetDir + QStringLiteral("/folder")));
+    QVERIFY(!QFileInfo::exists(targetDir + QStringLiteral("/folder (2)")));
+    QCOMPARE(treeDigest(source.path()), before);
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/keep.txt")));
+}
+
+void TestTransferPreflight::moveFolderIntoItselfIsRejected()
+{
+    QTemporaryDir source;
+    QVERIFY(source.isValid());
+    const QString folder = source.filePath(QStringLiteral("folder"));
+    QVERIFY(QDir(source.path()).mkpath(QStringLiteral("folder/child")));
+    writeFile(folder + QStringLiteral("/keep.txt"), QByteArray("keep"));
+    const QString targetDir = folder + QStringLiteral("/child");
+
+    const QVector<FileOps::CopyItem> items{itemFor(folder)};
+    const QString before = treeDigest(source.path());
+
+    QVector<FileOps::PlanItem> plan;
+    dryRun(items, targetDir, FileOps::ConflictReplaceAll,
+           Destination::Filesystem::None, &plan, true);
+    QCOMPARE(plan.size(), 1);
+    QCOMPARE(plan.first().action, FileOps::PlanItem::Action::Reject);
+    QVERIFY(plan.first().reason.contains(QStringLiteral("move")));
+    QCOMPARE(treeDigest(source.path()), before);
+
+    const FileOps::Result real = realRun(
+        items, targetDir, FileOps::ConflictReplaceAll,
+        Destination::Filesystem::None, true);
+    QVERIFY(!real.error.isEmpty());
+    QCOMPARE(real.failed.size(), 1);
+    QVERIFY(!QFileInfo::exists(targetDir + QStringLiteral("/folder")));
+    QCOMPARE(treeDigest(source.path()), before);
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/keep.txt")));
+}
+
+void TestTransferPreflight::siblingNamePrefixIsNotInside()
+{
+    QTemporaryDir tree;
+    QVERIFY(tree.isValid());
+    QVERIFY(QDir(tree.path()).mkpath(QStringLiteral("one")));
+    QVERIFY(QDir(tree.path()).mkpath(QStringLiteral("one-extra")));
+    writeFile(tree.filePath(QStringLiteral("one/child.txt")), QByteArray("child"));
+
+    const QVector<FileOps::CopyItem> items{
+        itemFor(tree.filePath(QStringLiteral("one")))};
+    QVector<FileOps::PlanItem> plan;
+    dryRun(items, tree.filePath(QStringLiteral("one-extra")),
+           FileOps::ConflictKeepBothAll, Destination::Filesystem::None, &plan);
+    QCOMPARE(plan.size(), 1);
+    QCOMPARE(plan.first().action, FileOps::PlanItem::Action::Create);
+
+    // A destination whose name merely starts with the source name is a normal
+    // sibling, not a subfolder.
+    const FileOps::Result real = realRun(
+        items, tree.filePath(QStringLiteral("one-extra")),
+        FileOps::ConflictKeepBothAll, Destination::Filesystem::None);
+    QVERIFY2(real.failed.isEmpty(), qPrintable(real.error));
+    QVERIFY(QFileInfo::exists(
+        tree.filePath(QStringLiteral("one-extra/one/child.txt"))));
+}
+
+void TestTransferPreflight::recursiveCopyRefusesFolderIntoItself()
+{
+    QTemporaryDir tree;
+    QVERIFY(tree.isValid());
+    QVERIFY(QDir(tree.path()).mkpath(QStringLiteral("folder/inner")));
+    writeFile(tree.filePath(QStringLiteral("folder/keep.txt")), QByteArray("keep"));
+
+    QString error;
+    const FileOps::CopyStatus status = FileOps::copyRecursively(
+        tree.filePath(QStringLiteral("folder")),
+        tree.filePath(QStringLiteral("folder/inner")), &error);
+    QCOMPARE(status, FileOps::CopyFailed);
+    QVERIFY(error.contains(QStringLiteral("itself")));
+    QVERIFY(!QFileInfo::exists(
+        tree.filePath(QStringLiteral("folder/inner/folder"))));
+    QVERIFY(QFileInfo::exists(
+        tree.filePath(QStringLiteral("folder/keep.txt"))));
 }
 
 QTEST_MAIN(TestTransferPreflight)

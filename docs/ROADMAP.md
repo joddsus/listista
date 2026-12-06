@@ -117,6 +117,18 @@ See also:
   `tests/test_sessionstore.cpp::perPanelStateRoundTrip` (data layer) and the
   existing `tests/test_windowui` session tests (window wiring).
 
+- **Interoperable checksum manifests** (2026-12-05): the planned "additional
+  interoperable checksum format" from Listi's integrity roadmap. `Create
+  checksum file…` writes a CRC-32 SFV manifest or a GNU-format SHA-256
+  manifest for the selected local regular files; `Verify checksum file…` checks
+  a selected `.sfv`/`.sha256` manifest in its own folder. Both SFV and
+  GNU/BSD SHA-256 lines are parsed, an absolute or traversal name is refused
+  instead of followed, and verification never writes or repairs anything.
+  `ChecksumManifest` is widget-free and covered by
+  `tests/test_checksummanifest.cpp`, including known CRC-32 vectors, an
+  SFV/SHA-256 round trip, tampering, missing entries, hostile names and
+  cancellation.
+
 ## Known blockers and environment limits
 
 - `libsmbclient` is not available in conda-forge and root was not available

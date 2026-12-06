@@ -21,6 +21,7 @@
 #include "shellwidget.h"
 #include "terminallauncher.h"
 #include "clipboardtofile.h"
+#include "checksummanifest.h"
 #include "textdiff.h"
 #include "pathsafety.h"
 #include "archivepaths.h"
@@ -2833,6 +2834,178 @@ void MainWindow::registerCommands()
                           QApplication::clipboard()->setText(text);
                           QMessageBox::information(this, tr("Checksums"), text);
                           statusBar()->showMessage(tr("Checksums copied to clipboard."), 3000);
+                      });
+                  }});
+
+    registry.add({QStringLiteral("file.createChecksumFile"),
+                  tr("Create checksum file…"), tr("Files"),
+                  [this](CommandContext &) {
+                      Panel *panel = activePanel();
+                      const QStringList uris = panel->selectedUris();
+                      if (uris.isEmpty()) {
+                          statusBar()->showMessage(tr("Select files first."), 2500);
+                          return;
+                      }
+                      if (!Vfs::isLocal(panel->uri())) {
+                          QMessageBox::information(this, tr("Create checksum file"),
+                                                  tr("This works in local folders."));
+                          return;
+                      }
+                      if (!Vfs::writableLocation(panel->uri())) {
+                          statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
+                          return;
+                      }
+
+                      bool accepted = false;
+                      const QString choice = QInputDialog::getItem(
+                          this, tr("Create checksum file"), tr("Format:"),
+                          QStringList{QStringLiteral("SFV (CRC-32)"),
+                                      QStringLiteral("SHA-256 (GNU)")},
+                          0, false, &accepted);
+                      if (!accepted || choice.isEmpty())
+                          return;
+
+                      QStringList files;
+                      for (const QString &uri : uris) {
+                          if (!Vfs::isLocal(uri))
+                              continue;
+                          const QString path = Vfs::localPathOf(uri);
+                          if (QFileInfo(path).isFile())
+                              files.append(path);
+                      }
+                      if (files.isEmpty()) {
+                          statusBar()->showMessage(tr("Select local files first."), 3000);
+                          return;
+                      }
+
+                      const ChecksumManifest::Format format
+                          = choice.startsWith(QStringLiteral("SFV"))
+                          ? ChecksumManifest::Format::Sfv
+                          : ChecksumManifest::Format::Sha256;
+                      const QString directory = Vfs::localPathOf(panel->uri());
+                      auto text = std::make_shared<QString>();
+                      auto unreadable = std::make_shared<QStringList>();
+                      startTask(tr("Creating checksum file"),
+                                [files, format, text, unreadable](
+                                    FileOps::Progress &progress, QString *) {
+                          const ChecksumManifest::BuildResult built
+                              = ChecksumManifest::build(files, format, progress.cancelled);
+                          *text = built.text;
+                          *unreadable = built.unreadable;
+                          return QStringList();
+                      }, QString(),
+                      [this, directory, format, text, unreadable](const TaskOutcome &outcome) {
+                          if (outcome.cancelled || text->isEmpty()) {
+                              statusBar()->showMessage(tr("Checksum file cancelled."), 3000);
+                              return;
+                          }
+                          const QString base = QFileInfo(directory).fileName();
+                          const QString name = (base.isEmpty() ? QStringLiteral("checksums") : base)
+                              + ChecksumManifest::suffix(format);
+                          const QString path = ClipboardToFile::uniquePath(directory, name);
+                          QFile file(path);
+                          if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                              || file.write(text->toUtf8()) < 0) {
+                              QMessageBox::warning(this, tr("Create checksum file"),
+                                                   tr("Could not write %1: %2")
+                                                       .arg(QFileInfo(path).fileName(),
+                                                            file.errorString()));
+                              return;
+                          }
+                          file.close();
+                          Panel *panel = activePanel();
+                          panel->model()->refresh();
+                          panel->selectName(QFileInfo(path).fileName());
+                          if (!unreadable->isEmpty()) {
+                              QMessageBox::information(
+                                  this, tr("Create checksum file"),
+                                  tr("Skipped %1 item(s) that could not be read:\n%2")
+                                      .arg(unreadable->size())
+                                      .arg(unreadable->join(QLatin1Char('\n'))));
+                          }
+                          statusBar()->showMessage(
+                              tr("Wrote %1.").arg(QFileInfo(path).fileName()), 4000);
+                      });
+                  }});
+
+    registry.add({QStringLiteral("file.verifyChecksumFile"),
+                  tr("Verify checksum file…"), tr("Files"),
+                  [this](CommandContext &) {
+                      Panel *panel = activePanel();
+                      const QStringList uris = panel->selectedUris();
+                      if (uris.isEmpty()) {
+                          statusBar()->showMessage(tr("Select a checksum file first."), 2500);
+                          return;
+                      }
+                      const QString manifest = Vfs::isLocal(uris.first())
+                          ? Vfs::localPathOf(uris.first()) : QString();
+                      if (manifest.isEmpty() || !QFileInfo(manifest).isFile()) {
+                          statusBar()->showMessage(
+                              tr("Select one local checksum file first."), 3000);
+                          return;
+                      }
+                      QFile file(manifest);
+                      if (!file.open(QIODevice::ReadOnly)) {
+                          QMessageBox::warning(this, tr("Verify checksum file"),
+                                               file.errorString());
+                          return;
+                      }
+                      const QString text = QString::fromUtf8(file.readAll());
+                      file.close();
+
+                      const QString directory = QFileInfo(manifest).absolutePath();
+                      auto result = std::make_shared<ChecksumManifest::VerifyResult>();
+                      startTask(tr("Verifying checksums"),
+                                [directory, text, result](
+                                    FileOps::Progress &progress, QString *) {
+                          *result = ChecksumManifest::verify(directory, text,
+                                                             progress.cancelled);
+                          return QStringList();
+                      }, QString(),
+                      [this, result](const TaskOutcome &outcome) {
+                          if (outcome.cancelled)
+                              return;
+                          if (!result->error.isEmpty()) {
+                              QMessageBox::warning(this, tr("Verify checksum file"),
+                                                   result->error);
+                              return;
+                          }
+
+                          QStringList rows;
+                          for (const ChecksumManifest::VerifyItem &item : result->items) {
+                              switch (item.state) {
+                              case ChecksumManifest::State::Match:
+                                  break;
+                              case ChecksumManifest::State::Mismatch:
+                                  rows.append(tr("%1: expected %2, found %3")
+                                                  .arg(item.name, item.expected, item.actual));
+                                  break;
+                              case ChecksumManifest::State::Missing:
+                                  rows.append(tr("%1: missing").arg(item.name));
+                                  break;
+                              case ChecksumManifest::State::Unreadable:
+                                  rows.append(tr("%1: %2").arg(item.name, item.actual));
+                                  break;
+                              case ChecksumManifest::State::Unsupported:
+                                  rows.append(tr("%1: not a checksum line this build checks")
+                                                  .arg(item.name));
+                                  break;
+                              }
+                          }
+
+                          QString report = tr("%1 matched, %2 failed, %3 skipped.")
+                                                .arg(result->matched)
+                                                .arg(result->failed)
+                                                .arg(result->skipped);
+                          if (!rows.isEmpty()) {
+                              const int shown = qMin(rows.size(), 20);
+                              report += QStringLiteral("\n\n")
+                                  + rows.mid(0, shown).join(QLatin1Char('\n'));
+                              if (rows.size() > shown)
+                                  report += tr("\n… and %1 more")
+                                                .arg(rows.size() - shown);
+                          }
+                          QMessageBox::information(this, tr("Verify checksum file"), report);
                       });
                   }});
 

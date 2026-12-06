@@ -49,6 +49,7 @@ add_executable(listista MACOSX_BUNDLE
     src/clipboardtofile.cpp
     src/archivepaths.cpp
     src/atomicfile.cpp
+    src/checksummanifest.cpp
     src/duplicatefinder.cpp
     src/externaltools.cpp
     src/filehash.cpp

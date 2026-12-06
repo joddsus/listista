@@ -174,6 +174,12 @@ target_include_directories(test_filehash PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_filehash PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME FileHash COMMAND test_filehash)
 
+add_executable(test_checksummanifest test_checksummanifest.cpp
+    ../src/checksummanifest.cpp ../src/filehash.cpp)
+target_include_directories(test_checksummanifest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_checksummanifest PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME ChecksumManifest COMMAND test_checksummanifest)
+
 add_executable(test_fileshred test_fileshred.cpp ../src/fileshred.cpp)
 target_include_directories(test_fileshred PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_fileshred PRIVATE Qt6::Core Qt6::Test)
@@ -357,6 +363,7 @@ add_executable(test_sortcommands test_sortcommands.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -428,6 +435,7 @@ add_executable(test_windowui test_windowui.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -500,6 +508,7 @@ add_executable(test_selectioncommands test_selectioncommands.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -572,6 +581,7 @@ add_executable(test_navigationhistory test_navigationhistory.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -644,6 +654,7 @@ add_executable(test_statuscounts test_statuscounts.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -715,6 +726,7 @@ add_executable(test_samefolder test_samefolder.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -786,6 +798,7 @@ add_executable(test_selectionsummary test_selectionsummary.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -857,6 +870,7 @@ add_executable(test_typeselection test_typeselection.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -928,6 +942,7 @@ add_executable(test_golocations test_golocations.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
@@ -999,6 +1014,7 @@ add_executable(test_archiveextract test_archiveextract.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
     ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp

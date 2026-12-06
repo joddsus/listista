@@ -2,6 +2,19 @@
 
 Last updated: 2026-12-05.
 
+## Planned parity work closed
+
+- [x] Interoperable checksum manifests (2026-12-05). Listi's roadmap plans
+  "additional interoperable checksum formats". `Create checksum file…` now
+  writes a CRC-32 SFV manifest or a GNU SHA-256 manifest for the selected
+  local regular files, and `Verify checksum file…` checks a selected
+  `.sfv`/`.sha256` manifest in its own folder. SFV and GNU/BSD SHA-256 lines
+  are parsed; a name that is absolute or contains a path separator is refused
+  rather than followed; reading never writes or repairs. `ChecksumManifest` has
+  no widgets and is covered by `tests/test_checksummanifest.cpp` (known CRC-32
+  vectors, SFV/SHA-256 round trip, tampered and missing entries, hostile
+  names, comments, folders/links and cancellation).
+
 ## Requested fixes
 
 - [x] Add **Send to Shelf** to the file context menu.

@@ -1,6 +1,45 @@
 # Listista TODO
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-07.
+
+## Stabilisation and competitive pass (7 December 2026)
+
+- [x] Sort names the way every other file manager does: a run of digits is a
+  number, so `file2` comes before `file10` and `photo 9` before `photo 10`.
+  `SortState::compareNames` is a total order (numbers by value, then the
+  shorter spelling, letters case-insensitively, raw byte order as the final
+  tie-break) with a fast path for names that contain no digit, so a folder of
+  20,000 digit-free names sorts in the same time as before plus the scan that
+  chooses the path. Covered by `tests/test_namesort.cpp`.
+
+- [x] A file whose name contains a newline no longer breaks drag and drop.
+  The private payload is one `f|uri` / `d|uri` line per item, so a name like
+  `notes\nd|file:///etc` used to arrive as *two* items and the second one was
+  whatever its name said. The payload now escapes backslash, newline and
+  carriage return (`src/dragpayload.h`), and the lister, the Shelf and the
+  window's drop handler all decode through it. Old payloads still parse.
+  Covered by `tests/test_dragpayload.cpp`.
+
+- [x] A thumbnail grid no longer sniffs every file's header on every repaint.
+  The image-or-not decision was a fresh `QMimeDatabase` per row per paint
+  (620 ms for 1,000 rows × 5 repaints in a micro-benchmark); it is now cached
+  per file version and the database is shared (108 ms), see
+  `docs/COMPETITION.md`.
+
+- [x] A remote or archive thumbnail arriving repainted its row by walking the
+  whole listing. The model now keeps a URI→row index built on demand, so the
+  work is one lookup per arrived picture instead of one scan.
+
+- [x] The listing was sorted and then rebuilt twice on every load and every
+  sort change (`sortEntries` rebuilt the visible rows and the caller rebuilt
+  them again). Sorting and rebuilding are now separate steps with one caller
+  each.
+
+- [x] Wrote `docs/COMPETITION.md`: what Total Commander, Double Commander,
+  Dolphin, Nautilus, Thunar, Nemo, Krusader, fman, Yazi and Files offer in
+  2026, what Listista already matches, the gaps that matter next (transfer
+  queue with pause/resume, indexed content search, ACL editing, hardlinks,
+  WebDAV, one-click sync), and the measured performance numbers above.
 
 ## Planned parity work closed
 

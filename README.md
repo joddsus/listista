@@ -55,15 +55,17 @@ launcher that desktop reads, so no payload path points at a missing file.
 | Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine, where it keeps running and creates a top-level `Listista` window; CTest still needs a Windows machine |
 | Haiku | none | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 60 passing off-screen tests covering the
-pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
+The current development build has 68 passing off-screen test programs covering
+the pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
 MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
 FolderViews, ListerGrid, SelectionState, SortState, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
-RemoteMove, TemporaryCopy, FileOps and others, plus real-window suites
+RemoteMove, TemporaryCopy, FileOps, NameSort (the numeric-aware name order),
+DragPayload (the newline-safe drag payload) and ModelFailure (a listing that
+fails to reload empties itself), and others, plus real-window suites
 such as NavigationHistory, StatusCounts, SameFolder, SelectionSummary, TypeSelection,
 GoLocations and ArchiveExtract).
 No widget is clicked in the tests: the newest suite (`test_windowui`)
@@ -72,11 +74,12 @@ round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
 On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13: all 62 test programs (613 checks) pass, and
-the binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a
-first launch and renders a window (`--screenshot`). Every test that needs a
-window runs on the offscreen platform, so the suite no longer aborts on a
-headless Linux machine.
+Ubuntu 24.04 amd64 with GCC 13, and on 7 December 2026 against Qt 6.12.1 in a
+container: all 68 test programs (682 passing checks, counting each program's
+setup and cleanup) pass, and the binary starts off-screen, creates
+`~/.config/Listista/Listista.conf` on a first launch and renders a window
+(`--screenshot`). Every test that needs a window runs on the offscreen
+platform, so the suite no longer aborts on a headless Linux machine.
 
 ## Building
 

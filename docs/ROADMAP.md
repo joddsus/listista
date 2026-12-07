@@ -1,6 +1,6 @@
 # Listista Roadmap
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-07.
 
 Listista is an alpha adaptation of an alpha application. This roadmap is
 deliberately honest: it records what has actually been built and verified,
@@ -13,6 +13,8 @@ See also:
 - `docs/PORTING.md` — pinned Listi reference, development principles and the
   parity matrix.
 - `docs/CAPABILITY_GAP.md` — capability gap audit against Listi 0.32.1.
+- `docs/COMPETITION.md` — survey of the file-manager field, the gaps that
+  matter against it, and the measured performance numbers.
 - `docs/TODO.md` — dated work log of completed and open items.
 - `docs/SAFETY_FIXES.md` — file-operation safety audit and regression tests.
 
@@ -102,6 +104,28 @@ See also:
   lost, but creating a freedesktop trash on a Mac or PC is not native.
 
 ## Closed since the last roadmap update
+
+- **Name sorting matches the field** (2026-12-07): the name column compares a
+  run of digits as a number, so `file2` sorts before `file10`. The comparison
+  is a total order with a fast path for names without digits; sorting 20,000
+  names costs ~12 ms with digits and ~34 ms without, against ~10 ms and
+  ~24 ms for the plain case-insensitive compare (see `docs/COMPETITION.md`).
+  Covered by `tests/test_namesort.cpp`.
+
+- **Newline-safe drag payload** (2026-12-07): the private `x-lister-items`
+  payload escaped nothing, so a dragged file named `notes\nd|file:///etc`
+  became two items and the second was taken at face value. Backslash, newline
+  and carriage return are now escaped and unescaped in one place
+  (`src/dragpayload.h`) used by the lister, the Shelf and the drop handler;
+  old payloads parse unchanged. Covered by `tests/test_dragpayload.cpp`.
+
+- **Thumbnail paint cost** (2026-12-07): deciding whether a row is a picture
+  was a `QMimeDatabase` and a header read per row *per repaint*. It is now
+  cached per file version with a shared database — 620 ms to 108 ms for 1,000
+  rows over five repaints in a micro-benchmark. An arriving remote thumbnail
+  also repaints its row through an on-demand URI index instead of walking the
+  listing. The listing is also sorted and filtered once per load instead of
+  twice.
 
 - **Shelf drop path test seam** (2026-12-05): `Shelf::addFromMimeData(Store &,
   const QMimeData *)` encapsulates parse + dedup + add and returns the number

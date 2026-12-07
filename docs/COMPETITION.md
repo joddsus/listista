@@ -1,0 +1,153 @@
+# Listista among the file managers
+
+Last updated: 2026-12-07.
+
+This is the competitive survey behind the capability work: what the file
+managers people actually use in 2026 offer, what Listista already does, and
+what it still does not. It is a survey of *documented, user-visible features*
+and of our own measurements — not a benchmark of other products, because no
+same-hardware comparison exists and vendor "fast" claims are not comparable
+numbers.
+
+Where this file says Listista has something, it means the code and the test
+suite have it (see `docs/ROADMAP.md` for what is verified on which platform).
+Where it says another product has something, the link is the source.
+
+## The field
+
+| Product | Form | What a user notices |
+| --- | --- | --- |
+| [Total Commander](https://www.ghisler.com/featurel.htm) | Windows, dual pane | F-key workflow, tabs, quick filter, archive browsing, multi-rename with regex, directory sync, duplicate search, content search in archives, built-in FTP/FTPS |
+| [Double Commander](https://doublecmd.github.io/doc/en/help.html) | Cross-platform, dual pane | Twin panels, tabs, threaded operations, search in files and archives, sync directories, operation queue, packer plugins |
+| [Dolphin](https://docs.kde.org/trunk_kf6/en/dolphin/dolphin/dolphin.pdf) | KDE, split view | Tabs, filter bar, type-ahead, batch rename, undo/redo, embedded terminal, KIO protocols (SFTP, SMB, WebDAV, FTP, NFS) |
+| [Nautilus](https://apps.gnome.org/Nautilus/) | GNOME | Tabs, type-to-search, batch rename, thumbnails, permissions editing, GVfs protocols |
+| [Thunar](https://docs.xfce.org/xfce/thunar/4.20/start) | Xfce | Tabs, split view, bulk renamer with preview, pattern selection, optional checksum-on-copy, transfer settings |
+| [Nemo](https://www.linuxmint.com/rel_zena_whatsnew.php?pubDate=20260207) | Cinnamon | Tabs and dual pane, recursive content search, regex names, pause/resume of file operations |
+| [Krusader](https://docs.kde.org/trunk_kf6/en/krusader/krusader/features.html) | KDE, dual pane | Twin panels, queue manager, synchronizer, checksums, archive-as-directory, permission editing, KIO protocols |
+| [fman](https://fman.io/docs) | Cross-platform | Two directories, type-to-filter, command palette, GoTo, ZIP browsing, plugin API |
+| [Yazi](https://yazi-rs.github.io/features/) | Terminal | Multi-tab, incremental find, previews, task manager, bulk rename, plugin system in Lua |
+| [Files (Windows)](https://files.community/blog/posts/v4-3-0) | Windows 11 | Tabs, dual pane, column layout, tags, command palette, folder sizes, hashes, preview pane |
+
+The union of what users now expect from a modern manager:
+
+- fast listing with keyboard navigation and type-ahead;
+- tabs, bookmarks, history, hidden toggle, several view modes;
+- two panes side by side, with copy/move straight between them;
+- multi-select, pattern selection, a quick filter that is not a search;
+- copy/move/delete with conflicts, progress, cancel, and a task list;
+- trash and undo;
+- recursive search by name and by content, with plain/glob/regex modes;
+- preview, thumbnails, properties with permissions;
+- batch rename with a preview;
+- folder sizes and disk usage;
+- checksums, file compare, folder compare/sync, duplicate finding;
+- archives browsed as folders, extract selection, create archives;
+- remote filesystems (SFTP, SMB, WebDAV, FTP);
+- permissions/ACL editing, symlink and hardlink handling;
+- terminal integration, command palette, external actions;
+- extensibility, localisation, long-path and Unicode correctness.
+
+## Where Listista stands
+
+Have (in the tree, covered by the off-screen suite):
+
+- Dual pane Commander workspace, tabs, session restore per tab (folder, side,
+  filter, selection, scroll).
+- Five listing modes including a full-width Miller column browser, plus Flat
+  View of a whole subtree.
+- Quick filter, type-selection, select all/none/invert, same-type selection,
+  Go to root/desktop/trash, navigation history and recent folders.
+- Numeric-aware name sort (`file2` before `file10`), size and modified sorts
+  that keep folders first, per-folder view memory.
+- Copy/move/delete/rename/mkdir/symlink with conflict policies, a progress
+  task, cancellation, a task list, undo/redo, and a recovery bin for deletes
+  that cannot reach a trash.
+- Dry-run transfer and destination-filesystem preflight (FAT32/exFAT/NTFS/
+  ext4/HFS+/APFS size, name, character and metadata rules).
+- Archives browsed as folders through libarchive (ZIP, 7z, tar family, ISO,
+  ar, cpio), create/extract, split sets read-only.
+- SFTP, FTP, explicit and implicit FTPS over libcurl, SMB through
+  libsmbclient when it is present; credentials redacted in the UI.
+- Checksums: SHA-256/SHA-1/MD5, plus interoperable SFV and GNU SHA-256
+  manifests (create and verify).
+- Duplicate finder (size, then partial, then full hash), folder compare with
+  a diff view, text diff.
+- Batch rename with a preview, all-or-nothing.
+- Properties for a selection, permissions, folder properties, tree snapshot
+  for size calculations.
+- Command palette, configurable keys, Preferences, shortcut sheet.
+- Shelf (a paned collection for staging copies), per-panel shell field, open
+  terminal here, external tools.
+
+Not there yet, in the order that matters for a general audience:
+
+1. **A transfer queue with pause/resume.** Nemo and Krusader document
+   pause/resume and queueing; Listista runs one job with cancel. A queue with
+   pause/resume per item is the biggest visible gap in the operation
+   experience.
+2. **Indexed content search.** Listista searches file contents by reading
+   files (`SearchScan`); Nautilus/Windows use a search index. Names, globs and
+   regex are covered; instant content search over a home directory is not.
+3. **Permission/ACL editing beyond the POSIX mode bits** (Linux ACLs, macOS
+   ACLs, Windows security descriptors).
+4. **Hardlink creation** (symlink exists) and link-aware copy policy.
+5. **WebDAV** (SFTP/SMB/FTP/FTPS are there; libcurl speaks WebDAV but the
+   address parser and backend do not).
+6. **Directory synchronisation** with a preview of actions (compare exists;
+   one-click sync does not).
+7. **Thumbnails for video and documents**, and a thumbnail cache on disk.
+8. **A plugin/extension surface** for custom filesystems and columns.
+9. **Native macOS/Windows packaging polish** (dmg, bundled Qt runtime).
+
+## Performance: what is measured
+
+Everything below is measured on this machine (Ubuntu 24.04 container, Qt
+6.12.1, GCC, `-O2`), with small standalone benchmarks against the same source
+files the application uses. They are order-of-magnitude numbers, useful for
+spotting regressions, not marketing.
+
+### Repainting a thumbnail grid
+
+The thumbnail delegate used to ask a fresh `QMimeDatabase` whether each row
+was a picture on every paint. That is a header read per row per repaint:
+
+| 1,000 rows, 5 repaints | before | after |
+| --- | --- | --- |
+| MIME decision | 620 ms | 108 ms |
+
+After: the answer is cached per file version (path, size, mtime), so the cost
+is paid once per file and repaints are hash lookups. The same change made the
+database object a shared static instead of one per row.
+
+### Sorting names
+
+The name column now compares numbers as numbers. On 20,000 names:
+
+| Data | plain case-insensitive (before) | numeric-aware (after) |
+| --- | --- | --- |
+| `IMG_<n>.jpg` (digits) | 10 ms | 12 ms |
+| letter-only names | 24 ms | 34 ms |
+
+Sorting a whole 20,000-entry folder therefore costs about 10 ms more than
+before, once per load, in exchange for the order every other manager shows.
+Names without digits take a fast path that is a plain case-insensitive
+compare; the extra time is the digit scan that decides which path to take.
+
+### Thumbnail arrival
+
+A remote or archive thumbnail arriving used to walk the whole listing to find
+its row. It now uses an index built on demand, so K photos arriving into an
+N-row folder cost K lookups instead of K×N.
+
+## What to measure next
+
+The claim "as fast as the competition" needs numbers we do not have yet:
+
+- cold and warm listing of 10k, 100k and 1M entry folders;
+- listing over a slow network share;
+- copy throughput against `cp -r` on the same files;
+- startup to first painted row;
+- scroll frame time in the thumbnail grid.
+
+Each of these is a benchmark worth adding under `tools/` so a change can be
+compared instead of argued about.

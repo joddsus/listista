@@ -93,6 +93,12 @@ void TestAtomicFile::writeReplacesAndKeepsPermissions()
     QVERIFY(AtomicFile::write(target, QByteArray("new"), &error));
     QVERIFY(error.isEmpty());
     QCOMPARE(read(target), QByteArray("new"));
+#ifdef Q_OS_WIN
+    // Windows has no group/other permission bits to preserve: QFile always
+    // reports the user bits and only the read-only attribute is real, so there
+    // is nothing here to assert beyond what the replacement already proved.
+    QVERIFY((QFileInfo(target).permissions() & QFileDevice::ReadOwner) != 0);
+#else
     const QFileDevice::Permissions permissions = QFileInfo(target).permissions();
     QVERIFY((permissions & QFileDevice::ReadOwner) != 0);
     QVERIFY((permissions & QFileDevice::WriteOwner) != 0);
@@ -101,6 +107,7 @@ void TestAtomicFile::writeReplacesAndKeepsPermissions()
                  & (QFileDevice::ReadGroup | QFileDevice::WriteGroup
                     | QFileDevice::ReadOther | QFileDevice::WriteOther),
              QFileDevice::Permissions());
+#endif
 }
 
 void TestAtomicFile::writeFailureKeepsOriginal()
@@ -118,6 +125,11 @@ void TestAtomicFile::writeFailureKeepsOriginal()
 
 void TestAtomicFile::writeThroughSymlinkKeepsTheLink()
 {
+#ifdef Q_OS_WIN
+    // QFile::link() creates a .lnk shortcut on Windows, not a filesystem link,
+    // so there is no link for a write to follow and keep.
+    QSKIP("Windows has no unprivileged symbolic links for QFile::link() to make.");
+#endif
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString real = tmp.path() + QStringLiteral("/real.txt");

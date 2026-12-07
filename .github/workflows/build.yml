@@ -103,16 +103,17 @@ jobs:
             -DLISTISTA_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --parallel
-      - name: Diagnose one failing test
+      # Diagnostics only: this step records what the atomic-file test does on
+      # Windows and must never fail the job. Wrapping the run in `|| true` is
+      # what keeps `set -e` from ending the step on the first failing test, so
+      # the real Test step below always gets to run and report the truth.
+      - name: Record the atomic-file test output
+        continue-on-error: true
         run: |
           cd build/tests
-          echo "=== cygcheck test_atomicfile.exe ==="
-          cygcheck ./test_atomicfile.exe || true
-          echo "=== direct run test_atomicfile.exe ==="
-          ./test_atomicfile.exe > /tmp/atomicout.txt 2>&1; rc=$?
-          echo "exit code: $rc"
-          echo "=== output ==="
-          cat /tmp/atomicout.txt
+          ./test_atomicfile.exe > atomicfile-out.txt 2>&1 || true
+          echo "=== test_atomicfile output ==="
+          cat atomicfile-out.txt
           cd ../..
       - name: Test
         env:

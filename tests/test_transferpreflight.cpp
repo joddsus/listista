@@ -37,6 +37,19 @@ static void writeFile(const QString &path, const QByteArray &data)
     file.close();
 }
 
+// Does the folder's own filesystem ignore case? Asked of the filesystem
+// itself, because macOS is usually case-insensitive, Windows always is, and a
+// Linux machine can mount a case-insensitive volume.
+static bool folderIgnoresCase(const QString &path)
+{
+    const QString probe = path + QStringLiteral("/.listista-case-probe");
+    const QString folded = path + QStringLiteral("/.LISTISTA-CASE-PROBE");
+    writeFile(probe, QByteArrayLiteral("x"));
+    const bool ignoresCase = QFileInfo::exists(folded);
+    QFile::remove(probe);
+    return ignoresCase;
+}
+
 static void collectTree(const QString &root, const QString &relative, QStringList *out)
 {
     const QDir directory(root);
@@ -296,6 +309,14 @@ void TestTransferPreflight::caseCollisionDependsOnDeclaredFilesystem()
     dryRun(items, destination.path(), FileOps::ConflictReplaceAll,
            Destination::Filesystem::Apfs, &apfs);
     QCOMPARE(apfs.first().action, FileOps::PlanItem::Action::Reject);
+
+    // A destination filesystem that ignores case is one file for both names, and
+    // no amount of declaring "ext4" changes what the disk does. The plan must
+    // still match the disk, so this half can only be exercised where the disk
+    // can hold both names.
+    if (folderIgnoresCase(destination.path()))
+        QSKIP("The destination filesystem ignores case: 'report.txt' and 'Report.txt' "
+              "are one file here, so a case-sensitive destination cannot be shown.");
 
     QVector<FileOps::PlanItem> ext4;
     dryRun(items, destination.path(), FileOps::ConflictReplaceAll,

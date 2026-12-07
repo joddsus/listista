@@ -4,6 +4,25 @@ Last updated: 2026-12-07.
 
 ## Stabilisation and competitive pass (7 December 2026)
 
+- [x] The Windows CI job never ran its tests. A leftover "Diagnose one failing
+  test" step ran `test_atomicfile.exe` under the shell's `set -e`, so the first
+  failing assertion ended the step and the whole job, and the `Test` step was
+  skipped on every run. The diagnostic is now non-fatal
+  (`continue-on-error` plus `|| true`) and records the output; the real test
+  step always runs, so the next run reports the truth instead of dying in the
+  diagnostic.
+
+- [x] Two Windows-inapplicable assertions made `test_atomicfile` fail there:
+  group/other permission bits do not exist on Windows, and `QFile::link()`
+  makes a `.lnk` shortcut rather than a filesystem link. Both are now reasons
+  to skip on Windows, with the reason in the test.
+
+- [x] The macOS run failed the `ext4` half of `TransferPreflight`'s
+  case-collision test: APFS ignores case, so `report.txt` and `Report.txt` are
+  one file and a case-sensitive destination cannot be simulated on that
+  volume. The test now asks the destination filesystem itself and skips that
+  half with an explanation, instead of asserting something the disk cannot do.
+
 - [x] Sort names the way every other file manager does: a run of digits is a
   number, so `file2` comes before `file10` and `photo 9` before `photo 10`.
   `SortState::compareNames` is a total order (numbers by value, then the

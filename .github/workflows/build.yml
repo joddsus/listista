@@ -84,7 +84,10 @@ jobs:
   windows:
     name: Windows (windows-latest, MSYS2/MinGW-w64)
     runs-on: windows-latest
-    timeout-minutes: 40
+    # MSYS2's package install plus a full build takes half an hour on its own,
+    # so the ceiling has to leave room for the suite; the per-test limit below
+    # is what makes a single wedged test fail fast.
+    timeout-minutes: 90
     defaults:
       run:
         shell: msys2 {0}
@@ -120,6 +123,33 @@ jobs:
           echo "=== test_atomicfile output ==="
           cat atomicfile-out.txt
           cd ../..
+      # ctest only shows the output of a test that fails, and a test that dies
+      # before its stdout is flushed shows nothing at all. QTest can write its
+      # own log file, which it does line by line, so this step keeps the output
+      # of a crash as well as of a failed assertion. The exit code separates the
+      # two: a legal QTest failure is 1, a crash is a huge number.
+      - name: Diagnose every test
+        continue-on-error: true
+        run: |
+          cd build/tests
+          for exe in test_*.exe; do
+            name="${exe%.exe}"
+            rm -f "$name.log"
+            rc=0
+            timeout 120 "./$exe" -o "$name.log",txt > /dev/null 2>&1 || rc=$?
+            echo "=== $name exit=$rc"
+            if [ -f "$name.log" ]; then tail -n 40 "$name.log"; fi
+          done
+          cd ../..
+      # The logs travel as an artifact too, so a truncated console log cannot
+      # hide which test died and where.
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: listista-windows-test-logs
+          if-no-files-found: ignore
+          path: build/tests/*.log
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen

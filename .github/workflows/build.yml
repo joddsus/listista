@@ -15,6 +15,7 @@ jobs:
   linux:
     name: Linux (ubuntu-latest)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -30,8 +31,10 @@ jobs:
           -DLISTISTA_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build --parallel
+      # A test that hangs must name itself and fail, not block the job: the
+      # per-test timeout turns a wedged process into a "Timeout" result.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --timeout 300
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -46,6 +49,7 @@ jobs:
   macos:
     name: macOS (macos-latest)
     runs-on: macos-latest
+    timeout-minutes: 40
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -67,7 +71,7 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --timeout 300
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -80,6 +84,7 @@ jobs:
   windows:
     name: Windows (windows-latest, MSYS2/MinGW-w64)
     runs-on: windows-latest
+    timeout-minutes: 40
     defaults:
       run:
         shell: msys2 {0}
@@ -118,7 +123,7 @@ jobs:
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --timeout 300
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts

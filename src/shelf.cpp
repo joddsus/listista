@@ -1,5 +1,6 @@
 #include "shelf.h"
 
+#include "dragpayload.h"
 #include "vfs.h"
 
 #include <QFileInfo>
@@ -71,17 +72,11 @@ QList<Entry> entriesFromMimeData(const QMimeData *data)
 
     const QByteArray custom = data->data(QStringLiteral("application/x-lister-items"));
     if (!custom.isEmpty()) {
-        const QStringList lines = QString::fromUtf8(custom).split(QLatin1Char('\n'),
-                                                                 Qt::SkipEmptyParts);
-        for (const QString &line : lines) {
-            const int bar = line.indexOf(QLatin1Char('|'));
-            if (bar < 1)
-                continue;
+        const QVector<DragPayload::Item> dropped = DragPayload::decode(custom);
+        for (const DragPayload::Item &item : dropped) {
             Entry entry;
-            entry.isDir = line.left(bar) == QLatin1String("d");
-            entry.uri = line.mid(bar + 1);
-            if (entry.uri.isEmpty())
-                continue;
+            entry.isDir = item.isDir;
+            entry.uri = item.uri;
             entry.name = QFileInfo(entry.uri).fileName();
             if (entry.name.isEmpty())
                 entry.name = entry.uri;

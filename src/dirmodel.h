@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QThread>
 #include <QVector>
 
@@ -112,6 +113,10 @@ private:
     void startScan();
     void sortEntries();
     void rebuildVisible();
+    // The visible row showing `uri`, or -1. Built on demand and dropped on
+    // every rebuilt listing, so a folder of remote thumbnails does not pay for
+    // an index it never asks for.
+    int rowOfUri(const QString &uri);
 
     QString m_uri;
     // The folder whose rows the model holds, so a rescan of the same folder is
@@ -120,6 +125,8 @@ private:
     QString m_lastError;
     QVector<Entry> m_entries;
     QVector<int> m_visible;
+    QHash<QString, int> m_rowByUri;
+    bool m_rowByUriDirty = true;
     QString m_filter;
     quint64 m_token = 0;
     bool m_showHidden = true;

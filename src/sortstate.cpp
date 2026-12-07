@@ -26,9 +26,113 @@ QString normalized(const QString &text)
     return result;
 }
 
+// Compare two runs of digits as numbers. The runs can be longer than any
+// integer a file could be numbered with, so the length after the leading zeros
+// is compared first and the digits are compared one at a time; nothing is ever
+// converted to an int that a long name could overflow.
+int compareDigitRuns(const QString &a, int aBegin, int aEnd, const QString &b, int bBegin,
+                     int bEnd)
+{
+    while (aBegin < aEnd && a.at(aBegin) == QLatin1Char('0'))
+        ++aBegin;
+    while (bBegin < bEnd && b.at(bBegin) == QLatin1Char('0'))
+        ++bBegin;
+
+    const int aLength = aEnd - aBegin;
+    const int bLength = bEnd - bBegin;
+    if (aLength != bLength)
+        return aLength < bLength ? -1 : 1;
+
+    for (int i = 0; i < aLength; ++i) {
+        const QChar aDigit = a.at(aBegin + i);
+        const QChar bDigit = b.at(bBegin + i);
+        if (aDigit != bDigit)
+            return aDigit < bDigit ? -1 : 1;
+    }
+    return 0;
+}
+
 } // namespace
 
 namespace SortState {
+
+namespace {
+
+bool containsDigit(const QString &text)
+{
+    for (const QChar c : text) {
+        if (c.isDigit())
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+int compareNames(const QString &a, const QString &b)
+{
+    // The listing is sorted on every load, so the common case — two names with
+    // no number in them — must stay as cheap as a plain case-insensitive
+    // compare. Only when a digit is present is the slower numeric walk worth
+    // its extra passes.
+    if (!containsDigit(a) && !containsDigit(b)) {
+        const int folded = QString::compare(a, b, Qt::CaseInsensitive);
+        if (folded != 0)
+            return folded;
+        const int exact = QString::compare(a, b, Qt::CaseSensitive);
+        return exact < 0 ? -1 : (exact > 0 ? 1 : 0);
+    }
+
+    int i = 0;
+    int j = 0;
+
+    while (i < a.size() && j < b.size()) {
+        const QChar aChar = a.at(i);
+        const QChar bChar = b.at(j);
+
+        if (aChar.isDigit() && bChar.isDigit()) {
+            int aEnd = i;
+            while (aEnd < a.size() && a.at(aEnd).isDigit())
+                ++aEnd;
+            int bEnd = j;
+            while (bEnd < b.size() && b.at(bEnd).isDigit())
+                ++bEnd;
+
+            const int numeric = compareDigitRuns(a, i, aEnd, b, j, bEnd);
+            if (numeric != 0)
+                return numeric;
+
+            // "2" and "02" are the same number: the one written with fewer
+            // digits goes first, which keeps the order total.
+            const int aDigits = aEnd - i;
+            const int bDigits = bEnd - j;
+            if (aDigits != bDigits)
+                return aDigits < bDigits ? -1 : 1;
+
+            i = aEnd;
+            j = bEnd;
+            continue;
+        }
+
+        const QChar aFolded = aChar.toCaseFolded();
+        const QChar bFolded = bChar.toCaseFolded();
+        if (aFolded != bFolded)
+            return aFolded < bFolded ? -1 : 1;
+
+        ++i;
+        ++j;
+    }
+
+    if (i < a.size())
+        return 1;
+    if (j < b.size())
+        return -1;
+
+    // Same letters in the same places: settle the case difference itself, so
+    // two names that differ only in case have one stable order.
+    const int exact = QString::compare(a, b, Qt::CaseSensitive);
+    return exact < 0 ? -1 : (exact > 0 ? 1 : 0);
+}
 
 bool isValidColumn(int column)
 {

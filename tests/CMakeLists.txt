@@ -1065,3 +1065,29 @@ add_executable(test_transferpreflight test_transferpreflight.cpp ../src/fileops.
 target_include_directories(test_transferpreflight PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_transferpreflight PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME TransferPreflight COMMAND test_transferpreflight)
+
+# The name column's numeric-aware order, and the escape-safe payload every
+# lister and the Shelf exchange. Both are pure modules, so they need no display.
+add_executable(test_namesort test_namesort.cpp ../src/sortstate.cpp)
+target_include_directories(test_namesort PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_namesort PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME NameSort COMMAND test_namesort)
+
+add_executable(test_dragpayload test_dragpayload.cpp)
+target_include_directories(test_dragpayload PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_dragpayload PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME DragPayload COMMAND test_dragpayload)
+
+# A listing that fails to reload must empty itself. The archive it was reading
+# is deleted underneath it, which is how a vanished share fails in practice.
+add_executable(test_modelfailure test_modelfailure.cpp
+    ../src/dirmodel.cpp ../src/dirworker.cpp ../src/vfs.cpp ../src/vfs_local.cpp
+    ../src/vfs_archive.cpp ../src/archivepaths.cpp ../src/atomicfile.cpp
+    ../src/flatscan.cpp ../src/thumbnails.cpp ../src/sortstate.cpp
+    ../src/clipboardtofile.cpp)
+target_include_directories(test_modelfailure PRIVATE ${CMAKE_SOURCE_DIR}/src
+    "${ARCHIVE_INCLUDE_DIR}")
+target_link_libraries(test_modelfailure PRIVATE Qt6::Core Qt6::Gui Qt6::Concurrent
+    Qt6::Test "${ARCHIVE_LIBRARY}")
+add_test(NAME ModelFailure COMMAND test_modelfailure)
+set_tests_properties(ModelFailure PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

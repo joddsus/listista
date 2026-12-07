@@ -1,6 +1,7 @@
 #include "dirmodel.h"
 #include "clipboardtofile.h"
 #include "dirworker.h"
+#include "dragpayload.h"
 #include "fileops.h"
 #include "format.h"
 #include "sortstate.h"
@@ -34,15 +35,16 @@ DirModel::DirModel(QObject *parent)
 
     // A background thumbnail for a remote or archived file arrived: repaint
     // just that row. The delegate keeps showing the generic icon until then.
+    // One lookup per arrived thumbnail, not a walk of the whole listing: a
+    // folder of a thousand remote photographs paints while they arrive, and a
+    // scan per picture would make that quadratic.
     connect(&RemoteThumbnails::instance(), &RemoteThumbnails::ready, this,
             [this](const QString &uri) {
-                for (int row = 0; row < m_visible.size(); ++row) {
-                    const Entry &entry = m_entries.at(m_visible.at(row));
-                    if (VfsUri::childUri(m_uri, entry.name) != uri)
-                        continue;
-                    const QModelIndex changed = index(row, 0);
-                    emit dataChanged(changed, changed);
-                }
+                const int row = rowOfUri(uri);
+                if (row < 0)
+                    return;
+                const QModelIndex changed = index(row, 0);
+                emit dataChanged(changed, changed);
             });
 
     m_thread.start();
@@ -66,6 +68,8 @@ void DirModel::setUri(const QString &uri)
     m_uri = uri;
     m_entries.clear();
     m_visible.clear();
+    m_rowByUri.clear();
+    m_rowByUriDirty = true;
     m_lastError.clear();
     endResetModel();
 
@@ -126,6 +130,7 @@ void DirModel::setSort(int column, Qt::SortOrder order)
     emit aboutToReload();
     beginResetModel();
     sortEntries();
+    rebuildVisible();
     endResetModel();
     emit loaded(m_visible.size());
     emit sortChanged(m_sortColumn, m_sortOrder);
@@ -181,8 +186,16 @@ void DirModel::applyFailure(const QString &uri, quint64 token, const QString &er
     if (uri == m_loadedUri)
         emit aboutToReload();
 
+    // Both lists, not only the entries: rowCount() is the *visible* row count,
+    // so leaving it behind after clearing the entries left the view asking for
+    // rows that no longer existed. A folder that fails to reload (a share that
+    // went away, an archive that was deleted while it was open) then read past
+    // the end of an empty list on its next paint.
     beginResetModel();
     m_entries.clear();
+    m_visible.clear();
+    m_rowByUri.clear();
+    m_rowByUriDirty = true;
     endResetModel();
     m_loadedUri = uri;
 
@@ -203,7 +216,7 @@ void DirModel::sortEntries()
         case DirModel::DateColumn:
             return a.modified < b.modified;
         default:
-            return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+            return SortState::nameLess(a.name, b.name);
         }
     };
 
@@ -216,12 +229,10 @@ void DirModel::sortEntries()
         const bool bBefore = keyLess(b, a);
 
         if (aBefore == bBefore) // equal keys: fall back to name order
-            return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+            return SortState::nameLess(a.name, b.name);
 
         return order == Qt::AscendingOrder ? aBefore : bBefore;
     });
-
-    rebuildVisible();
 }
 
 void DirModel::rebuildVisible()
@@ -233,6 +244,21 @@ void DirModel::rebuildVisible()
             || m_entries.at(i).name.contains(m_filter, Qt::CaseInsensitive))
             m_visible.append(i);
     }
+    m_rowByUri.clear();
+    m_rowByUriDirty = true;
+}
+
+int DirModel::rowOfUri(const QString &uri)
+{
+    if (m_rowByUriDirty) {
+        m_rowByUri.clear();
+        m_rowByUri.reserve(m_visible.size());
+        for (int row = 0; row < m_visible.size(); ++row)
+            m_rowByUri.insert(VfsUri::childUri(m_uri, m_entries.at(m_visible.at(row)).name),
+                              row);
+        m_rowByUriDirty = false;
+    }
+    return m_rowByUri.value(uri, -1);
 }
 
 int DirModel::rowCount(const QModelIndex &parent) const
@@ -293,7 +319,7 @@ QStringList DirModel::mimeTypes() const
 QMimeData *DirModel::mimeData(const QModelIndexList &indexes) const
 {
     auto *data = new QMimeData;
-    QStringList lines;
+    QVector<DragPayload::Item> items;
     QList<QUrl> urls;
 
     for (const QModelIndex &index : indexes) {
@@ -302,13 +328,13 @@ QMimeData *DirModel::mimeData(const QModelIndexList &indexes) const
 
         const QString uri = index.data(UriRole).toString();
         const bool isDir = index.data(IsDirRole).toBool();
-        lines.append((isDir ? QStringLiteral("d|") : QStringLiteral("f|")) + uri);
+        items.append({uri, isDir});
 
         if (Vfs::isLocal(uri))
             urls.append(QUrl::fromLocalFile(Vfs::localPathOf(uri)));
     }
 
-    data->setData(QStringLiteral("application/x-lister-items"), lines.join(QLatin1Char('\n')).toUtf8());
+    data->setData(QStringLiteral("application/x-lister-items"), DragPayload::encode(items));
     if (!urls.isEmpty())
         data->setUrls(urls);
 
@@ -384,13 +410,11 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
     const QByteArray custom = data->data(QStringLiteral("application/x-lister-items"));
     if (!custom.isEmpty()) {
         const QStringList lines = QString::fromUtf8(custom).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        for (const QString &line : lines) {
-            const int bar = line.indexOf(QLatin1Char('|'));
-            if (bar < 1)
-                continue;
+        const QVector<DragPayload::Item> dropped = DragPayload::decode(custom);
+        for (const DragPayload::Item &entry : dropped) {
             FileOps::CopyItem item;
-            item.isDir = line.left(bar) == QLatin1String("d");
-            item.uri = line.mid(bar + 1);
+            item.isDir = entry.isDir;
+            item.uri = entry.uri;
             items.append(item);
         }
     } else if (data->hasUrls()) {

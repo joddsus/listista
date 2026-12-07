@@ -25,6 +25,15 @@ struct State
 
 bool isValidColumn(int column);
 
+// Name comparison for every listing. A run of digits is compared as a number,
+// so "file2" sorts before "file10" and "photo 9" before "photo 10" — what
+// every other file manager does, and what people expect when they number their
+// own files. Letters are compared case-insensitively, with the raw byte order
+// as the final tie-break so the order is total and stable ("Abc" before
+// "abc"). Returns a negative number, zero or a positive number.
+int compareNames(const QString &a, const QString &b);
+inline bool nameLess(const QString &a, const QString &b) { return compareNames(a, b) < 0; }
+
 // The sort last chosen, from "view/sortColumn" and "view/sortOrder". A missing,
 // unparsable or out-of-range value falls back to name, ascending rather than
 // leaving the list in a state the menus cannot describe.

@@ -62,6 +62,12 @@ QIcon iconFor(const QModelIndex &index)
 QIcon thumbnailFor(const QModelIndex &index, int pixels)
 {
     static QHash<QString, QIcon> cache;
+    // Whether a file is a picture is decided from its *contents* (a shared MIME
+    // database, then the image readers themselves), and deciding it costs a
+    // read of the file's header. Paint happens far more often than a file
+    // changes, so the answer is kept per file version: a grid of a thousand
+    // documents used to sniff a thousand headers on every repaint.
+    static QHash<QString, bool> imageCache;
 
     const QString uri = index.data(DirModel::UriRole).toString();
     if (!Vfs::isLocal(uri)) {
@@ -76,21 +82,32 @@ QIcon thumbnailFor(const QModelIndex &index, int pixels)
     if (!info.isFile())
         return iconFor(index);
 
-    QMimeDatabase db;
-    const QMimeType mime = db.mimeTypeForFile(path);
-    bool isImage = mime.name().startsWith(QStringLiteral("image/"));
-    if (!isImage && !mime.isValid()) {
-        // A minimal system may ship no shared MIME data at all; the image
-        // readers can still recognise a header themselves, and losing every
-        // preview over a missing database would be worse than one small read.
-        isImage = !QImageReader::imageFormat(path).isEmpty();
-    }
-    if (!isImage)
-        return iconFor(index);
-
-    const QString key = path + QLatin1Char('|')
+    const QString fileKey = path + QLatin1Char('|')
         + QString::number(info.lastModified().toSecsSinceEpoch()) + QLatin1Char('|')
-        + QString::number(info.size()) + QLatin1Char('|') + QString::number(pixels);
+        + QString::number(info.size());
+
+    const auto known = imageCache.constFind(fileKey);
+    if (known != imageCache.constEnd()) {
+        if (!*known)
+            return iconFor(index);
+    } else {
+        static const QMimeDatabase db;
+        const QMimeType mime = db.mimeTypeForFile(path);
+        bool isImage = mime.name().startsWith(QStringLiteral("image/"));
+        if (!isImage && !mime.isValid()) {
+            // A minimal system may ship no shared MIME data at all; the image
+            // readers can still recognise a header themselves, and losing every
+            // preview over a missing database would be worse than one small read.
+            isImage = !QImageReader::imageFormat(path).isEmpty();
+        }
+        if (imageCache.size() > 2000)
+            imageCache.clear();
+        imageCache.insert(fileKey, isImage);
+        if (!isImage)
+            return iconFor(index);
+    }
+
+    const QString key = fileKey + QLatin1Char('|') + QString::number(pixels);
 
     const auto cached = cache.constFind(key);
     if (cached != cache.constEnd())

@@ -102,11 +102,21 @@ jobs:
           install: >-
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-qt6-base
-            mingw-w64-x86_64-qt6-tools
             mingw-w64-x86_64-libarchive
             mingw-w64-x86_64-curl
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
+      # MSYS2 rebuilds a Qt package before republishing the ones that depend on
+      # it (qt6-base 6.12.1-2 landed on 2026-12-04 while qt6-tools was still
+      # 6.12.1-1), and asking for the tools then fails with "target not found",
+      # which killed the job before a single test ran. Nothing here builds or
+      # packages with the Qt tools, so the core packages above are required and
+      # this extra is best effort against a freshly synced database.
+      - name: Install Qt tools (optional)
+        continue-on-error: true
+        run: |
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm --needed mingw-w64-x86_64-qt6-tools
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \

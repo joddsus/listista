@@ -60,7 +60,7 @@ void TestVfsUri::driveLetterUriHasNoLeadingSlash()
 
     // The folder above a drive's top folder is the drive root, not "C:".
     QCOMPARE(VfsUri::parentUri(QStringLiteral("file://C:/Users")),
-             QStringLiteral("file://C:/"));
+             QStringLiteral("file:///C:/"));
 #else
     // The same three-slash form is an ordinary absolute path here.
     QCOMPARE(VfsUri::parse(QStringLiteral("file:///home/ola")).path,
@@ -75,7 +75,9 @@ void TestVfsUri::driveLetterUriRoundTrips()
     const VfsUri parsed = VfsUri::parse(uri);
     QCOMPARE(parsed.toString(), uri);
     QCOMPARE(VfsUri::childUri(QStringLiteral("file://C:/tmp"), QStringLiteral("x")),
-             QStringLiteral("file://C:/tmp/x"));
+             QStringLiteral("file:///C:/tmp/x"));
+    QVERIFY(VfsUri::sameFolder(QStringLiteral("file:///C:/tmp"),
+                               QStringLiteral("file://C:/TMP")));
     QCOMPARE(VfsUri::parse(QStringLiteral("file:///C:/tmp/x")).toLocalPath(),
              QStringLiteral("C:/tmp/x"));
 #else

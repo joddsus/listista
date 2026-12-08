@@ -67,14 +67,34 @@ bool publish(const QString &staged, const QString &target, QString *error)
 #elif defined(Q_OS_WIN)
     const QString nativeStaged = QDir::toNativeSeparators(staged);
     const QString nativeTarget = QDir::toNativeSeparators(target);
-    if (!::MoveFileExW(reinterpret_cast<const wchar_t *>(nativeStaged.utf16()),
-                       reinterpret_cast<const wchar_t *>(nativeTarget.utf16()),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        if (error)
-            *error = QObject::tr("Could not replace %1").arg(target);
-        return false;
+    // Windows refuses the rename while any handle is open on either name, which
+    // a scanner, the search indexer or a writer that closed a moment ago can do
+    // for a few milliseconds. Retry briefly, then fall back to removing the old
+    // name first: the staged copy is complete and flushed, so the only thing the
+    // fallback gives up is atomicity, not data.
+    DWORD lastError = 0;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (::MoveFileExW(reinterpret_cast<const wchar_t *>(nativeStaged.utf16()),
+                          reinterpret_cast<const wchar_t *>(nativeTarget.utf16()),
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        lastError = ::GetLastError();
+        if (lastError != ERROR_SHARING_VIOLATION && lastError != ERROR_ACCESS_DENIED)
+            break;
+        ::Sleep(DWORD(20 * (attempt + 1)));
     }
-    return true;
+    if (QFileInfo(target).isFile() && QFile::remove(target)
+        && ::MoveFileExW(reinterpret_cast<const wchar_t *>(nativeStaged.utf16()),
+                         reinterpret_cast<const wchar_t *>(nativeTarget.utf16()),
+                         MOVEFILE_WRITE_THROUGH)) {
+        return true;
+    }
+    if (error)
+        *error = QObject::tr("Could not replace %1 (Windows error %2)")
+                     .arg(target)
+                     .arg(lastError);
+    return false;
 #else
     // No atomic replacement primitive: keep the old target until the new file
     // has been moved into place under a backup name.

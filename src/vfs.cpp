@@ -79,8 +79,15 @@ QString normaliseInner(const QString &inner)
 
 QString VfsUri::toString() const
 {
-    if (scheme == QLatin1String("file"))
+    if (scheme == QLatin1String("file")) {
+        // A drive path needs the third slash in a URL ("file:///C:/dir"). That is
+        // the form QUrl::fromLocalFile gives, and the form session files and
+        // other programs use, so one folder cannot end up with two spellings that
+        // compare unequal.
+        if (path.size() >= 2 && path.at(1) == QLatin1Char(':') && path.at(0).isLetter())
+            return QStringLiteral("file:///") + path;
         return QStringLiteral("file://") + path;
+    }
 
     if (scheme == QLatin1String("archive")) {
         const QString innerPath = inner.isEmpty() ? QString() : QStringLiteral("!") + inner;
@@ -93,6 +100,27 @@ QString VfsUri::toString() const
 QString VfsUri::toLocalPath() const
 {
     return isLocal() ? path : QString();
+}
+
+bool VfsUri::sameFolder(const QString &a, const QString &b)
+{
+    const VfsUri first = parse(a);
+    const VfsUri second = parse(b);
+    if (!first.isValid() || !second.isValid())
+        return false;
+    if (first.scheme != second.scheme || first.inner != second.inner)
+        return false;
+    if (first.isRemote())
+        return first.authority.compare(second.authority, Qt::CaseInsensitive) == 0
+            && first.path == second.path;
+
+#ifdef Q_OS_WIN
+    // Windows folds case, so "C:/Temp" and "c:/temp" are one folder.
+    const Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+    return QDir::cleanPath(first.path).compare(QDir::cleanPath(second.path), sensitivity) == 0;
 }
 
 VfsUri VfsUri::parse(const QString &text)

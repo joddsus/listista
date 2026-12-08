@@ -442,7 +442,7 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
         const FileOps::CopyItem &item = items.at(i);
         if (item.uri == targetUri)
             items.removeAt(i);
-        else if (moveFiles && VfsUri::parentUri(item.uri) == targetUri)
+        else if (moveFiles && VfsUri::sameFolder(VfsUri::parentUri(item.uri), targetUri))
             items.removeAt(i);
     }
 

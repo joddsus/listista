@@ -176,6 +176,8 @@ void TestFolderCompare::hiddenExcluded()
     QVERIFY(left.isValid() && right.isValid());
     writeFile(left.path() + QStringLiteral("/.hidden"), QByteArray("x"));
     writeFile(right.path() + QStringLiteral("/.hidden"), QByteArray("y"));
+    QVERIFY(TestPlatform::markHidden(left.path() + QStringLiteral("/.hidden")));
+    QVERIFY(TestPlatform::markHidden(right.path() + QStringLiteral("/.hidden")));
 
     FolderCompare::Options opts;
     opts.includeHidden = false;

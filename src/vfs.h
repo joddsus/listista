@@ -40,6 +40,10 @@ struct VfsUri
     static QString redactCredentials(const QString &text);
     static QString childUri(const QString &parentUri, const QString &name);
     static QString parentUri(const QString &uri);
+    // True when two URIs name the same place. Comparing the strings is not
+    // enough: "file:///C:/dir" and "file://C:/dir" are the same folder, and
+    // Windows folds case.
+    static bool sameFolder(const QString &a, const QString &b);
     // True when this URI points at something that can be browsed as a folder
     // even though it is a file: zip, tar, 7z, rar, iso and friends.
     static bool looksLikeArchive(const QString &uri);

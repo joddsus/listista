@@ -14,6 +14,7 @@
 #include "dirmodel.h"
 #include "listerview.h"
 #include "mainwindow.h"
+#include "testplatform.h"
 #include "millercolumnsview.h"
 #include "panel.h"
 #include "vfs.h"
@@ -36,7 +37,8 @@ bool fillSource(const QString &path)
     return writeFile(path + QStringLiteral("/a.txt"), 10)
         && writeFile(path + QStringLiteral("/b.txt"), 30)
         && writeFile(path + QStringLiteral("/c.log"), 20)
-        && writeFile(path + QStringLiteral("/.secret.txt"), 5);
+        && writeFile(path + QStringLiteral("/.secret.txt"), 5)
+        && TestPlatform::markHidden(path + QStringLiteral("/.secret.txt"));
 }
 
 bool fillDest(const QString &path)

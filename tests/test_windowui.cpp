@@ -986,10 +986,13 @@ void TestWindowUi::millerColumnsKeepTheirPlaceAcrossRescans()
     QVERIFY(QDir().mkpath(rootPath + QStringLiteral("/sub1/sub2")));
     QVERIFY(writeFile(rootPath + QStringLiteral("/root.txt"), QByteArray("r")));
     QVERIFY(writeFile(rootPath + QStringLiteral("/.dot0.txt"), QByteArray("0")));
+    QVERIFY(TestPlatform::markHidden(rootPath + QStringLiteral("/.dot0.txt")));
     QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/s1.txt"), QByteArray("1")));
     QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/.dot1.txt"), QByteArray("1")));
+    QVERIFY(TestPlatform::markHidden(rootPath + QStringLiteral("/sub1/.dot1.txt")));
     QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/sub2/s2.txt"), QByteArray("2")));
     QVERIFY(writeFile(rootPath + QStringLiteral("/sub1/sub2/.dot2.txt"), QByteArray("2")));
+    QVERIFY(TestPlatform::markHidden(rootPath + QStringLiteral("/sub1/sub2/.dot2.txt")));
 
     const QString rootUri = QUrl::fromLocalFile(rootPath).toString();
     const QString sub1Uri = rootUri + QStringLiteral("/sub1");

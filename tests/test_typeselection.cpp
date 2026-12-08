@@ -12,6 +12,7 @@
 
 #include "command.h"
 #include "dirmodel.h"
+#include "testplatform.h"
 #include "entry.h"
 #include "listerview.h"
 #include "mainwindow.h"
@@ -185,6 +186,8 @@ void TestTypeSelection::compoundSuffixSelectsOnlyTheTarGzFiles()
 
 void TestTypeSelection::textMatchesCaseInsensitivelyAndSkipsLinksAndFolders()
 {
+    if (!TestPlatform::canCreateSymlinks(m_sourceFolder.path()))
+        QSKIP("This machine cannot make symbolic links, so link.txt is an ordinary file here.");
     MainWindow window{QString()};
     window.show();
     Panel *source = window.sourcePanel();
@@ -260,9 +263,12 @@ void TestTypeSelection::refusalsChangeNothing()
     selectOnly(source, QStringLiteral("folder.txt"));
     expectRefusal();
 
-    // A link that looks like a text file.
-    selectOnly(source, QStringLiteral("link.txt"));
-    expectRefusal();
+    // A link that looks like a text file. A machine that cannot make links has
+    // an ordinary file called link.txt instead, and a refusal is then wrong.
+    if (TestPlatform::canCreateSymlinks(m_sourceFolder.path())) {
+        selectOnly(source, QStringLiteral("link.txt"));
+        expectRefusal();
+    }
 
     // No current row and nothing selected.
     source->view()->selectionModel()->clearSelection();

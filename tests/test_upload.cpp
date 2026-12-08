@@ -11,6 +11,7 @@
 #include "fileops.h"
 #include "vfs.h"
 #include "vfs_archive.h"
+#include "testplatform.h"
 #include "vfs_local.h"
 
 // A backend that claims every upload succeeded but stores only half of the
@@ -296,6 +297,8 @@ void TestUpload::linksAreRejectedNotFollowed()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so there is no link to refuse.");
     const QString real = tmp.path() + QStringLiteral("/real.txt");
     writeFile(real, "target");
     const QString link = tmp.path() + QStringLiteral("/link.txt");

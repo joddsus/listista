@@ -4,6 +4,10 @@
 #include <QFile>
 #include <QFileInfo>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 // What the machine running the tests can actually do, asked of the machine
 // itself rather than assumed from a platform name. A test that needs POSIX
 // permission bits, a real symbolic link or a case-sensitive filesystem says so
@@ -39,6 +43,22 @@ inline bool canCreateSymlinks(const QString &dir)
     QFile::remove(link);
     QFile::remove(target);
     return real;
+}
+
+// Make an existing entry hidden the way this platform means it: the leading dot
+// in its name already does that on Unix, and on Windows the hidden attribute
+// does it whatever the name is.
+inline bool markHidden(const QString &path)
+{
+#ifdef Q_OS_WIN
+    return ::SetFileAttributesW(
+               reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(path).utf16()),
+               FILE_ATTRIBUTE_HIDDEN)
+        != 0;
+#else
+    Q_UNUSED(path)
+    return true;
+#endif
 }
 
 // Does the folder's filesystem ignore case? Windows always does, macOS usually

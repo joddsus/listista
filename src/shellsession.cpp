@@ -261,12 +261,15 @@ void ShellSession::run(const QString &command)
 
     m_process->setWorkingDirectory(m_directory);
     setBusy(true);
-    // sh and the Windows command processor disagree on how to take a command.
-#ifdef Q_OS_WIN
-    const QString commandSwitch = QStringLiteral("/C");
-#else
-    const QString commandSwitch = QStringLiteral("-c");
-#endif
+    // The switch belongs to the shell, not the platform: MSYS2 and Git Bash set
+    // SHELL to bash even on Windows, and bash reads /C as the name of a script
+    // to run (it answers "/C: Is a directory") while the command processor
+    // needs /C and cannot do anything with -c.
+    const QString shellName = QFileInfo(defaultShell()).fileName().toLower();
+    const bool commandProcessor = shellName.startsWith(QLatin1String("cmd"))
+        || shellName.startsWith(QLatin1String("command"));
+    const QString commandSwitch
+        = commandProcessor ? QStringLiteral("/C") : QStringLiteral("-c");
     m_process->start(defaultShell(), {commandSwitch, trimmed});
     if (!m_process->waitForStarted(3000)) {
         emit output(tr("\nCould not start %1: %2\n").arg(defaultShell(), m_process->errorString()));

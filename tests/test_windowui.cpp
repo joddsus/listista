@@ -925,6 +925,7 @@ void TestWindowUi::hiddenToggleAndFilterKeepTheSelectionAndCurrent()
     QVERIFY(writeFile(folder.filePath(QStringLiteral("b.txt")), QByteArray("b")));
     QVERIFY(writeFile(folder.filePath(QStringLiteral("c.txt")), QByteArray("c")));
     QVERIFY(writeFile(folder.filePath(QStringLiteral(".hidden.txt")), QByteArray("h")));
+    QVERIFY(TestPlatform::markHidden(folder.filePath(QStringLiteral(".hidden.txt"))));
 
     MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
     Panel *panel = window.sourcePanel();

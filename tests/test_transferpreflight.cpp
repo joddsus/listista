@@ -1,5 +1,6 @@
 #include "fileops.h"
 #include "filehash.h"
+#include "testplatform.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -232,6 +233,9 @@ void TestTransferPreflight::dryRunDoesNotCreateMissingDestination()
 
 void TestTransferPreflight::fat32RejectsForbiddenName()
 {
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("A colon cannot appear in a Windows file name at all, so there is no "
+              "filesystem that would accept it here.");
     QTemporaryDir source;
     QTemporaryDir destination;
     QVERIFY(source.isValid() && destination.isValid());

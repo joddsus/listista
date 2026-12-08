@@ -17,6 +17,7 @@
 #include <QTemporaryFile>
 #include <QThread>
 #include <QUrl>
+#include <QUuid>
 
 #include <algorithm>
 #include <memory>
@@ -41,6 +42,32 @@
 #endif
 
 namespace {
+
+// A path in the temporary folder that does not exist yet, removed when it goes
+// out of scope. Handing a writer a file that already exists looks harmless and
+// is not: on Windows replacing an existing temporary file fails with "access
+// denied", which turned every read-back verification into a failed upload. The
+// writers here all create their file themselves, atomically, so an absent name
+// is the shape they want.
+class ScratchFile
+{
+public:
+    explicit ScratchFile(const QString &tag)
+        : m_path(QDir(QDir::tempPath())
+                     .filePath(QStringLiteral("listista-%1-%2")
+                                   .arg(tag, QUuid::createUuid().toString(QUuid::WithoutBraces))))
+    {
+    }
+    ~ScratchFile() { QFile::remove(m_path); }
+    ScratchFile(const ScratchFile &) = delete;
+    ScratchFile &operator=(const ScratchFile &) = delete;
+
+    const QString &path() const { return m_path; }
+
+private:
+    QString m_path;
+};
+
 
 // 256 KB per read keeps the progress smooth on a slow disk without drowning
 // the UI thread in updates.
@@ -960,17 +987,8 @@ bool verifyFetchedFile(const QString &uri, const QString &localPath, const Entry
     // No digest from the listing: read the member back and compare. This catches
     // a transfer that was cut short in a way the size did not reveal (for
     // example a backend that reports no size at all).
-    QTemporaryFile temp(QDir::tempPath() + QStringLiteral("/listista-verify-XXXXXX"));
-    if (!temp.open()) {
-        if (error) {
-            *error = QObject::tr("Could not create a temporary file to verify %1; the "
-                                 "original was kept.")
-                         .arg(name);
-        }
-        return false;
-    }
-    const QString tempPath = temp.fileName();
-    temp.close();
+    const ScratchFile temp(QStringLiteral("verify"));
+    const QString tempPath = temp.path();
 
     QString fetchError;
     if (!Vfs::instance().fetch(uri, tempPath, &fetchError)) {
@@ -984,7 +1002,6 @@ bool verifyFetchedFile(const QString &uri, const QString &localPath, const Entry
 
     const QString readBackDigest
         = FileHash::hexDigest(tempPath, FileHash::Algorithm::Sha256, &hashError);
-    temp.remove();
     if (readBackDigest.isEmpty() || readBackDigest != localDigest) {
         if (error) {
             *error = QObject::tr("%1 did not arrive intact: reading it back from the source "
@@ -1437,7 +1454,7 @@ namespace {
 struct PreparedUndo
 {
     UploadRecord::Item item;
-    std::unique_ptr<QTemporaryFile> temp;
+    std::unique_ptr<ScratchFile> temp;
     bool needsRestore = false;
 };
 
@@ -1466,16 +1483,8 @@ FileOps::Result undoUploadsResult(const QVector<UploadRecord::Item> &items, QStr
         }
 
         const QString name = vfsLeafName(item.destinationUri);
-        auto temp = std::make_unique<QTemporaryFile>(
-            QDir::tempPath() + QStringLiteral("/listista-undo-XXXXXX"));
-        if (!temp->open()) {
-            result.failed.append(item.destinationUri);
-            if (error)
-                *error = QObject::tr("Could not create a temporary file for the undo.");
-            return result;
-        }
-        const QString tempPath = temp->fileName();
-        temp->close();
+        auto temp = std::make_unique<ScratchFile>(QStringLiteral("undo"));
+        const QString tempPath = temp->path();
 
         QString fetchError;
         if (!Vfs::instance().fetch(item.destinationUri, tempPath, &fetchError)) {
@@ -1569,13 +1578,13 @@ FileOps::Result undoUploadsResult(const QVector<UploadRecord::Item> &items, QStr
         const QString staged = AtomicFile::stagingPath(entry.item.sourcePath,
                                                        QStringLiteral("undo"));
         QFile::remove(staged);
-        if (!QFile::copy(entry.temp->fileName(), staged)) {
+        if (!QFile::copy(entry.temp->path(), staged)) {
             result.failed.append(entry.item.destinationUri);
             if (error)
                 *error = QObject::tr("Could not write %1 back.").arg(entry.item.sourcePath);
             return result;
         }
-        QFile::setPermissions(staged, QFile::permissions(entry.temp->fileName()));
+        QFile::setPermissions(staged, QFile::permissions(entry.temp->path()));
         if (!AtomicFile::publish(staged, entry.item.sourcePath, error)) {
             QFile::remove(staged);
             result.failed.append(entry.item.destinationUri);
@@ -2289,15 +2298,8 @@ bool verifyUploadedFile(const QString &targetUri, const QString &localSource, QS
         return false;
     }
 
-    QTemporaryFile temporary(QDir::tempPath()
-                             + QStringLiteral("/listista-verify-XXXXXX"));
-    if (!temporary.open()) {
-        if (error)
-            *error = QObject::tr("Could not create a temporary file for verification");
-        return false;
-    }
-    const QString path = temporary.fileName();
-    temporary.close();
+    const ScratchFile temporary(QStringLiteral("verify"));
+    const QString path = temporary.path();
 
     QString fetchError;
     if (!Vfs::instance().fetch(targetUri, path, &fetchError)) {
@@ -2470,21 +2472,14 @@ UploadOutcome uploadDirectory(const UploadContext &context, const QString &sourc
         const VfsUri parsed = VfsUri::parse(childSource);
         bool cleanup = false;
         QString localSource;
+        // Declared outside the branch: it deletes its file when it goes out of
+        // scope, which must be after the upload has read it.
+        std::unique_ptr<ScratchFile> scratch;
         if (parsed.isLocal()) {
             localSource = parsed.path;
         } else {
-            QTemporaryFile temporary(QDir::tempPath()
-                                     + QStringLiteral("/listista-upload-XXXXXX"));
-            if (!temporary.open()) {
-                if (error)
-                    *error = QObject::tr("Could not create a temporary file for the upload");
-                return UploadOutcome::Failed;
-            }
-            localSource = temporary.fileName();
-            // The object dies before uploadFile() reads the file; keep the
-            // file itself and remove it explicitly after the upload.
-            temporary.setAutoRemove(false);
-            temporary.close();
+            scratch = std::make_unique<ScratchFile>(QStringLiteral("upload"));
+            localSource = scratch->path();
             QString fetchError;
             if (!Vfs::instance().fetch(childSource, localSource, &fetchError)) {
                 if (error)
@@ -2627,22 +2622,12 @@ FileOps::Result uploadUrisResult(const QVector<CopyItem> &items, const QString &
         } else {
             bool cleanup = false;
             QString localSource;
+            std::unique_ptr<ScratchFile> scratch;
             if (parsed.isLocal()) {
                 localSource = parsed.path;
             } else {
-                QTemporaryFile temporary(QDir::tempPath()
-                                         + QStringLiteral("/listista-upload-XXXXXX"));
-                if (!temporary.open()) {
-                    if (error)
-                        *error = QObject::tr("Could not create a temporary file for the upload");
-                    result.failed.append(item.uri);
-                    continue;
-                }
-                localSource = temporary.fileName();
-                // The object goes out of scope before uploadFile() reads the
-                // file; keep it and remove it explicitly after the upload.
-                temporary.setAutoRemove(false);
-                temporary.close();
+                scratch = std::make_unique<ScratchFile>(QStringLiteral("upload"));
+                localSource = scratch->path();
                 QString fetchError;
                 if (!Vfs::instance().fetch(item.uri, localSource, &fetchError)) {
                     if (error)

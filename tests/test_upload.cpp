@@ -137,11 +137,12 @@ static QByteArray fetchMember(const QString &archiveUri, const QString &member)
 {
     const QString uri = archiveUri + QStringLiteral("!/") + member;
     QString error;
-    QTemporaryFile out;
-    if (!out.open())
+    QTemporaryDir out;
+    if (!out.isValid())
         return QByteArray();
-    const QString path = out.fileName();
-    out.close();
+    // The archive backend creates the file itself, and handing it a name that
+    // already exists fails with "access denied" on Windows.
+    const QString path = out.filePath(QStringLiteral("member"));
     if (!Vfs::instance().fetch(uri, path, &error))
         return QByteArray::fromStdString(error.toStdString());
     return readFile(path);

@@ -42,7 +42,9 @@ bool createListing(const QString &root)
         if (file.write(QByteArray(int(spec.size), 'x')) != spec.size)
             return false;
         file.close();
-        if (!file.open(QIODevice::ReadOnly))
+        // Read-write, because Windows can only set a file's time through a
+        // handle that was opened with write access.
+        if (!file.open(QIODevice::ReadWrite))
             return false;
         if (!file.setFileTime(spec.modified, QFileDevice::FileModificationTime))
             return false;

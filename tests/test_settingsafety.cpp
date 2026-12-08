@@ -7,6 +7,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "testplatform.h"
+
 class TestSettingsSafety : public QObject
 {
     Q_OBJECT
@@ -87,6 +89,8 @@ void TestSettingsSafety::readWriteRoundTrip()
 
 void TestSettingsSafety::refusesUnreadableFile()
 {
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits: an unreadable file cannot be made.");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString path = dir.filePath(QStringLiteral("settings.ini"));
@@ -202,6 +206,8 @@ void TestSettingsSafety::updateMerges()
 
 void TestSettingsSafety::unwritableDirectoryFails()
 {
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits: a read-only folder cannot be made.");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString sub = dir.filePath(QStringLiteral("readonly"));

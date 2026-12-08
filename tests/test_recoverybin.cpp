@@ -10,6 +10,7 @@
 
 #include "fileops.h"
 #include "recoverybin.h"
+#include "testplatform.h"
 #include "treesnapshot.h"
 
 class TestRecoveryBin : public QObject
@@ -162,6 +163,8 @@ void TestRecoveryBin::takesAFolderWithAnEmptyFolderAndALink()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
     const QString tree = tmp.path() + QStringLiteral("/tree");
     QVERIFY(QDir().mkpath(tree + QStringLiteral("/empty")));
     writeFile(tree + QStringLiteral("/inner.txt"), "inner");
@@ -332,6 +335,8 @@ void TestRecoveryBin::restorePutsAFolderBack()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
     const QString tree = tmp.path() + QStringLiteral("/tree");
     QVERIFY(QDir().mkpath(tree + QStringLiteral("/empty")));
     writeFile(tree + QStringLiteral("/inner.txt"), "inner");

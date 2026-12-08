@@ -9,6 +9,7 @@
 #endif
 
 #include "fileops.h"
+#include "testplatform.h"
 #include "treesnapshot.h"
 
 class TestFileOps : public QObject
@@ -441,6 +442,8 @@ void TestFileOps::moveSymlinkKeepsTargetContents()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
 
     const QString realDir = tmp.path() + QStringLiteral("/real");
     const QString sourceDir = tmp.path() + QStringLiteral("/source");
@@ -496,6 +499,8 @@ void TestFileOps::emptyTrashRemovesDanglingSymlink()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
     DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
 
     const QString filesDir = FileOps::trashFolderPath();
@@ -517,6 +522,8 @@ void TestFileOps::trashKeepsDanglingEntryWithSameName()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
     DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
 
     const QString filesDir = FileOps::trashFolderPath();
@@ -541,6 +548,10 @@ void TestFileOps::movePreservesModeAndLinks()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a move to preserve.");
 
     const QString source = tmp.path() + QStringLiteral("/source");
     const QString targetParent = tmp.path() + QStringLiteral("/target");
@@ -700,6 +711,8 @@ void TestFileOps::copyAsksBeforeReplacingDanglingSymlink()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
 
     const QString source = tmp.path() + QStringLiteral("/source");
     const QString targetParent = tmp.path() + QStringLiteral("/target");

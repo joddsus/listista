@@ -15,6 +15,7 @@
 #include "panel.h"
 #include "vfs.h"
 #include "vfs_local.h"
+#include "testplatform.h"
 
 namespace {
 
@@ -84,6 +85,9 @@ void TestStatusCounts::initTestCase()
     QVERIFY(m_destFolder.isValid());
     QVERIFY(seedSource(m_sourceFolder.path()));
     QVERIFY(seedDest(m_destFolder.path()));
+    if (!TestPlatform::canCreateSymlinks(m_sourceFolder.path()))
+        QSKIP("This machine cannot make symbolic links; the counts this suite checks "
+              "are about links, so there is nothing honest to count here.");
     QVERIFY(QFileInfo(m_sourceFolder.path() + QStringLiteral("/link.txt")).isSymLink());
     QVERIFY(QFileInfo(m_sourceFolder.path() + QStringLiteral("/broken.lnk")).isSymLink());
     QVERIFY(!QFileInfo(m_sourceFolder.path() + QStringLiteral("/broken.lnk")).exists());

@@ -38,6 +38,7 @@
 #include <QUrl>
 
 #include "command.h"
+#include "testplatform.h"
 #include "dirmodel.h"
 #include "listerview.h"
 #include "mainwindow.h"
@@ -344,6 +345,8 @@ void TestWindowUi::droppedFolderSymlinkStaysALink()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
+    if (!TestPlatform::canCreateSymlinks(dir.path()))
+        QSKIP("This machine cannot make symbolic links, so the drop has no link to keep.");
     const QString real = dir.path() + QStringLiteral("/real");
     QVERIFY(QDir().mkpath(real));
     const QString link = dir.path() + QStringLiteral("/link");

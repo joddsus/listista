@@ -5,6 +5,7 @@
 #include <QDir>
 
 #include "foldercompare.h"
+#include "testplatform.h"
 
 class TestFolderCompare : public QObject
 {
@@ -207,6 +208,8 @@ void TestFolderCompare::brokenLinksCompareByText()
     QTemporaryDir left;
     QTemporaryDir right;
     QVERIFY(left.isValid() && right.isValid());
+    if (!TestPlatform::canCreateSymlinks(left.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
     for (const QString &root : {left.path(), right.path()})
         QVERIFY(QFile::link(QStringLiteral("sub/missing"), root + QStringLiteral("/link")));
 

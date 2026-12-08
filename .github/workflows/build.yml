@@ -34,7 +34,7 @@ jobs:
       # A test that hangs must name itself and fail, not block the job: the
       # per-test timeout turns a wedged process into a "Timeout" result.
       - name: Test
-        run: ctest --test-dir build --output-on-failure --timeout 300
+        run: ctest --test-dir build --output-on-failure --timeout 120
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -71,7 +71,7 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
       - name: Test
-        run: ctest --test-dir build --output-on-failure --timeout 300
+        run: ctest --test-dir build --output-on-failure --timeout 120
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -85,9 +85,11 @@ jobs:
     name: Windows (windows-latest, MSYS2/MinGW-w64)
     runs-on: windows-latest
     # MSYS2's package install plus a full build takes half an hour on its own,
-    # so the ceiling has to leave room for the suite; the per-test limit below
-    # is what makes a single wedged test fail fast.
-    timeout-minutes: 90
+    # so the ceiling has to leave room for the suite. The per-test limit in the
+    # ctest call and the per-step limits below are what make a single wedged
+    # test fail fast instead of holding the job open: WindowUi once sat on the
+    # 300 s limit and the job before it was cancelled at the ceiling.
+    timeout-minutes: 60
     defaults:
       run:
         shell: msys2 {0}
@@ -130,6 +132,8 @@ jobs:
       # two: a legal QTest failure is 1, a crash is a huge number.
       - name: Diagnose every test
         continue-on-error: true
+        # A wedged binary must not eat the job before the logs are uploaded.
+        timeout-minutes: 12
         run: |
           cd build/tests
           for exe in test_*.exe; do
@@ -153,7 +157,10 @@ jobs:
       - name: Test
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build --output-on-failure --timeout 300
+        # The ceiling that fails the step and names the wedged test: no test in
+        # this suite needs more than a couple of seconds.
+        timeout-minutes: 25
+        run: ctest --test-dir build --output-on-failure --timeout 120
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts

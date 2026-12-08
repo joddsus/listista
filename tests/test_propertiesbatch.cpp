@@ -4,6 +4,7 @@
 #include <QFile>
 
 #include "propertiesbatch.h"
+#include "testplatform.h"
 
 class TestPropertiesBatch : public QObject
 {
@@ -77,6 +78,8 @@ void TestPropertiesBatch::reportsMultipleFolders()
 
 void TestPropertiesBatch::appliesToSelectionOnly()
 {
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a permission change to round-trip.");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString top = writeFile(dir.path(), QStringLiteral("top"), QByteArray("top"));
@@ -102,6 +105,8 @@ void TestPropertiesBatch::appliesToSelectionOnly()
 
 void TestPropertiesBatch::appliesRecursively()
 {
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a permission change to round-trip.");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("sub/deeper")));
@@ -135,6 +140,8 @@ void TestPropertiesBatch::appliesRecursively()
 
 void TestPropertiesBatch::preservesPartiallyChangedBits()
 {
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a permission change to round-trip.");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString path = writeFile(dir.path(), QStringLiteral("file"), QByteArray("x"));
@@ -159,6 +166,8 @@ void TestPropertiesBatch::preservesPartiallyChangedBits()
 
 void TestPropertiesBatch::appliesOnlyChangedFieldsRecursively()
 {
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a permission change to round-trip.");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString top = dir.path() + QStringLiteral("/folder");

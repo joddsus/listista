@@ -29,6 +29,18 @@ bool sameInode(const QString &a, const QString &b)
 #endif
 }
 
+// Two paths that differ only in case are the same path on Windows. The same
+// comparison has to be used for containment, or copying a folder into a
+// differently-cased spelling of itself stops being refused.
+Qt::CaseSensitivity pathCase()
+{
+#ifdef Q_OS_WIN
+    return Qt::CaseInsensitive;
+#else
+    return Qt::CaseSensitive;
+#endif
+}
+
 } // namespace
 
 namespace TransferPlan {
@@ -46,7 +58,7 @@ bool samePath(const QString &a, const QString &b)
     const QString second = normalised(b);
     if (first.isEmpty() || second.isEmpty())
         return false;
-    if (first == second)
+    if (first.compare(second, pathCase()) == 0)
         return true;
 
     // Different routes to one folder through a symlinked parent.
@@ -86,11 +98,12 @@ bool isInside(const QString &child, const QString &parent)
     const QString parentPath = normalised(parent);
     if (childPath.isEmpty() || parentPath.isEmpty())
         return false;
-    if (childPath == parentPath)
+    if (childPath.compare(parentPath, pathCase()) == 0)
         return true;
-    return childPath.startsWith(parentPath.endsWith(QLatin1Char('/'))
-                                    ? parentPath
-                                    : parentPath + QLatin1Char('/'));
+    const QString prefix = parentPath.endsWith(QLatin1Char('/'))
+        ? parentPath
+        : parentPath + QLatin1Char('/');
+    return childPath.startsWith(prefix, pathCase());
 }
 
 QString destinationFor(const QString &source, const QString &targetDir)

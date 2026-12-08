@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 
 #include "transferplan.h"
+#include "testplatform.h"
 
 class TestTransferPlan : public QObject
 {
@@ -30,6 +31,8 @@ void TestTransferPlan::samePathThroughSymlinkedFolder()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the link has no meaning here.");
     const QString real = tmp.path() + QStringLiteral("/real");
     QVERIFY(QDir().mkpath(real));
     const QString alias = tmp.path() + QStringLiteral("/alias");

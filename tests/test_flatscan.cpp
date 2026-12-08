@@ -1,7 +1,12 @@
 #include <QtTest/QtTest>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 #include "flatscan.h"
 
@@ -60,20 +65,34 @@ void TestFlatScan::hidesHiddenEntriesUnlessRequested()
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     writeFile(tmp.path() + QStringLiteral("/visible.txt"));
-    writeFile(tmp.path() + QStringLiteral("/.hidden.txt"));
+
+    // "Hidden" is the platform's own idea of it: a leading dot on Unix, the
+    // hidden file attribute on Windows. QDir::Hidden follows the filesystem, so
+    // the test has to make a hidden file the way the filesystem understands it.
+#ifdef Q_OS_WIN
+    const QString hiddenPath = tmp.path() + QStringLiteral("/hidden.txt");
+    writeFile(hiddenPath);
+    QVERIFY(SetFileAttributesW(
+        reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(hiddenPath).utf16()),
+        FILE_ATTRIBUTE_HIDDEN));
+#else
+    const QString hiddenPath = tmp.path() + QStringLiteral("/.hidden.txt");
+    writeFile(hiddenPath);
+#endif
+    const QString hiddenName = QFileInfo(hiddenPath).fileName();
 
     const QVector<Entry> hiddenOff = FlatScan::scanLocal(tmp.path(), false);
     QStringList names;
     for (const Entry &entry : hiddenOff)
         names.append(entry.name);
     QVERIFY(names.contains(QStringLiteral("visible.txt")));
-    QVERIFY(!names.contains(QStringLiteral(".hidden.txt")));
+    QVERIFY(!names.contains(hiddenName));
 
     const QVector<Entry> hiddenOn = FlatScan::scanLocal(tmp.path(), true);
     names.clear();
     for (const Entry &entry : hiddenOn)
         names.append(entry.name);
-    QVERIFY(names.contains(QStringLiteral(".hidden.txt")));
+    QVERIFY(names.contains(hiddenName));
 }
 
 void TestFlatScan::rejectsNonFolderRoots()

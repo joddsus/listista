@@ -4,7 +4,12 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 #include "searchscan.h"
+#include "testplatform.h"
 #include "vfs.h"
 #include "vfs_archive.h"
 #include "vfs_local.h"
@@ -99,27 +104,42 @@ void TestSearchScan::hiddenAndFoldersAreOptional()
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     QVERIFY(QDir().mkpath(tmp.path() + QStringLiteral("/visible")));
-    QVERIFY(QDir().mkpath(tmp.path() + QStringLiteral("/.hidden")));
-    write(tmp.path() + QStringLiteral("/.hidden/inside.txt"), "x");
+
+    // "Hidden" means what the filesystem means by it: a leading dot on Unix,
+    // the hidden attribute on Windows.
+#ifdef Q_OS_WIN
+    const QString hiddenFolder = tmp.path() + QStringLiteral("/hidden");
+    QVERIFY(QDir().mkpath(hiddenFolder));
+    QVERIFY(SetFileAttributesW(
+        reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(hiddenFolder).utf16()),
+        FILE_ATTRIBUTE_HIDDEN));
+#else
+    const QString hiddenFolder = tmp.path() + QStringLiteral("/.hidden");
+    QVERIFY(QDir().mkpath(hiddenFolder));
+#endif
+
+    write(hiddenFolder + QStringLiteral("/inside.txt"), "x");
     write(tmp.path() + QStringLiteral("/visible/file.txt"), "x");
 
     SearchScan::Query filesOnly;
     filesOnly.includeHidden = true;
     const SearchScan::Result one = SearchScan::run(tmp.path(), filesOnly);
     QCOMPARE(one.matches.size(), 2);
-    QVERIFY(one.matches.contains(tmp.path() + QStringLiteral("/.hidden/inside.txt")));
+    QVERIFY(one.matches.contains(hiddenFolder + QStringLiteral("/inside.txt")));
 
     SearchScan::Query folders;
     folders.includeFolders = true;
     const SearchScan::Result two = SearchScan::run(tmp.path(), folders);
     QVERIFY(two.matches.contains(tmp.path() + QStringLiteral("/visible")));
-    QVERIFY(!two.matches.contains(tmp.path() + QStringLiteral("/.hidden")));
+    QVERIFY(!two.matches.contains(hiddenFolder));
 }
 
 void TestSearchScan::doesNotFollowSymlinkedFolders()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so there is no link to follow.");
     const QString outside = tmp.path() + QStringLiteral("/outside");
     QVERIFY(QDir().mkpath(outside));
     write(outside + QStringLiteral("/hidden-away.txt"), "x");

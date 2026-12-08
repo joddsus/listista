@@ -19,6 +19,13 @@ QString joinPath(const QString &base, const QString &name)
     return trimmed + QLatin1Char('/') + name;
 }
 
+// A drive by itself is the current folder of that drive, not a usable parent:
+// the folder above "D:/a" is "D:/".
+bool isDriveOnly(const QString &path)
+{
+    return path.size() == 2 && path.at(1) == QLatin1Char(':') && path.at(0).isLetter();
+}
+
 QString parentPath(const QString &path)
 {
     if (path.isEmpty() || path == QLatin1String("/"))
@@ -30,8 +37,30 @@ QString parentPath(const QString &path)
 
     const int slash = trimmed.lastIndexOf(QLatin1Char('/'));
     if (slash <= 0)
+        return isDriveOnly(trimmed) ? trimmed + QLatin1Char('/') : QStringLiteral("/");
+
+    const QString parent = trimmed.left(slash);
+    return isDriveOnly(parent) ? parent + QLatin1Char('/') : parent;
+}
+
+// A Windows file URI names a drive, not a folder under "/": "file:///C:/dir"
+// and "archive:///C:/a.zip" have to become "C:/dir" and "C:/a.zip". The
+// third slash is what a URL needs before a drive letter; a filesystem path has
+// none, and a path that begins "/C:" is one no Windows call can open — which
+// broke every copy, archive write and restored folder that came from a QUrl.
+QString cleanLocalPath(QString path)
+{
+    if (path.isEmpty())
         return QStringLiteral("/");
-    return trimmed.left(slash);
+
+#ifdef Q_OS_WIN
+    if (path.size() >= 3 && path.at(0) == QLatin1Char('/') && path.at(2) == QLatin1Char(':')
+        && path.at(1).isLetter()) {
+        path.remove(0, 1);
+    }
+#endif
+
+    return QDir::cleanPath(path);
 }
 
 QString normaliseInner(const QString &inner)
@@ -80,9 +109,10 @@ VfsUri VfsUri::parse(const QString &text)
         // A bare path is a local path; that keeps the address bar usable for
         // people who type /home/ola instead of a URI.
         uri.scheme = QStringLiteral("file");
-        uri.path = QDir::cleanPath(value.startsWith(QLatin1Char('/'))
-                                       ? value
-                                       : QDir::current().absoluteFilePath(value));
+        const bool absolute = value.startsWith(QLatin1Char('/'))
+            || value.startsWith(QLatin1Char('\\'))
+            || (value.size() >= 2 && value.at(1) == QLatin1Char(':') && value.at(0).isLetter());
+        uri.path = cleanLocalPath(absolute ? value : QDir::current().absoluteFilePath(value));
         return uri;
     }
 
@@ -91,7 +121,7 @@ VfsUri VfsUri::parse(const QString &text)
     QString remainder = value.mid(marker + 3);
 
     if (uri.scheme == QLatin1String("file")) {
-        uri.path = QDir::cleanPath(remainder.isEmpty() ? QStringLiteral("/") : remainder);
+        uri.path = cleanLocalPath(remainder);
         return uri;
     }
 
@@ -108,9 +138,9 @@ VfsUri VfsUri::parse(const QString &text)
             remainder = remainder.left(bang);
         }
         uri.scheme = QStringLiteral("archive");
-        uri.path = QDir::cleanPath(remainder.startsWith(QLatin1Char('/'))
-                                       ? remainder
-                                       : QLatin1Char('/') + remainder);
+        uri.path = cleanLocalPath(remainder.startsWith(QLatin1Char('/'))
+                                      ? remainder
+                                      : QLatin1Char('/') + remainder);
         return uri;
     }
 

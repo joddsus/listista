@@ -33,7 +33,56 @@ private slots:
     void unicodeRoundTrip();
     void exclamationMarkInRemotePath();
     void exclamationMarkInArchiveFileName();
+    void driveLetterUriHasNoLeadingSlash();
+    void driveLetterUriRoundTrips();
 };
+
+// A Windows file URI names a drive, not a folder under "/". "file:///C:/dir"
+// has to become the path "C:/dir"; a path that begins "/C:" is one no Windows
+// call can open, and every copy, archive write and restored folder that came
+// from a QUrl used to get exactly that.
+void TestVfsUri::driveLetterUriHasNoLeadingSlash()
+{
+#ifdef Q_OS_WIN
+    const VfsUri file = VfsUri::parse(QStringLiteral("file:///C:/Users/ola"));
+    QCOMPARE(file.scheme, QStringLiteral("file"));
+    QCOMPARE(file.path, QStringLiteral("C:/Users/ola"));
+
+    const VfsUri archive = VfsUri::parse(QStringLiteral("archive:///C:/tmp/a.zip!/dir"));
+    QCOMPARE(archive.scheme, QStringLiteral("archive"));
+    QCOMPARE(archive.path, QStringLiteral("C:/tmp/a.zip"));
+    QCOMPARE(archive.inner, QStringLiteral("/dir"));
+
+    // A bare drive path typed into the address bar is absolute, not relative to
+    // the current folder.
+    QCOMPARE(VfsUri::parse(QStringLiteral("C:/Users")).path, QStringLiteral("C:/Users"));
+    QVERIFY(VfsUri::parse(QStringLiteral("C:/Users")).isLocal());
+
+    // The folder above a drive's top folder is the drive root, not "C:".
+    QCOMPARE(VfsUri::parentUri(QStringLiteral("file://C:/Users")),
+             QStringLiteral("file://C:/"));
+#else
+    // The same three-slash form is an ordinary absolute path here.
+    QCOMPARE(VfsUri::parse(QStringLiteral("file:///home/ola")).path,
+             QStringLiteral("/home/ola"));
+#endif
+}
+
+void TestVfsUri::driveLetterUriRoundTrips()
+{
+#ifdef Q_OS_WIN
+    const QString uri = QStringLiteral("archive://C:/tmp/a.zip!/dir/file.txt");
+    const VfsUri parsed = VfsUri::parse(uri);
+    QCOMPARE(parsed.toString(), uri);
+    QCOMPARE(VfsUri::childUri(QStringLiteral("file://C:/tmp"), QStringLiteral("x")),
+             QStringLiteral("file://C:/tmp/x"));
+    QCOMPARE(VfsUri::parse(QStringLiteral("file:///C:/tmp/x")).toLocalPath(),
+             QStringLiteral("C:/tmp/x"));
+#else
+    const QString uri = QStringLiteral("archive:///tmp/a.zip!/dir/file.txt");
+    QCOMPARE(VfsUri::parse(uri).toString(), uri);
+#endif
+}
 
 void TestVfsUri::parseBarePath()
 {

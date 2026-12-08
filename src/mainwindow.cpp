@@ -34,6 +34,7 @@
 #include "filehash.h"
 #include "fileshred.h"
 #include "imagedrop.h"
+#include "recentfiles.h"
 #include "renamebatch.h"
 #include "selectionstate.h"
 #include "transferplan.h"
@@ -99,6 +100,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -1407,6 +1409,213 @@ void MainWindow::findFiles()
     panel->focusLister();
 }
 
+void MainWindow::recentlyModified()
+{
+    // The list is generated when it is opened, from modification times alone:
+    // nothing here records which files were opened, and nothing is written to
+    // the folder. The walk is bounded (time, rows, cancellation) and says so,
+    // because an incomplete scan must not look like the whole truth.
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Recently modified"));
+    dialog.resize(820, 500);
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *controls = new QHBoxLayout;
+    controls->addWidget(new QLabel(tr("Modified in the last"), &dialog));
+    auto *daysSpin = new QSpinBox(&dialog);
+    daysSpin->setRange(1, 365);
+    daysSpin->setValue(7);
+    daysSpin->setSuffix(tr(" days"));
+    controls->addWidget(daysSpin);
+    auto *hiddenCheck = new QCheckBox(tr("Include hidden"), &dialog);
+    hiddenCheck->setToolTip(tr("Enter hidden folders such as caches and configuration "
+                               "trees. They are skipped otherwise."));
+    controls->addWidget(hiddenCheck);
+    controls->addStretch(1);
+    auto *refreshButton = new QPushButton(tr("Refresh"), &dialog);
+    controls->addWidget(refreshButton);
+    layout->addLayout(controls);
+
+    auto *intro = new QLabel(
+        tr("Regular files under %1, newest first. Folders, links and devices are not "
+           "listed.")
+            .arg(QDir::toNativeSeparators(QDir::homePath())),
+        &dialog);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    auto *table = new QTableWidget(0, 4, &dialog);
+    table->setHorizontalHeaderLabels({tr("Name"), tr("Folder"), tr("Size"), tr("Modified")});
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    layout->addWidget(table, 1);
+
+    auto *summary = new QLabel(&dialog);
+    summary->setWordWrap(true);
+    layout->addWidget(summary);
+
+    auto *buttons = new QDialogButtonBox(&dialog);
+    auto *openButton = buttons->addButton(tr("Open"), QDialogButtonBox::AcceptRole);
+    auto *revealButton = buttons->addButton(tr("Show in folder"), QDialogButtonBox::ActionRole);
+    buttons->addButton(QDialogButtonBox::Close);
+    openButton->setEnabled(false);
+    revealButton->setEnabled(false);
+    layout->addWidget(buttons);
+
+    // The application's own configuration, data and cache trees are never
+    // recent documents, and walking them can be the slowest part of the home
+    // folder.
+    QStringList excludedPaths;
+    const auto exclude = [&excludedPaths](QStandardPaths::StandardLocation location) {
+        const QString path = QStandardPaths::writableLocation(location);
+        if (!path.isEmpty())
+            excludedPaths.append(path);
+    };
+    exclude(QStandardPaths::AppConfigLocation);
+    exclude(QStandardPaths::AppDataLocation);
+    exclude(QStandardPaths::CacheLocation);
+    exclude(QStandardPaths::GenericConfigLocation);
+    exclude(QStandardPaths::GenericCacheLocation);
+    exclude(QStandardPaths::GenericDataLocation);
+    excludedPaths.append(QDir::homePath() + QStringLiteral("/.cache"));
+
+    const auto describeAge = [](const QDateTime &modified) {
+        const qint64 seconds = RecentFiles::ageSeconds(modified, QDateTime::currentDateTime());
+        if (seconds < 60)
+            return tr("just now");
+        if (seconds < 3600)
+            return tr("%1 min ago").arg(seconds / 60);
+        if (seconds < 86400)
+            return tr("%1 h ago").arg(seconds / 3600);
+        return tr("%1 d ago").arg(seconds / 86400);
+    };
+
+    int scanSerial = 0;
+    QVector<std::shared_ptr<std::atomic_bool>> scanFlags;
+    const auto cancelScans = [&scanFlags]() {
+        for (const auto &flag : scanFlags)
+            flag->store(true);
+        scanFlags.clear();
+    };
+
+    const auto fill = [&](const RecentFiles::Result &result) {
+        table->setRowCount(0);
+        for (const RecentFiles::Entry &entry : result.entries) {
+            const int row = table->rowCount();
+            table->insertRow(row);
+
+            auto *name = new QTableWidgetItem(entry.name);
+            name->setData(Qt::UserRole, entry.path);
+            name->setToolTip(QDir::toNativeSeparators(entry.path));
+
+            auto *folder = new QTableWidgetItem(QDir::toNativeSeparators(entry.folder));
+            folder->setToolTip(folder->text());
+
+            auto *size = new QTableWidgetItem(humanSize(entry.bytes));
+            size->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+            auto *when = new QTableWidgetItem(describeAge(entry.modified));
+            when->setToolTip(QLocale().toString(entry.modified, QLocale::ShortFormat));
+
+            table->setItem(row, 0, name);
+            table->setItem(row, 1, folder);
+            table->setItem(row, 2, size);
+            table->setItem(row, 3, when);
+        }
+        summary->setText(RecentFiles::summary(result));
+        openButton->setEnabled(!result.entries.isEmpty());
+        revealButton->setEnabled(!result.entries.isEmpty());
+        if (table->rowCount() > 0)
+            table->selectRow(0);
+    };
+
+    const auto startScan = [&]() {
+        // A slow answer to an old question must never replace a newer one, so
+        // every earlier walk is cancelled and its result is dropped.
+        cancelScans();
+        const int scanNumber = ++scanSerial;
+        auto flag = std::make_shared<std::atomic_bool>(false);
+        scanFlags.append(flag);
+
+        RecentFiles::Query query;
+        query.root = QDir::homePath();
+        query.modifiedAfter = RecentFiles::cutoff(daysSpin->value(), QDateTime::currentDateTime());
+        query.includeHidden = hiddenCheck->isChecked();
+        query.excludedPaths = excludedPaths;
+        query.maximumEntries = 500;
+        query.timeBudgetMs = 5000;
+
+        table->setRowCount(0);
+        openButton->setEnabled(false);
+        revealButton->setEnabled(false);
+        summary->setText(tr("Reading %1…").arg(QDir::toNativeSeparators(query.root)));
+
+        auto *watcher = new QFutureWatcher<RecentFiles::Result>(&dialog);
+        connect(watcher, &QFutureWatcher<RecentFiles::Result>::finished, &dialog,
+                [&, watcher, scanNumber]() {
+                    const RecentFiles::Result scanned = watcher->result();
+                    watcher->deleteLater();
+                    if (scanNumber != scanSerial)
+                        return;
+                    fill(scanned);
+                });
+        watcher->setFuture(QtConcurrent::run([query, flag]() {
+            RecentFiles::Callbacks callbacks;
+            callbacks.cancelled = [flag]() { return flag->load(); };
+            return RecentFiles::scan(query, callbacks);
+        }));
+    };
+
+    const auto currentPath = [table]() {
+        const int row = table->currentRow();
+        if (row < 0)
+            return QString();
+        const QTableWidgetItem *item = table->item(row, 0);
+        return item ? item->data(Qt::UserRole).toString() : QString();
+    };
+
+    const auto openSelected = [&]() {
+        const QString path = currentPath();
+        if (path.isEmpty())
+            return;
+        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    };
+
+    // Show in folder moves the active panel, the same way a search result does,
+    // so the list does not have to remember a folder per result.
+    const auto revealSelected = [&]() {
+        const QString path = currentPath();
+        if (path.isEmpty())
+            return;
+        Panel *panel = activePanel();
+        const QFileInfo info(path);
+        panel->setUri(QUrl::fromLocalFile(info.absolutePath()).toString());
+        panel->selectName(info.fileName());
+        panel->focusLister();
+        dialog.accept();
+    };
+
+    connect(daysSpin, QOverload<int>::of(&QSpinBox::valueChanged), &dialog,
+            [&](int) { startScan(); });
+    connect(hiddenCheck, &QCheckBox::toggled, &dialog, [&](bool) { startScan(); });
+    connect(refreshButton, &QPushButton::clicked, &dialog, [&]() { startScan(); });
+    connect(openButton, &QPushButton::clicked, &dialog, [&]() { openSelected(); });
+    connect(revealButton, &QPushButton::clicked, &dialog, [&]() { revealSelected(); });
+    connect(table, &QTableWidget::itemActivated, &dialog,
+            [&](QTableWidgetItem *) { openSelected(); });
+
+    startScan();
+    dialog.exec();
+    // Nothing may keep reading the home folder after the dialog is gone.
+    cancelScans();
+}
+
 void MainWindow::compareFolders()
 {
     Panel *left = m_source;
@@ -1677,6 +1886,9 @@ void MainWindow::registerCommands()
                       activePanel()->goForward();
                       activePanel()->focusLister();
                   }});
+
+    registry.add({QStringLiteral("go.recentFiles"), tr("Recently modified…"),
+                  tr("Navigation"), [this](CommandContext &) { recentlyModified(); }});
 
     registry.add({QStringLiteral("go.recent"), tr("Recent folders…"), tr("Navigation"),
                   [this](CommandContext &) {
@@ -5548,6 +5760,12 @@ void MainWindow::buildPlaces()
         places.append({label, QStringLiteral("bookmark-new"), QStyle::SP_DirLinkIcon, bookmark});
     }
 
+    // A sidebar row that opens generated content instead of a folder: the
+    // one-click way to the recently modified files.
+    const QString recentCommand = QStringLiteral("command:recently-modified");
+    places.append({tr("Recently modified"), QStringLiteral("document-open-recent"),
+                   QStyle::SP_FileDialogListView, recentCommand});
+
     m_places->clear();
     for (const Place &place : places) {
         QIcon icon = QIcon::fromTheme(place.themeIcon);
@@ -5555,18 +5773,29 @@ void MainWindow::buildPlaces()
             icon = style()->standardIcon(place.fallback);
 
         auto *item = new QListWidgetItem(icon, place.label, m_places);
+        const bool isCommand = place.path.startsWith(QStringLiteral("command:"));
         const bool isUri = place.path.contains(QStringLiteral("://"));
-        item->setData(Qt::UserRole, isUri ? place.path
-                                         : QUrl::fromLocalFile(place.path).toString());
-        item->setToolTip(place.path);
+        item->setData(Qt::UserRole, isCommand ? place.path
+                                         : isUri ? place.path
+                                                 : QUrl::fromLocalFile(place.path).toString());
+        item->setToolTip(isCommand ? place.label : place.path);
     }
 
-    connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-        if (!item)
-            return;
-        activePanel()->setUri(item->data(Qt::UserRole).toString());
-        activePanel()->focusLister();
-    });
+    // buildPlaces runs again after a bookmark changes; the old handler must
+    // not stay connected, or one click would open the same thing twice.
+    disconnect(m_places, &QListWidget::itemClicked, nullptr, nullptr);
+    connect(m_places, &QListWidget::itemClicked, this,
+            [this, recentCommand](QListWidgetItem *item) {
+                if (!item)
+                    return;
+                const QString target = item->data(Qt::UserRole).toString();
+                if (target == recentCommand) {
+                    recentlyModified();
+                    return;
+                }
+                activePanel()->setUri(target);
+                activePanel()->focusLister();
+            });
 }
 
 void MainWindow::applyWorkspace(Workspace workspace)
@@ -6413,6 +6642,7 @@ void MainWindow::loadBindings()
         {QStringLiteral("view.filter"), QStringLiteral("Ctrl+F")},
         {QStringLiteral("tools.terminal"), QStringLiteral("Ctrl+T")},
         {QStringLiteral("tools.find"), QStringLiteral("Ctrl+Shift+F")},
+        {QStringLiteral("go.recentFiles"), QStringLiteral("Ctrl+Shift+O")},
         {QStringLiteral("bookmark.add"), QStringLiteral("Ctrl+D")},
         {QStringLiteral("selection.all"), QStringLiteral("Ctrl+A")},
         {QStringLiteral("selection.none"), QStringLiteral("Ctrl+Shift+A")},

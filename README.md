@@ -55,8 +55,8 @@ launcher that desktop reads, so no payload path points at a missing file.
 | Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine, where it keeps running and creates a top-level `Listista` window; CTest still needs a Windows machine |
 | Haiku | none | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 68 passing off-screen test programs covering
-the pure modules (PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
+The current development build has 69 passing off-screen test programs covering
+the pure modules (RecentFiles (the bounded recently-modified walk), PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
 MillerColumns, ClipboardToFile, ImageDrop, UndoStack, Redo, RecoveryBin,
@@ -239,6 +239,12 @@ before running that test to produce the readable capture.
   their whole open column stack, not only the top folder.
 - Flat View lists a local folder tree recursively with relative paths;
   “Recent folders…” revisits earlier locations per panel.
+- “Recently modified…” (`Ctrl+Shift+O`, the Go menu or the Places sidebar)
+  lists the regular files under the home folder whose modification time is in
+  the last days, newest first, with their folder, size and age. Enter opens a
+  file and “Show in folder” selects it in the active panel. The walk is bounded
+  by a time limit, a row limit and cancel, and every bound it hits is stated
+  above the list, so a shortened list is never presented as the whole folder.
 - Command palette, shortcut sheet, menus and toolbar all generated from one
   registry, so adding a command makes it discoverable everywhere.
 - Right-click menus split into file commands and folder commands, with a

@@ -1,6 +1,28 @@
 # Listista TODO
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-08.
+
+## Recently modified (8 December 2026)
+
+- [x] **Recently modified** closes the first item of Listi's December 6
+  delivery order (upstream `e2b1d47`, `44a1b82`). Go ▸ “Recently modified…”
+  (`Ctrl+Shift+O`, also a Places sidebar row) lists the regular files under the
+  home folder modified in the last N days, newest first, with folder, size and
+  age; Enter opens a file and “Show in folder” selects it in the active panel.
+  The list is generated from modification times on demand — nothing records
+  which files were opened — and the application's own configuration, data and
+  cache trees are never entered. The walk is bounded three ways (time budget,
+  row limit and cancellation), stale scans are cancelled so a slow answer
+  cannot replace a newer query, and `RecentFiles::summary` names every bound
+  that shortened the list instead of presenting an incomplete scan as the
+  newest files. Covered by `tests/test_recentfiles.cpp` (newest-first order and
+  cutoff, a read-but-old file staying out, hidden entries and unfollowed links,
+  excluded trees, the row limit, unreadable folders, cancellation, the time
+  budget, tie-breaking by path, and the summary text).
+
+- [x] The Places sidebar rebuilt its click handler on every rebuild, so after a
+  bookmark change one click ran the old handlers too. It now disconnects the
+  previous handler before connecting the new one.
 
 ## Stabilisation and competitive pass (7 December 2026)
 

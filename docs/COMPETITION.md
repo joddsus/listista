@@ -57,6 +57,9 @@ Have (in the tree, covered by the off-screen suite):
   View of a whole subtree.
 - Quick filter, type-selection, select all/none/invert, same-type selection,
   Go to root/desktop/trash, navigation history and recent folders.
+- Recently modified: the regular files changed in the last days under Home,
+  newest first with folder, size and age, open or reveal from the list, with
+  every scan bound (time, rows, cancel) reported instead of hidden.
 - Numeric-aware name sort (`file2` before `file10`), size and modified sorts
   that keep folders first, per-folder view memory.
 - Copy/move/delete/rename/mkdir/symlink with conflict policies, a progress

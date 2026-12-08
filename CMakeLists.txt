@@ -98,6 +98,7 @@ add_executable(listista MACOSX_BUNDLE
     src/pathsafety.cpp
     src/propertiesbatch.cpp
     src/recentfolders.cpp
+    src/recentfiles.cpp
     src/remoteuri.cpp
     src/operationdialog.cpp
     src/vfs.cpp

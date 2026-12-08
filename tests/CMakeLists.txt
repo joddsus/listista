@@ -372,6 +372,7 @@ add_executable(test_sortcommands test_sortcommands.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -445,6 +446,7 @@ add_executable(test_windowui test_windowui.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -519,6 +521,7 @@ add_executable(test_selectioncommands test_selectioncommands.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -593,6 +596,7 @@ add_executable(test_navigationhistory test_navigationhistory.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -667,6 +671,7 @@ add_executable(test_statuscounts test_statuscounts.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -740,6 +745,7 @@ add_executable(test_samefolder test_samefolder.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -813,6 +819,7 @@ add_executable(test_selectionsummary test_selectionsummary.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -886,6 +893,7 @@ add_executable(test_typeselection test_typeselection.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -959,6 +967,7 @@ add_executable(test_golocations test_golocations.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -1032,6 +1041,7 @@ add_executable(test_archiveextract test_archiveextract.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
     ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
@@ -1072,6 +1082,11 @@ add_executable(test_namesort test_namesort.cpp ../src/sortstate.cpp)
 target_include_directories(test_namesort PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_namesort PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME NameSort COMMAND test_namesort)
+
+add_executable(test_recentfiles test_recentfiles.cpp ../src/recentfiles.cpp)
+target_include_directories(test_recentfiles PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_recentfiles PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME RecentFiles COMMAND test_recentfiles)
 
 add_executable(test_dragpayload test_dragpayload.cpp)
 target_include_directories(test_dragpayload PRIVATE ${CMAKE_SOURCE_DIR}/src)

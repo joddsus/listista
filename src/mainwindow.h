@@ -126,6 +126,10 @@ private:
     void switchTab(int index);
     void viewFiles(bool edit);
     void findFiles();
+    // Files under the home folder that changed in the last days, newest first,
+    // with Open and Show in folder. The list is generated on demand; nothing
+    // is remembered between runs.
+    void recentlyModified();
     void compareFolders();
     void openPreferences();
     void clipboardCopy(bool cut);

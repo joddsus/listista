@@ -46,7 +46,32 @@ marks them as gaps.
 The default `haiku-native` branch still describes 0.2.0. Compare against the
 working branch/tag, not the default branch.
 
-## Latest upstream check (2026-11-25)
+## Latest upstream check (2026-12-08)
+
+- Repository: `kambuziarendal/listi`
+- Branches checked: `test/integrated-2026-12-07` (test package 0.38.2-6466),
+  `product/5684-through-6398`, `candidate/replace-with-backup-6398` and
+  `candidate/small-file-copy-6398`.
+- New since the 2026-11-25 check: a December 6 delivery order (recently
+  modified, filename search as you type, linked panels) and the workflows built
+  on it — saved and reloadable bulk-rename recipes, opt-in regular expressions
+  in bulk rename, pasting a column of proposed names into the rename preview,
+  verified UTF-16 text conversion, permission and modification-time comparison
+  with tolerances in folder compare, case-collision warnings, saved compare
+  profiles, linked panel roots, a bounded panel refresh during a local copy,
+  lighter per-file copy bookkeeping, and explicit local replacement with a
+  separately verified backup.
+- Qt status (2026-12-08): **Recently modified** is implemented, with the same
+  scope upstream chose for its first item — regular files under Home, the last
+  seven days by default, newest first, open in place, reveal in the panel, and
+  an honest report when the scan was bounded. It lives in `src/recentfiles.cpp`
+  and `tests/test_recentfiles.cpp`, reachable from Go, the Places sidebar and
+  `Ctrl+Shift+O`. Filename search as you type, linked panel roots, rename
+  recipes/regular expressions/pasted name columns, UTF-16 conversion and
+  replace-with-backup remain candidates; the two copy-performance candidates
+  are Haiku bookkeeping and have no Qt counterpart yet.
+
+## Earlier upstream check (2026-11-25)
 
 - Repository: `kambuziarendal/listi`
 - Branch checked: `release/alpha-0.38.0-22`

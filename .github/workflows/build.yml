@@ -115,6 +115,16 @@ jobs:
             done
             cmake --build build --target package
             ls -l build/*.tar.gz
+      # The VM workspace is copied back to the runner after the step above, so
+      # the package made in the VM is here for the same upload step the other
+      # jobs use. if-no-files-found: error keeps a run that lost the tarball
+      # from passing as a good one.
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: listista-freebsd
+          if-no-files-found: error
+          path: build/*.tar.gz
 
   windows:
     name: Windows (windows-latest, MSYS2/MinGW-w64)

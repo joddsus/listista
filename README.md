@@ -49,7 +49,7 @@ launcher that desktop reads, so no payload path points at a missing file.
 | Platform | Package payload | Status |
 | --- | --- | --- |
 | Linux | `.deb` and `.tar.gz`: `bin/listista`, `applications/listista.desktop`, every hicolor PNG (16–256) and the scalable SVG plus `pixmaps` the entry names | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
-| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 69 test programs and the package |
+| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 69 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
 | OpenBSD, NetBSD | `.tar.gz`: the same Unix install tree as Linux | Portable Qt source; no build has been run on either |
 | macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | All sources and tests compile for arm64-apple-macos; no macOS build or CTest run has been verified |
 | Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; the CI job now also configures, builds, tests and packages on a real Windows runner |
@@ -154,6 +154,15 @@ LICENSE and README on Windows, so one command describes every platform's
 payload. The `.deb` dependencies are listed in `CMakeLists.txt`; override
 them with `-DCPACK_DEBIAN_PACKAGE_DEPENDS="..."` if your distribution uses
 other names.
+
+Every push and pull request in `.github/workflows/build.yml` keeps the package
+of each platform as a workflow artifact: `listista-linux`, `listista-macos`,
+`listista-windows` and `listista-freebsd`. To get a package without building
+it yourself, open the run in the repository's **Actions** tab and download
+the artifact from the **Artifacts** section at the bottom of the run page. The
+FreeBSD artifact is the `.tar.gz` made inside the FreeBSD 14.5 virtual
+machine. Artifacts have a retention limit, so a package older than the limit
+must be rebuilt.
 
 The artwork lives in `icons/`: the SVG and the 16–256 PNGs are installed
 into the hicolor theme for Linux and the BSDs, the same PNGs are embedded in

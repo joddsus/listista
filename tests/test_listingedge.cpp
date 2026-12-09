@@ -175,7 +175,9 @@ void TestListingEdge::largeDirectoryListsEveryEntry()
 
     DirModel model;
     model.setUri(localUri(folder.path()));
-    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), count, 120000);
+    // A large folder paints its names before their metadata; this case is about
+    // the settled listing, so wait for it rather than for the first rows.
+    QTRY_VERIFY_WITH_TIMEOUT(model.rowCount() == count && !model.isProvisional(), 120000);
 
     // Every entry is present exactly once, and the numeric-aware name sort puts
     // file_00000 first and file_19999 last.
@@ -221,7 +223,8 @@ void TestListingEdge::folderThatCannotBeReadIsReported()
     const QString locked = folder.path() + QStringLiteral("/locked");
     QVERIFY(QDir().mkpath(locked));
     QVERIFY(writeOne(locked + QStringLiteral("/inside.txt")));
-    QVERIFY(QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    // No bits at all: ReadOwner would still let the owner list it.
+    QVERIFY(QFile::setPermissions(locked, QFileDevice::Permissions()));
 
     // root reads a folder whatever the mode says, so probe before asserting.
     const bool readable = !QDir(locked).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
@@ -469,7 +472,8 @@ void TestListingEdge::refreshIntoAnUnreadableFolderClearsTheRows()
     model.setUri(localUri(folder.path()));
     QTRY_VERIFY_WITH_TIMEOUT(loaded.count() >= 2 && model.rowCount() == 3000, 60000);
 
-    QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    // No bits at all: ReadOwner would still let the owner list it.
+    QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::Permissions()));
     const bool readable
         = !QDir(folder.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
     if (readable) {

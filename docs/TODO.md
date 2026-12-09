@@ -35,11 +35,15 @@ Last updated: 2026-12-09.
 
 - [x] **Listing edge cases are covered.** The new `ListingEdge` suite lists a
   20,000-row folder (every row present once, numeric order, type sort and
-  filter on the same rows), Unicode and shell-special names (emoji, a
-  combining mark, a tab, quotes, a trailing space), filters on a non-Latin
-  name, a missing folder (an error, not an empty folder), an unreadable folder
+  filter on the same rows), Unicode and awkward names (a non-Latin script,
+  an emoji, a combining mark, brackets, an apostrophe, spaces inside the name),
+  filters on a non-Latin name, a missing folder (an error, not an empty folder), an unreadable folder
   (an error; skipped where root ignores the mode) and links to a file, a folder
   and a missing target (counted as 1 folder, 1 file, 1 symlink, 1 unreadable).
+  Names that Windows forbids (tabs, quotes, a trailing space) are left out, and
+  the link case skips where QFile::link writes a shortcut instead of a symbolic
+  link; macOS stores names decomposed, so that comparison normalises both
+  sides.
   `test_fileops` also covers a source that vanished before the copy (reported,
   target untouched), a read-only destination (reported, nothing left behind)
   and a Unicode name copied byte for byte.

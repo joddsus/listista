@@ -87,16 +87,18 @@ void TestListingEdge::unicodeAndSpecialNamesSurviveListing()
     QVERIFY(folder.isValid());
     QDir dir(folder.path());
 
-    // A space at the end, a tab, quotes, an emoji, a combining mark and a name
-    // in a non-Latin script: everything a shell user may create and a listing
-    // must show unchanged.
+    // Names a shell user may create and a listing must show unchanged. The set
+    // is portable: Windows forbids tabs, quotes and a trailing space in a name,
+    // so the awkward characters here are ones every supported filesystem
+    // accepts. The combining mark stays in, because macOS stores filenames in a
+    // decomposed form and the comparison below normalises both sides.
     const QStringList expected = {
         QStringLiteral("æøå.txt"),
         QStringLiteral("日本語 ファイル.txt"),
         QStringLiteral("photo 1.png"),
-        QStringLiteral("tab\tname.txt"),
-        QStringLiteral("quote'\"x.txt"),
-        QStringLiteral("trailing space .txt"),
+        QStringLiteral("paren (1) & [x].txt"),
+        QStringLiteral("quote'apostrophe.txt"),
+        QStringLiteral("space inside.txt"),
         QStringLiteral("u\u0308mlaut.txt"),
         QStringLiteral("\U0001F600 emoji.txt"),
         QStringLiteral(".hidden.txt"),
@@ -108,15 +110,22 @@ void TestListingEdge::unicodeAndSpecialNamesSurviveListing()
     model.setUri(localUri(folder.path()));
     QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), expected.size(), 10000);
 
+    // A macOS volume returns the decomposed form of a name that was written
+    // decomposed; normalising both sides compares the name, not the encoding.
+    const auto normalized = [](const QStringList &list) {
+        QSet<QString> set;
+        for (const QString &name : list)
+            set.insert(name.normalized(QString::NormalizationForm_C));
+        return set;
+    };
+
     const QStringList listed = names(model);
-    QCOMPARE(QSet<QString>(listed.begin(), listed.end()),
-             QSet<QString>(expected.begin(), expected.end()));
-    QCOMPARE(QSet<QString>(listed.begin(), listed.end()).size(), expected.size());
+    QCOMPARE(normalized(listed), normalized(expected));
+    QCOMPARE(normalized(listed).size(), expected.size());
 
     // Sorting must not lose or rewrite a single name.
     model.setSort(SortState::NameColumn, Qt::DescendingOrder);
-    const QStringList resorted = names(model);
-    QCOMPARE(QSet<QString>(resorted.begin(), resorted.end()).size(), expected.size());
+    QCOMPARE(normalized(names(model)), normalized(expected));
     QCOMPARE(model.rowCount(), expected.size());
 }
 
@@ -238,6 +247,10 @@ void TestListingEdge::linksStayVisibleAndAreCounted()
                         dir.filePath(QStringLiteral("broken.lnk")))) {
         QSKIP("this machine cannot make symbolic links");
     }
+    // QFile::link writes a .lnk shortcut on Windows rather than a symbolic
+    // link, so the rows this case is about cannot exist there.
+    if (!QFileInfo(dir.filePath(QStringLiteral("link.txt"))).isSymLink())
+        QSKIP("this platform makes shortcuts instead of symbolic links");
 
     DirModel model;
     model.setUri(localUri(folder.path()));

@@ -877,7 +877,7 @@ void TestFileOps::copyKeepsUnicodeName()
 {
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
-    const QString name = QStringLiteral("æøå 日本 😀 \"quote\".txt");
+    const QString name = QStringLiteral("æøå 日本 😀 copy.txt");
     const QString source = tmp.path() + QLatin1Char('/') + name;
     writeFile(source, QByteArray("unicode"));
     const QString targetDir = tmp.path() + QStringLiteral("/dest");

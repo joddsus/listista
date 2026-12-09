@@ -66,8 +66,8 @@ SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps, NameSort (the numeric-aware name order),
 DragPayload (the newline-safe drag payload), ModelFailure (a listing that
 fails to reload empties itself) and ListingEdge (a 20,000-row folder, Unicode
-and shell-special names, a missing folder, an unreadable one and links to a
-file, a folder and nothing), and others, plus real-window suites
+and awkward names, a missing folder, an unreadable one and links to a file, a
+folder and nothing), and others, plus real-window suites
 such as NavigationHistory, StatusCounts, SameFolder, SelectionSummary, TypeSelection,
 GoLocations and ArchiveExtract).
 No widget is clicked in the tests: the newest suite (`test_windowui`)

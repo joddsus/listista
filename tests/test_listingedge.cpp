@@ -299,6 +299,9 @@ bool createManyFiles(const QString &path, int count)
 
 void TestListingEdge::largeFolderShowsNamesBeforeTheFullListing()
 {
+#if !defined(Q_OS_UNIX)
+    QSKIP("this platform has no cheap readdir pass, so it sends no provisional rows");
+#endif
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     QVERIFY(createManyFiles(folder.path(), 3000));

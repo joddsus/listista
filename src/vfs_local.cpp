@@ -15,6 +15,15 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         return false;
     }
 
+    // A folder that cannot be read used to come back as a successful, empty
+    // listing, so an unreadable share looked like an empty one. Ask before
+    // reading: Qt does not report the failure of the directory read itself.
+    if (!dir.isReadable()) {
+        if (error)
+            *error = QStringLiteral("%1 cannot be read").arg(uri.path);
+        return false;
+    }
+
     // System includes entries whose target stat fails, notably dangling
     // symlinks. Without it QDir silently drops them, so they cannot be shown or
     // counted as unreadable.

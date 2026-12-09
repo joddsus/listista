@@ -33,6 +33,7 @@ DirModel::DirModel(QObject *parent)
     m_worker = new DirWorker;
     m_worker->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+    connect(m_worker, &DirWorker::provisional, this, &DirModel::applyProvisional);
     connect(m_worker, &DirWorker::scanned, this, &DirModel::applyScan);
     connect(m_worker, &DirWorker::failed, this, &DirModel::applyFailure);
 
@@ -70,6 +71,7 @@ void DirModel::setUri(const QString &uri)
     // name that belonged to the folder just left.
     beginResetModel();
     m_uri = uri;
+    m_provisional = false;
     m_entries.clear();
     m_visible.clear();
     m_rowByUri.clear();
@@ -165,6 +167,34 @@ void DirModel::startScan()
                               Q_ARG(bool, m_flat));
 }
 
+void DirModel::applyProvisional(const QString &uri, quint64 token, const QVector<Entry> &entries)
+{
+    // A newer navigation, or a newer rescan, makes this answer stale: the window
+    // keeps showing what the newer scan produces instead of rows from the
+    // folder that was left.
+    if (token != m_token || uri != m_uri)
+        return;
+
+    beginResetModel();
+    m_provisional = true;
+    m_entries = entries;
+    m_lastError.clear();
+    // Deliberately not sorted: the order of the full listing is what matters,
+    // and sorting a few hundred thousand names would delay the first paint by
+    // as much as the first paint saves.
+    rebuildVisible();
+    endResetModel();
+    // The rows the panel is showing are these names, so a reset of the full
+    // listing has to restore the selection by name from them.
+    m_loadedUri = uri;
+
+    if (m_scanClock) {
+        qInfo("listista: first rows for %s: %d rows in %lld ms", qPrintable(uri),
+              int(m_entries.size()), (long long)m_scanClock->elapsed());
+    }
+    emit provisionalLoaded(uri, m_entries.size());
+}
+
 void DirModel::applyScan(const QString &uri, quint64 token, const QVector<Entry> &entries)
 {
     if (token != m_token || uri != m_uri)
@@ -177,6 +207,7 @@ void DirModel::applyScan(const QString &uri, quint64 token, const QVector<Entry>
         emit aboutToReload();
 
     beginResetModel();
+    m_provisional = false;
     m_entries = entries;
     m_lastError.clear();
     QElapsedTimer passClock;
@@ -216,6 +247,7 @@ void DirModel::applyFailure(const QString &uri, quint64 token, const QString &er
     // went away, an archive that was deleted while it was open) then read past
     // the end of an empty list on its next paint.
     beginResetModel();
+    m_provisional = false;
     m_entries.clear();
     m_visible.clear();
     m_rowByUri.clear();
@@ -314,7 +346,9 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
     case SizeBytesRole:
         return entry.size;
     case SizeTextRole:
-        return entry.isDir ? QString() : humanSize(entry.size);
+        // A provisional row has a name and no metadata yet. Say nothing rather
+        // than claim the entry is zero bytes.
+        return entry.hasSize ? humanSize(entry.size) : QString();
     case ModifiedRole:
         return entry.modified;
     case ModifiedTextRole:

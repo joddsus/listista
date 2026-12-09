@@ -87,9 +87,17 @@ public:
     static QString refusalMessage(const QString &targetUri);
 
     QString lastError() const { return m_lastError; }
+    // True while the rows are the names of a large folder and their metadata is
+    // still being read. The footer says so instead of describing names as if
+    // they were the finished listing.
+    bool isProvisional() const { return m_provisional; }
 
 signals:
     void uriChanged(const QString &uri);
+    // The names of a large folder, shown before the full listing arrives. No
+    // loaded() follows it: a provisional load is not settled, so selection or
+    // scroll restoration must wait for the real one.
+    void provisionalLoaded(const QString &uri, int count);
     void loaded(int count);
     // An automatic reload (the folder watcher, or the refresh after a
     // completed operation) is about to reset the rows, and with them the
@@ -106,6 +114,7 @@ signals:
     void loadFailed(const QString &error);
 
 private slots:
+    void applyProvisional(const QString &uri, quint64 token, const QVector<Entry> &entries);
     void applyScan(const QString &uri, quint64 token, const QVector<Entry> &entries);
     void applyFailure(const QString &uri, quint64 token, const QString &error);
 
@@ -134,6 +143,7 @@ private:
     quint64 m_token = 0;
     bool m_showHidden = true;
     bool m_flat = false;
+    bool m_provisional = false;
     int m_sortColumn = NameColumn;
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
 

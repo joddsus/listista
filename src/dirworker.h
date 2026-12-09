@@ -17,6 +17,11 @@ public slots:
     void scan(const QString &uri, quint64 token, bool showHidden, bool flat);
 
 signals:
+    // The names of a large local folder, sent before the full listing: a stat of
+    // every entry is what makes a big folder slow, and the names are ready long
+    // before it. The model replaces these rows when `scanned` arrives, so the
+    // final order, sizes and kinds are unchanged.
+    void provisional(const QString &uri, quint64 token, const QVector<Entry> &entries);
     void scanned(const QString &uri, quint64 token, const QVector<Entry> &entries);
     void failed(const QString &uri, quint64 token, const QString &error);
 };

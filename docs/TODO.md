@@ -2,6 +2,40 @@
 
 Last updated: 2026-12-09.
 
+## Fast first rows in a very large folder (9 December 2026)
+
+- [x] **A folder of 100,000 or 500,000 entries paints rows at once.** The wait
+  was the metadata pass: `QDir::entryInfoList()` stats every entry, so nothing
+  appeared until all of them were ready. `DirWorker` now reads the names of a
+  local folder with one readdir pass (POSIX `opendir`/`readdir`), sends them to
+  the model as provisional rows when there are 2,000 or more, and the full
+  listing replaces them. Provisional rows carry no size and their kind is not
+  yet known; the panel footer says "Listing N names…" instead of counting them
+  as files, and the settled listing has exactly the old order, sizes, kinds,
+  filtering and type sort. Remote and archive folders are unchanged.
+
+- [x] **Measured.** Release build, tmpfs folders, three paired runs of
+  `LISTISTA_LOG_LOAD_MS=1 LISTISTA_LOG_PAINT=1 listista --path <folder>
+  --screenshot out.png`, first row painted, ms from process start: 100,000
+  entries 1999 (1725-2408) → 110 (105-114); 500,000 entries 7921 (7677-9368)
+  → 362 (358-419). The settled listing at 500,000 is a few hundred
+  milliseconds slower because of the extra readdir pass; at 100,000 it is
+  unchanged within noise.
+
+- [x] **Hardened while touching it.** `navigateInto()` asks the filesystem
+  whether a local entry is a folder instead of trusting a row whose kind is not
+  known yet, so opening a folder during the provisional moment still enters it.
+  `LocalBackend::list()` now reports a folder it cannot read instead of
+  returning it as a successful, empty listing: a share that drops out shows the
+  error and clears the rows. A navigation during a provisional load drops the
+  old names; a reload after a delete leaves no stale row. Covered by
+  `test_listingedge` (13 cases): provisional names before the full listing
+  with no size claimed, no provisional pass for a small folder, switching
+  folder mid-load, refresh after delete, a symlink loop (listed as rows, never
+  walked), a 180-character name, a folder made unreadable mid-load, a 20,000-row
+  folder, Unicode names, a missing folder and links.
+
+
 ## Sort by type and a faster first listing (9 December 2026)
 
 - [x] **Sort by type.** Thunar, Dolphin and Nautilus all offer "Sort by Type";

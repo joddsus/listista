@@ -207,6 +207,12 @@ before running that test to produce the readable capture.
 
 ## What works today
 
+- A local folder with 2,000 or more entries shows its names as soon as the
+  folder is read, and fills in sizes, dates and kinds when they are ready: on
+  this machine the first row of a 100,000-entry folder appears in about 110 ms
+  instead of about 2 s, and of a 500,000-entry folder in about 360 ms instead
+  of about 8 s. The settled listing is the same as before, and smaller folders
+  are unchanged.
 - Two panels sorted by Name, Size, Modified or Type in either direction. Type
   groups files by their last suffix, case-insensitively, with folders first
   and names without a suffix before the rest; the View menu and palette sort

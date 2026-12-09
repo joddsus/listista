@@ -2,6 +2,51 @@
 #include "flatscan.h"
 #include "vfs.h"
 
+#include <QDir>
+#include <QFile>
+
+#if defined(Q_OS_UNIX)
+#include <dirent.h>
+#endif
+
+// Below this many names a normal folder lists almost instantly, and a
+// provisional paint would only cause a visible flash and a second reset.
+static constexpr int kProvisionalRows = 2000;
+
+namespace {
+
+// Names only, from one readdir pass. QDir::entryList() is not used here: with
+// QDir::System in its filters it stats every entry to decide what to include,
+// which is the very cost this pass exists to avoid. A folder that cannot be
+// opened yields an empty list and the full listing then reports the error.
+QStringList readLocalNames(const QString &path, bool showHidden)
+{
+#if defined(Q_OS_UNIX)
+    QStringList names;
+    DIR *dir = ::opendir(QFile::encodeName(path).constData());
+    if (!dir)
+        return names;
+    while (const dirent *item = ::readdir(dir)) {
+        const char *raw = item->d_name;
+        if (raw[0] == '.' && (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0')))
+            continue;
+        if (!showHidden && raw[0] == '.')
+            continue;
+        names.append(QFile::decodeName(raw));
+    }
+    ::closedir(dir);
+    return names;
+#else
+    // Windows has no cheap readdir equivalent here; the full listing is the
+    // only path, so no provisional rows are sent.
+    Q_UNUSED(path)
+    Q_UNUSED(showHidden)
+    return QStringList();
+#endif
+}
+
+} // namespace
+
 void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool flat)
 {
     QVector<Entry> entries;
@@ -22,6 +67,24 @@ void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool fl
         }
         emit scanned(uri, token, entries);
         return;
+    }
+
+    // A folder with thousands of entries takes seconds to list because every
+    // entry is stat'ed for its size, date and kind. The names alone come from
+    // one readdir pass, so publish them first: the window paints rows instead
+    // of an empty list, and the full listing replaces them a moment later.
+    if (Vfs::isLocal(uri)) {
+        const QStringList names = readLocalNames(Vfs::localPathOf(uri), showHidden);
+        if (names.size() >= kProvisionalRows) {
+            QVector<Entry> provisional;
+            provisional.reserve(names.size());
+            for (const QString &name : names) {
+                Entry entry;
+                entry.name = name;
+                provisional.append(entry);
+            }
+            emit this->provisional(uri, token, provisional);
+        }
     }
 
     if (!Vfs::instance().list(uri, showHidden, &entries, &error)) {

@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QSignalSpy>
 #include <QSet>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -59,6 +60,13 @@ private slots:
     void missingFolderIsReported();
     void folderThatCannotBeReadIsReported();
     void linksStayVisibleAndAreCounted();
+    void largeFolderShowsNamesBeforeTheFullListing();
+    void smallFolderDoesNotSendProvisionalRows();
+    void switchingFolderDuringProvisionalDropsTheOldNames();
+    void refreshAfterDeleteDropsTheRemovedRow();
+    void symlinkLoopsDoNotHangListing();
+    void veryLongNameIsListed();
+    void refreshIntoAnUnreadableFolderClearsTheRows();
 
 private:
     QTemporaryDir m_config;
@@ -270,6 +278,216 @@ void TestListingEdge::linksStayVisibleAndAreCounted()
     const QModelIndex broken = model.index(0, 0);
     QCOMPARE(broken.data(Qt::DisplayRole).toString(), QStringLiteral("broken.lnk"));
     QVERIFY(model.entriesForRows({0}).at(0).unreadable);
+}
+
+namespace {
+
+// A folder of N empty files with zero-padded names, so both the numeric name
+// order and the count are unambiguous.
+bool createManyFiles(const QString &path, int count)
+{
+    QDir dir(path);
+    for (int i = 0; i < count; ++i) {
+        const QString name = QStringLiteral("file_%1.dat").arg(i, 5, 10, QLatin1Char('0'));
+        if (!writeOne(dir.filePath(name)))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void TestListingEdge::largeFolderShowsNamesBeforeTheFullListing()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 3000));
+
+    DirModel model;
+    QSignalSpy provisional(&model, &DirModel::provisionalLoaded);
+    QSignalSpy loaded(&model, &DirModel::loaded);
+    bool seen = false;
+    bool noSizesYet = false;
+    bool provisionalFlagSet = false;
+    int rowsWhenProvisional = -1;
+    connect(&model, &DirModel::provisionalLoaded, this, [&](const QString &, int) {
+        seen = true;
+        provisionalFlagSet = model.isProvisional();
+        rowsWhenProvisional = model.rowCount();
+        noSizesYet = model.index(0, 0).data(DirModel::SizeTextRole).toString().isEmpty();
+    });
+
+    model.setUri(localUri(folder.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(loaded.count() >= 2 && model.rowCount() == 3000, 60000);
+
+    // The names arrived first, without metadata, and the settled listing then
+    // replaced them.
+    QVERIFY(seen);
+    QCOMPARE(provisional.count(), 1);
+    QCOMPARE(provisional.at(0).at(1).toInt(), 3000);
+    QCOMPARE(rowsWhenProvisional, 3000);
+    QVERIFY(provisionalFlagSet);
+    QVERIFY2(noSizesYet, "a provisional row must not claim a size");
+    QVERIFY(!model.isProvisional());
+
+    // The final rows are exactly the listing every other path produces: numeric
+    // name order, real metadata, no duplicates.
+    QCOMPARE(model.rowCount(), 3000);
+    QCOMPARE(model.entry(0).name, QStringLiteral("file_00000.dat"));
+    QCOMPARE(model.entry(2999).name, QStringLiteral("file_02999.dat"));
+    QVERIFY(model.entry(0).hasSize);
+    QSet<QString> seenNames;
+    for (int row = 0; row < model.rowCount(); ++row)
+        seenNames.insert(model.index(row, 0).data(Qt::DisplayRole).toString());
+    QCOMPARE(seenNames.size(), 3000);
+
+    // Type sort and filtering still act on the settled rows.
+    model.setSort(SortState::TypeColumn, Qt::AscendingOrder);
+    QCOMPARE(model.rowCount(), 3000);
+    QCOMPARE(model.entry(0).name, QStringLiteral("file_00000.dat"));
+    model.setFilter(QStringLiteral("file_0299"));
+    QCOMPARE(model.rowCount(), 10);
+}
+
+void TestListingEdge::smallFolderDoesNotSendProvisionalRows()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 5));
+
+    DirModel model;
+    QSignalSpy provisional(&model, &DirModel::provisionalLoaded);
+    QSignalSpy loaded(&model, &DirModel::loaded);
+    model.setUri(localUri(folder.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(loaded.count() >= 2 && model.rowCount() == 5, 10000);
+    QTest::qWait(150);
+
+    // A normal folder lists at once; a provisional paint would only flash and
+    // reset the view.
+    QCOMPARE(provisional.count(), 0);
+    QCOMPARE(model.rowCount(), 5);
+    QVERIFY(!model.isProvisional());
+}
+
+void TestListingEdge::switchingFolderDuringProvisionalDropsTheOldNames()
+{
+    QTemporaryDir big;
+    QTemporaryDir small;
+    QVERIFY(big.isValid());
+    QVERIFY(small.isValid());
+    QVERIFY(createManyFiles(big.path(), 5000));
+    QVERIFY(writeOne(QDir(small.path()).filePath(QStringLiteral("only.txt"))));
+
+    DirModel model;
+    model.setUri(localUri(big.path()));
+    // Leave before the big folder has reported anything.
+    model.setUri(localUri(small.path()));
+
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 1, 30000);
+    QTest::qWait(300);
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(model.index(0, 0).data(Qt::DisplayRole).toString(), QStringLiteral("only.txt"));
+    QVERIFY(!model.isProvisional());
+    QVERIFY(model.lastError().isEmpty());
+}
+
+void TestListingEdge::refreshAfterDeleteDropsTheRemovedRow()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 3000));
+
+    DirModel model;
+    QSignalSpy loaded(&model, &DirModel::loaded);
+    model.setUri(localUri(folder.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(loaded.count() >= 2 && model.rowCount() == 3000, 60000);
+
+    const QString removed = QStringLiteral("file_02000.dat");
+    QVERIFY(QFile::remove(QDir(folder.path()).filePath(removed)));
+    model.refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 2999, 60000);
+
+    // No row from the scan that ran before the delete may survive the reload.
+    for (int row = 0; row < model.rowCount(); ++row)
+        QVERIFY(model.index(row, 0).data(Qt::DisplayRole).toString() != removed);
+}
+
+void TestListingEdge::symlinkLoopsDoNotHangListing()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QDir dir(folder.path());
+    QVERIFY(writeOne(dir.filePath(QStringLiteral("real.txt"))));
+    if (!QFile::link(dir.filePath(QStringLiteral(".")), dir.filePath(QStringLiteral("self")))
+        || !QFile::link(dir.filePath(QStringLiteral("..")), dir.filePath(QStringLiteral("up")))) {
+        QSKIP("this machine cannot make symbolic links");
+    }
+    if (!QFileInfo(dir.filePath(QStringLiteral("self"))).isSymLink())
+        QSKIP("this platform makes shortcuts instead of symbolic links");
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    // A listing is not recursive, so a link back to its own folder is one row,
+    // never a walk: this must settle, not hang.
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 3, 10000);
+    const DirModel::EntryCounts counts = model.visibleCounts();
+    QCOMPARE(counts.symlinks, 2);
+    QCOMPARE(counts.files, 1);
+}
+
+void TestListingEdge::veryLongNameIsListed()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    // 180 characters plus the suffix: well inside the 255-byte limit of every
+    // supported filesystem and inside a Windows path with the temporary folder.
+    const QString name = QString(180, QLatin1Char('n')) + QStringLiteral(".txt");
+    QVERIFY(writeOne(QDir(folder.path()).filePath(name)));
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 1, 10000);
+    QCOMPARE(model.index(0, 0).data(Qt::DisplayRole).toString(), name);
+
+    model.setFilter(name.left(50));
+    QCOMPARE(model.rowCount(), 1);
+    model.setSort(SortState::TypeColumn, Qt::AscendingOrder);
+    QCOMPARE(model.rowCount(), 1);
+}
+
+void TestListingEdge::refreshIntoAnUnreadableFolderClearsTheRows()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 3000));
+
+    DirModel model;
+    QSignalSpy loaded(&model, &DirModel::loaded);
+    model.setUri(localUri(folder.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(loaded.count() >= 2 && model.rowCount() == 3000, 60000);
+
+    QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    const bool readable
+        = !QDir(folder.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
+    if (readable) {
+        QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::ReadOwner
+                                                      | QFileDevice::WriteOwner
+                                                      | QFileDevice::ExeOwner));
+        QSKIP("this filesystem ignores the mode bits, so an unreadable folder cannot be made");
+    }
+
+    // The rows are on screen; the reload must report the failure and drop them
+    // rather than leave a stale listing of a folder that cannot be read.
+    QSignalSpy failed(&model, &DirModel::loadFailed);
+    model.refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(failed.count() >= 1, 30000);
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 0, 10000);
+    QVERIFY(!model.lastError().isEmpty());
+    QVERIFY(!model.isProvisional());
+
+    QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::ReadOwner
+                                                  | QFileDevice::WriteOwner
+                                                  | QFileDevice::ExeOwner));
 }
 
 QTEST_GUILESS_MAIN(TestListingEdge)

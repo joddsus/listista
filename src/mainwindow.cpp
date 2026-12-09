@@ -833,7 +833,12 @@ void MainWindow::navigateInto(Panel *panel)
         return;
 
     const QString uri = index.data(DirModel::UriRole).toString();
-    const bool isDir = index.data(DirModel::IsDirRole).toBool();
+    bool isDir = index.data(DirModel::IsDirRole).toBool();
+    // The kind of a row can be unknown for a moment: a very large folder paints
+    // its names before their metadata arrives. A local entry's kind is one stat
+    // away, so open the folder here instead of handing it to another program.
+    if (Vfs::isLocal(uri))
+        isDir = QFileInfo(Vfs::localPathOf(uri)).isDir();
 
     if (isDir) {
         panel->setUri(uri);

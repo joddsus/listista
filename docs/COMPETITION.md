@@ -136,6 +136,29 @@ before, once per load, in exchange for the order every other manager shows.
 Names without digits take a fast path that is a plain case-insensitive
 compare; the extra time is the digit scan that decides which path to take.
 
+### First rows of a very large folder
+
+A folder of 100,000 entries took 1.2-2.4 s to show anything, because the whole
+listing waited for a stat of every entry. A local folder with 2,000 or more
+names now publishes the names from one readdir pass first, and the full listing
+replaces them when the metadata is ready. The order, sizes and kinds of the
+settled listing are unchanged: the provisional rows are only an early paint.
+
+Measured on this machine (Release build, tmpfs folder,
+`LISTISTA_LOG_LOAD_MS=1 LISTISTA_LOG_PAINT=1 listista --path <folder>
+--screenshot out.png`, three paired runs, first row painted, ms from process
+start):
+
+| Entries | before | after | full listing (before → after) |
+| --- | --- | --- | --- |
+| 100,000 | 1999 (1725-2408) | 110 (105-114) | 1942 (1688-2337) → 1961 (1688-2123) |
+| 500,000 | 7921 (7677-9368) | 362 (358-419) | 7615 (7615-9296) → 8537 (8537-9490) |
+
+The extra readdir pass costs a few hundred milliseconds before the settled
+listing at 500,000 entries; the first row arrives about 20 times sooner.
+There is no provisional pass for a folder under 2,000 entries, so ordinary
+folders paint exactly as before.
+
 ### First listing of a big folder
 
 Every panel used to list its folder twice: once for the visible list and once
@@ -164,8 +187,9 @@ N-row folder cost K lookups instead of K×N.
 
 The claim "as fast as the competition" needs numbers we do not have yet:
 
-- cold and warm listing of 10k, 100k and 1M entry folders (10k and 100k are
-  now measured on tmpfs: see "First listing of a big folder");
+- cold and warm listing of 1M entry folders (10k, 100k and 500k are measured
+  on tmpfs: see "First listing of a big folder" and "First rows of a very
+  large folder");
 - listing over a slow network share;
 - copy throughput against `cp -r` on the same files;
 - startup to first painted row;

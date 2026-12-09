@@ -117,6 +117,12 @@ Panel::Panel(QWidget *parent)
             restorePendingState();
         updateStatus();
     });
+    connect(m_model, &DirModel::provisionalLoaded, this, [this](const QString &, int) {
+        // The names are rows: an empty-state label left over from the load or
+        // the previous folder must not sit on top of them.
+        updateEmptyState();
+        updateStatus();
+    });
     connect(m_model, &DirModel::loadFailed, this, [this](const QString &error) {
         m_status->setText(error);
     });
@@ -845,6 +851,17 @@ void Panel::updateStatus()
     const DirModel::EntryCounts counts = visible ? visible->visibleCounts()
                                                  : DirModel::EntryCounts();
     const SelectionSummary selection = SelectionSummary::of(selectedEntries());
+
+    // A large folder paints its names before their sizes and kinds are known.
+    // Saying how many names are on screen is true; counting them as files, or
+    // as the previous folder's rows, would not be.
+    if (visible && visible->isProvisional()) {
+        m_status->setText(tr("Listing %1 names…  ·  %2")
+                              .arg(itemCount(counts.total),
+                                   SortState::indicator(
+                                       {m_model->sortColumn(), m_model->sortOrder()})));
+        return;
+    }
 
     QStringList parts;
     parts << itemCount(counts.total)

@@ -81,6 +81,33 @@ jobs:
           if-no-files-found: error
           path: build/*.tar.gz
 
+  freebsd:
+    name: FreeBSD (freebsd-vm)
+    runs-on: ubuntu-latest
+    # A VM boot plus pkg install plus a full build and the suite. The package
+    # step is included because the BSD edition only ever promised a .tar.gz:
+    # producing it here proves the install rules work off Linux too.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure, build, test and package in FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: '14.5'
+          usesh: true
+          prepare: |
+            set -e
+            env ASSUME_ALWAYS_YES=yes pkg install -y cmake ninja qt6-base libarchive curl
+          run: |
+            set -e
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DLISTISTA_BUILD_TESTS=ON
+            cmake --build build --parallel
+            env QT_QPA_PLATFORM=offscreen ctest --test-dir build \
+              --output-on-failure --timeout 120
+            cmake --build build --target package
+            ls -l build/*.tar.gz
+
   windows:
     name: Windows (windows-latest, MSYS2/MinGW-w64)
     runs-on: windows-latest

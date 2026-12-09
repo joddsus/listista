@@ -58,8 +58,8 @@ See also:
   step for `test_atomicfile`, which suggests that test is known to be
   fragile there. The vcpkg/MSVC path is written in the README but has never
   been built.
-- **FreeBSD, OpenBSD and NetBSD.** The Unix install rules are portable and
-  the source compiles for the macOS target, but no BSD build has run. A
+- **OpenBSD and NetBSD.** The Unix install rules are portable and the source
+  compiles for the macOS target, but no build has run on either. A
   FreeBSD configure on a Linux machine fails because no FreeBSD Qt is
   installed.
 - **Interactive GUI.** There is no display in the verification environment

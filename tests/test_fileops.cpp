@@ -8,6 +8,12 @@
 #include <sys/types.h>
 #endif
 
+#if defined(__linux__)
+#include <sys/xattr.h>
+#elif defined(__FreeBSD__)
+#include <sys/extattr.h>
+#endif
+
 #include "fileops.h"
 #include "testplatform.h"
 #include "treesnapshot.h"
@@ -38,6 +44,7 @@ private slots:
     void restoreOnlyTheMatchingTrashEntry();
     void copyRecreatesPipeWithoutOpeningIt();
     void copyAsksBeforeReplacingDanglingSymlink();
+    void copyKeepsUserExtendedAttributes();
 };
 
 namespace {
@@ -63,6 +70,38 @@ private:
     QByteArray m_previous;
     bool m_hadPrevious = false;
 };
+
+#if defined(__linux__) || defined(__FreeBSD__)
+// The platform's own user-attribute calls. The test asks the filesystem
+// directly, so it checks what the copy really left behind instead of trusting
+// the same helpers FileOps uses.
+bool setUserAttribute(const QString &path, const QByteArray &name, const QByteArray &value)
+{
+#if defined(__linux__)
+    return ::setxattr(QFile::encodeName(path).constData(), name.constData(),
+                      value.constData(), size_t(value.size()), 0)
+        == 0;
+#else
+    return ::extattr_set_file(QFile::encodeName(path).constData(), EXTATTR_NAMESPACE_USER,
+                              name.constData(), value.constData(), size_t(value.size()))
+        == int(value.size());
+#endif
+}
+
+QByteArray userAttribute(const QString &path, const QByteArray &name)
+{
+    char buffer[256];
+#if defined(__linux__)
+    const ssize_t size = ::getxattr(QFile::encodeName(path).constData(), name.constData(),
+                                    buffer, sizeof buffer);
+#else
+    const ssize_t size = ::extattr_get_file(QFile::encodeName(path).constData(),
+                                            EXTATTR_NAMESPACE_USER, name.constData(),
+                                            buffer, sizeof buffer);
+#endif
+    return size < 0 ? QByteArray() : QByteArray(buffer, int(size));
+}
+#endif
 
 } // namespace
 
@@ -739,6 +778,40 @@ void TestFileOps::copyAsksBeforeReplacingDanglingSymlink()
     QCOMPARE(asked, 2);
     QCOMPARE(result.itemsSkipped, 1);
     QVERIFY(QFileInfo(link).isSymLink());
+}
+
+void TestFileOps::copyKeepsUserExtendedAttributes()
+{
+#if defined(__linux__) || defined(__FreeBSD__)
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    const QString source = tmp.path() + QStringLiteral("/source.txt");
+    writeFile(source, QByteArray("data"));
+    const QByteArray name("listista.test");
+    const QByteArray value("kept");
+    if (!setUserAttribute(source, name, value))
+        QSKIP("This filesystem does not store user extended attributes.");
+    QCOMPARE(userAttribute(source, name), value);
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    const QString target = targetDir + QStringLiteral("/source.txt");
+    QVERIFY(QFileInfo::exists(target));
+    // The attribute is metadata a copy is expected to keep, and losing it
+    // silently was the BSD gap this test exists for.
+    QCOMPARE(userAttribute(target, name), value);
+    QVERIFY2(!result.notes.contains(QStringLiteral("Extended attributes are not copied")),
+             "a system with user attributes must not claim they were skipped");
+#else
+    QSKIP("User extended attributes are not available on this platform.");
+#endif
 }
 
 QTEST_MAIN(TestFileOps)

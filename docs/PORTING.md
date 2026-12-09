@@ -99,20 +99,25 @@ working branch/tag, not the default branch.
 1. Linux, Qt 6: implemented and verified (Ubuntu 24.04 amd64, Qt 6.4.2). The
    `.deb` and the `.tar.gz` install `bin/listista`, the desktop entry and
    every hicolor and pixmap icon the entry names.
-2. FreeBSD, OpenBSD and NetBSD, Qt 6: portable source. The Unix install rules
-   produce the same payload as on Linux; no BSD build has been run, and a
-   FreeBSD configure on a Linux machine fails because no FreeBSD Qt package
-   is installed there.
-3. macOS, Qt 6: portable source. The CMake project builds a `Listista.app`
+2. FreeBSD, Qt 6: verified. `.github/workflows/build.yml` runs a FreeBSD 14.5
+   virtual machine, installs Qt 6, libarchive and libcurl from packages,
+   configures, builds, runs every CTest program and produces the `.tar.gz`.
+   User-defined extended attributes are preserved on a copy or move there
+   (`src/fileops.cpp` uses the FreeBSD `extattr_*` API, with a test that reads
+   the attribute back from the copy on both Linux and FreeBSD).
+3. OpenBSD and NetBSD, Qt 6: portable source, no build run. Neither has the
+   attribute API the copy uses, so a copy there reports once per job that
+   extended attributes are not copied instead of losing them silently.
+4. macOS, Qt 6: portable source. The CMake project builds a `Listista.app`
    bundle with `Info.plist`, `Listista.icns`, LICENSE and README; no macOS
    build or CTest run has been verified, and a Darwin configure on a Linux
    machine fails because there is no macOS compiler or SDK.
-4. Windows, Qt 6 (MinGW-w64): cross-built for x86_64-windows-gnu and started
+5. Windows, Qt 6 (MinGW-w64): cross-built for x86_64-windows-gnu and started
    under Wine, where it keeps running and creates a top-level `Listista`
    window. The `.zip` carries `bin/listista.exe` (with its icon resource),
    `listista.ico`, LICENSE and README. The CTest suite has not been run on
    Windows.
-5. Haiku: not a Listista target. Listi is the native Haiku application.
+6. Haiku: not a Listista target. Listi is the native Haiku application.
 
 The shared product name does not imply that every platform edition is equally
 mature. State what has actually been built and checked.

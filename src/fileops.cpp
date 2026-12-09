@@ -26,6 +26,10 @@
 #include <sys/xattr.h>
 #endif
 
+#if defined(Q_OS_FREEBSD)
+#include <sys/extattr.h>
+#endif
+
 #if defined(Q_OS_UNIX)
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -33,13 +37,41 @@
 
 // Linux gives every extended-attribute call an l* spelling that does not follow
 // a symlink; macOS has no l* functions and takes XATTR_NOFOLLOW as an option
-// with an extra position argument instead. Windows has no such namespace at
-// all, so the attribute list stays empty and nothing is copied there.
+// with an extra position argument instead. FreeBSD has a namespace-based API,
+// and its user namespace is where the "user.*" names live. Windows has no such
+// namespace at all, so the attribute list stays empty and nothing is copied
+// there.
 #if defined(Q_OS_LINUX)
 #define LISTISTA_XATTR_LINUX 1
 #elif defined(Q_OS_MACOS)
 #define LISTISTA_XATTR_MACOS 1
+#elif defined(Q_OS_FREEBSD)
+#define LISTISTA_XATTR_EXTATTR 1
 #endif
+
+// Does this system let a copy read and write user-defined extended attributes?
+// A system that does not cannot preserve them, and cannot even tell whether the
+// source had any, so its jobs say that once instead of leaving the loss silent.
+#if defined(LISTISTA_XATTR_LINUX) || defined(LISTISTA_XATTR_MACOS) \
+    || defined(LISTISTA_XATTR_EXTATTR)
+constexpr bool kXattrsSupported = true;
+#else
+constexpr bool kXattrsSupported = false;
+#endif
+
+// One note per job where the platform has no user-attribute API. Only Unix is
+// named: Windows has no "user.*" namespace to lose, and its own file
+// attributes are set with the permissions a copy already carries over.
+void noteMissingXattrSupport(FileOps::Result &result)
+{
+#if defined(Q_OS_UNIX) && !kXattrsSupported
+    const QString note = QObject::tr("Extended attributes are not copied on this system.");
+    if (!result.notes.contains(note))
+        result.notes.append(note);
+#else
+    Q_UNUSED(result)
+#endif
+}
 
 namespace {
 
@@ -163,6 +195,48 @@ QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
     // (com.apple.*) and belong to the system, so nothing is copied and the
     // list does not need to be read at all.
     Q_UNUSED(path)
+#elif defined(LISTISTA_XATTR_EXTATTR)
+    // FreeBSD lists the names in the user namespace as length-prefixed strings
+    // without the namespace prefix. The "user." prefix is added here so a
+    // stored name is the same one Linux reports, and the metadata comparison
+    // compares like with like on every platform.
+    const QByteArray native = QFile::encodeName(path);
+    const ssize_t size = ::extattr_list_link(native.constData(), EXTATTR_NAMESPACE_USER,
+                                            nullptr, 0);
+    if (size <= 0)
+        return result;
+
+    QByteArray names;
+    names.resize(int(size));
+    const ssize_t read = ::extattr_list_link(native.constData(), EXTATTR_NAMESPACE_USER,
+                                             names.data(), size_t(size));
+    if (read <= 0)
+        return result;
+
+    int offset = 0;
+    while (offset < read) {
+        const int length = static_cast<unsigned char>(names.at(offset));
+        ++offset;
+        if (length <= 0 || offset + length > read)
+            break;
+        const QByteArray name = names.mid(offset, length);
+        offset += length;
+
+        const ssize_t valueSize = ::extattr_get_link(native.constData(),
+                                                    EXTATTR_NAMESPACE_USER,
+                                                    name.constData(), nullptr, 0);
+        if (valueSize < 0)
+            continue;
+        QByteArray value;
+        value.resize(int(valueSize));
+        if (valueSize > 0
+            && ::extattr_get_link(native.constData(), EXTATTR_NAMESPACE_USER,
+                                  name.constData(), value.data(), size_t(valueSize))
+                   != valueSize) {
+            continue;
+        }
+        result.append(qMakePair(QByteArray("user.") + name, value));
+    }
 #else
     Q_UNUSED(path)
 #endif
@@ -192,6 +266,15 @@ void applyMetadata(const QString &path, const FileMetadata &metadata)
         ::setxattr(QFile::encodeName(path).constData(), attribute.first.constData(),
                    attribute.second.constData(), size_t(attribute.second.size()), 0,
                    XATTR_NOFOLLOW);
+#elif defined(LISTISTA_XATTR_EXTATTR)
+        // The namespace argument carries the "user." part on FreeBSD, so the
+        // platform-neutral stored name has to lose it here.
+        if (attribute.first.startsWith("user.")) {
+            const QByteArray bare = attribute.first.mid(5);
+            ::extattr_set_link(QFile::encodeName(path).constData(), EXTATTR_NAMESPACE_USER,
+                               bare.constData(), attribute.second.constData(),
+                               size_t(attribute.second.size()));
+        }
 #endif
     }
 
@@ -924,6 +1007,10 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
     result.error = error ? *error : QString();
     if (result.itemsTotal == 0)
         result.itemsTotal = result.itemsCopied + result.failed.size();
+    // A copy on a system without user attributes cannot keep them; say so once
+    // in the job result, and never in a dry run, which writes nothing.
+    if (!wrapped.planned)
+        noteMissingXattrSupport(result);
     return result;
 }
 
@@ -1446,6 +1533,10 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
     result.error = error ? *error : QString();
     if (result.itemsTotal == 0)
         result.itemsTotal = result.itemsCopied + result.failed.size();
+    // Same note as the path-based job: a local copy on this system lost any
+    // user attributes the source had, and the result must not imply otherwise.
+    if (!wrapped.planned)
+        noteMissingXattrSupport(result);
     return result;
 }
 

@@ -39,10 +39,9 @@ also compiles for the macOS (arm64-apple-macos) and Windows
 (x86_64-windows-gnu, MinGW-w64) targets on a Linux machine, so the
 platform-specific code paths are exercised by a real compiler; see
 `tools/check-cross-compile.sh`. The Windows edition was also cross-built and
-started under Wine on that machine. A full CMake configure/build/CTest run on
-macOS and Windows still needs one of those machines (or the
-`.github/workflows/build.yml` job, which requires a token with the
-`workflow` scope to push).
+started under Wine on that machine. The macOS, Windows and FreeBSD jobs in
+`.github/workflows/build.yml` now run a full configure, build, CTest and
+package on those systems; FreeBSD runs inside a FreeBSD 14.5 virtual machine.
 
 Every platform package installs the program together with the icon and the
 launcher that desktop reads, so no payload path points at a missing file.
@@ -50,9 +49,10 @@ launcher that desktop reads, so no payload path points at a missing file.
 | Platform | Package payload | Status |
 | --- | --- | --- |
 | Linux | `.deb` and `.tar.gz`: `bin/listista`, `applications/listista.desktop`, every hicolor PNG (16–256) and the scalable SVG plus `pixmaps` the entry names | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
-| FreeBSD, OpenBSD and NetBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Portable Qt source; no BSD build has been run |
+| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 69 test programs and the package |
+| OpenBSD, NetBSD | `.tar.gz`: the same Unix install tree as Linux | Portable Qt source; no build has been run on either |
 | macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | All sources and tests compile for arm64-apple-macos; no macOS build or CTest run has been verified |
-| Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine, where it keeps running and creates a top-level `Listista` window; CTest still needs a Windows machine |
+| Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; the CI job now also configures, builds, tests and packages on a real Windows runner |
 | Haiku | none | Not a Listista target; Listi is the native Haiku application |
 
 The current development build has 69 passing off-screen test programs covering

@@ -2,6 +2,28 @@
 
 Last updated: 2026-12-08.
 
+## FreeBSD verification (8 December 2026)
+
+- [x] **The BSD edition is measured, not promised.** A new job in
+  `.github/workflows/build.yml` boots a FreeBSD 14.5 virtual machine, installs
+  Qt 6, libarchive and libcurl from packages, configures, builds, runs the
+  whole CTest suite and produces the `.tar.gz`. The other three jobs stay as
+  they were.
+
+- [x] **A BSD copy keeps `user.*` extended attributes.** `src/fileops.cpp`
+  had attribute support only for Linux (`llistxattr` and friends) and macOS,
+  so on FreeBSD every copy and move dropped them without a word. It now uses
+  the FreeBSD `extattr_*` API, whose user namespace is where the `user.*`
+  names live; the stored name keeps the `user.` prefix so the metadata
+  comparison compares the same names on every platform. Covered by
+  `test_fileops::copyKeepsUserExtendedAttributes`, which writes an attribute,
+  copies the file and reads the attribute back from the copy (Linux and
+  FreeBSD).
+
+- [x] A Unix system with no user-attribute API (OpenBSD, NetBSD) cannot keep
+  them or even tell whether there were any, so a local copy job now adds one
+  note saying that, instead of reporting metadata as if it matched.
+
 ## Recently modified (8 December 2026)
 
 - [x] **Recently modified** closes the first item of Listi's December 6

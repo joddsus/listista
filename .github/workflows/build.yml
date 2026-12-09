@@ -84,10 +84,12 @@ jobs:
   freebsd:
     name: FreeBSD (freebsd-vm)
     runs-on: ubuntu-latest
-    # A VM boot plus pkg install plus a full build and the suite. The package
-    # step is included because the BSD edition only ever promised a .tar.gz:
-    # producing it here proves the install rules work off Linux too.
-    timeout-minutes: 45
+    # A VM boot plus pkg install plus a full build and the suite. The first run
+    # took 34 minutes for the build and the suite alone, so the ceiling leaves
+    # room for a slower runner. The package step is included because the BSD
+    # edition only ever promised a .tar.gz: producing it here proves the
+    # install rules work off Linux too.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Configure, build, test and package in FreeBSD

@@ -20,6 +20,14 @@ Last updated: 2026-12-08.
   copies the file and reads the attribute back from the copy (Linux and
   FreeBSD).
 
+- [x] The first FreeBSD run built everything and ran all 69 programs, then
+  failed two settings-safety cases for a test-environment reason: the CI VM
+  runs as root, and root writes a mode-000 file whatever the mode says. Both
+  cases now ask the object itself whether the restriction took effect and skip
+  with that reason when it did not, the same way the folder-compare and window
+  suites already handle a privileged user. The Linux job, which runs as an
+  ordinary user, still proves both refusals.
+
 - [x] A Unix system with no user-attribute API (OpenBSD, NetBSD) cannot keep
   them or even tell whether there were any, so a local copy job now adds one
   note saying that, instead of reporting metadata as if it matched.

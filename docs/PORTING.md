@@ -104,7 +104,10 @@ working branch/tag, not the default branch.
    configures, builds, runs every CTest program and produces the `.tar.gz`.
    User-defined extended attributes are preserved on a copy or move there
    (`src/fileops.cpp` uses the FreeBSD `extattr_*` API, with a test that reads
-   the attribute back from the copy on both Linux and FreeBSD).
+   the attribute back from the copy on both Linux and FreeBSD). The VM runs as
+   root, so two settings-safety cases ask to be skipped there: root writes a
+   mode-000 file anyway, and the Linux job covers those refusals as an ordinary
+   user.
 3. OpenBSD and NetBSD, Qt 6: portable source, no build run. Neither has the
    attribute API the copy uses, so a copy there reports once per job that
    extended attributes are not copied instead of losing them silently.

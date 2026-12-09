@@ -99,6 +99,13 @@ void TestSettingsSafety::refusesUnreadableFile()
     file.write("existing=1\n");
     file.close();
     QFile::setPermissions(path, QFile::Permissions());
+    // A privileged user reads and writes a mode-000 file anyway, so the write
+    // would succeed for a reason the product has nothing to do with.
+    if (QFileInfo(path).isReadable() || QFileInfo(path).isWritable()) {
+        QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
+        QSKIP("This user can still read and write a mode-000 file (running as root), so the "
+              "refusal cannot be shown here.");
+    }
 
     QMap<QString, QVariant> values;
     values.insert(QStringLiteral("x"), 1);
@@ -213,6 +220,16 @@ void TestSettingsSafety::unwritableDirectoryFails()
     const QString sub = dir.filePath(QStringLiteral("readonly"));
     QVERIFY(QDir().mkdir(sub));
     QFile::setPermissions(sub, QFile::ReadOwner | QFile::ExeOwner);
+    // Ask the folder itself whether it refuses a new file, because a privileged
+    // user writes into it whatever the mode says.
+    QFile probe(QDir(sub).filePath(QStringLiteral(".write-probe")));
+    if (probe.open(QIODevice::WriteOnly)) {
+        probe.close();
+        probe.remove();
+        QFile::setPermissions(sub, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QSKIP("This user can still write in a read-only folder (running as root), so the "
+              "failure cannot be shown here.");
+    }
 
     const QString path = QDir(sub).filePath(QStringLiteral("settings.ini"));
     QMap<QString, QVariant> values;

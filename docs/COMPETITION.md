@@ -136,6 +136,24 @@ before, once per load, in exchange for the order every other manager shows.
 Names without digits take a fast path that is a plain case-insensitive
 compare; the extra time is the digit scan that decides which path to take.
 
+### First listing of a big folder
+
+Every panel used to list its folder twice: once for the visible list and once
+for a Miller column stack that was not on screen. The hidden stack was fed by
+`Panel::navigateTo()` on every navigation, so the wait was paid on startup and
+on every folder change. Measured on this machine (Release build, tmpfs folder,
+`LISTISTA_LOG_LOAD_MS=1 listista --path <folder>`, best of three):
+
+| Entries | before (two listings) | after (one listing) | change |
+| --- | --- | --- | --- |
+| 20,000 | 469–538 ms | 271–286 ms | about 45% less |
+| 100,000 | 2052–2528 ms | 1221–1388 ms | about 40% less |
+
+The column stack is now fed when it is shown (`setMillerView()` reads the
+panel's URI), which also means a panel in the icon or details view does no
+work for a view nobody is looking at. Sorting is not the cost: the name pass
+is 21–29 ms for 20,000 rows and 122–161 ms for 100,000.
+
 ### Thumbnail arrival
 
 A remote or archive thumbnail arriving used to walk the whole listing to find
@@ -146,7 +164,8 @@ N-row folder cost K lookups instead of K×N.
 
 The claim "as fast as the competition" needs numbers we do not have yet:
 
-- cold and warm listing of 10k, 100k and 1M entry folders;
+- cold and warm listing of 10k, 100k and 1M entry folders (10k and 100k are
+  now measured on tmpfs: see "First listing of a big folder");
 - listing over a slow network share;
 - copy throughput against `cp -r` on the same files;
 - startup to first painted row;

@@ -247,7 +247,12 @@ void Panel::navigateTo(const QString &uri, const ListingState *restore)
 
     m_model->setUri(uri);
     updateWatchPath();
-    if (m_miller && !m_syncingMiller)
+    // Only a visible column stack is kept in step. A hidden one is brought up
+    // to date by setMillerView(), which reads this panel's URI when the stack
+    // is shown. Doing it here made every panel scan its folder twice: once for
+    // the visible list and once for a Miller column stack nobody was looking
+    // at, which doubled the wait on a folder with thousands of entries.
+    if (m_miller && !m_syncingMiller && millerView())
         m_miller->setRootUri(uri);
 
     // A folder whose view was remembered opens that way. Descending inside

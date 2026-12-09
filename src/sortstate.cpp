@@ -139,6 +139,20 @@ bool isValidColumn(int column)
     return column >= NameColumn && column < ColumnCount;
 }
 
+QString typeKey(const QString &name)
+{
+    const int dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot <= 0 || dot == name.size() - 1)
+        return QString();
+    return name.mid(dot + 1).toCaseFolded();
+}
+
+int compareTypes(const QString &a, const QString &b)
+{
+    const int compared = QString::compare(typeKey(a), typeKey(b), Qt::CaseSensitive);
+    return compared < 0 ? -1 : (compared > 0 ? 1 : 0);
+}
+
 int columnFromName(const QString &name)
 {
     const QString key = normalized(name);
@@ -149,6 +163,9 @@ int columnFromName(const QString &name)
     if (key == QLatin1String("modified") || key == QLatin1String("date")
         || key == QLatin1String("mtime"))
         return DateColumn;
+    if (key == QLatin1String("type") || key == QLatin1String("kind")
+        || key == QLatin1String("extension") || key == QLatin1String("ext"))
+        return TypeColumn;
     return -1;
 }
 
@@ -159,6 +176,8 @@ QString name(int column)
         return QStringLiteral("size");
     case DateColumn:
         return QStringLiteral("modified");
+    case TypeColumn:
+        return QStringLiteral("type");
     case NameColumn:
     default:
         return QStringLiteral("name");
@@ -221,6 +240,8 @@ QString title(int column)
         return translated("size");
     case DateColumn:
         return translated("modified");
+    case TypeColumn:
+        return translated("type");
     case NameColumn:
     default:
         return translated("name");

@@ -86,6 +86,7 @@ private slots:
     void panelKeepsTheSelectionAndCurrentFileAcrossASort();
     void gridModesSortToo();
     void filterResetsBeforeTheRowsChange();
+    void sortsByTypeGroupAndKeepsFoldersFirst();
 
 private:
     QTemporaryDir m_config;
@@ -273,6 +274,37 @@ void TestSorting::filterResetsBeforeTheRowsChange()
     QCOMPARE(rowsWhenReset, 3);
     QCOMPARE(model.rowCount(), 1);
     QCOMPARE(names(model), QStringList({QStringLiteral("a.txt")}));
+}
+
+void TestSorting::sortsByTypeGroupAndKeepsFoldersFirst()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QDir dir(folder.path());
+    for (const char *name : {"b.jig", "a.txt", "c.txt", "noext", "d.TXT", "e.tar.gz"}) {
+        QFile file(dir.filePath(QString::fromLatin1(name)));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x");
+    }
+    QVERIFY(dir.mkdir(QStringLiteral("folder")));
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 7, 10000);
+
+    // Folders first, then the extensionless name, then each group by its
+    // case-folded last suffix: .gz, .jig, .txt. Descending reverses the groups
+    // but keeps every group in name order, the way the other managers do.
+    model.setSort(SortState::TypeColumn, Qt::AscendingOrder);
+    QCOMPARE(names(model), QStringList({QStringLiteral("folder"), QStringLiteral("noext"),
+                                        QStringLiteral("e.tar.gz"), QStringLiteral("b.jig"),
+                                        QStringLiteral("a.txt"), QStringLiteral("c.txt"),
+                                        QStringLiteral("d.TXT")}));
+    model.setSort(SortState::TypeColumn, Qt::DescendingOrder);
+    QCOMPARE(names(model), QStringList({QStringLiteral("folder"), QStringLiteral("a.txt"),
+                                        QStringLiteral("c.txt"), QStringLiteral("d.TXT"),
+                                        QStringLiteral("b.jig"), QStringLiteral("e.tar.gz"),
+                                        QStringLiteral("noext")}));
 }
 
 QTEST_MAIN(TestSorting)

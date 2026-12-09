@@ -121,8 +121,12 @@ int main(int argc, char *argv[])
     // Headless verification hook: render one frame to PNG and exit, so the UI
     // can be inspected without a compositor.
     if (!screenshotPath.isEmpty()) {
+        // The variable has to be read before `ok` decides anything: the old
+        // form tested `ok` first, which is false on entry, so the delay was
+        // always 200 ms and a slow folder was captured before it had loaded.
         bool ok = false;
-        const int delay = ok ? qMax(100, qEnvironmentVariableIntValue("LISTER_SCREENSHOT_DELAY", &ok)) : 200;
+        const int requested = qEnvironmentVariableIntValue("LISTER_SCREENSHOT_DELAY", &ok);
+        const int delay = ok ? qMax(100, requested) : 200;
         // Verification hook: a command id can be run before the capture, so a
         // menu command is demonstrable against the real binary without a
         // compositor or a pointer. Only active together with --screenshot.

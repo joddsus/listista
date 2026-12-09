@@ -81,6 +81,7 @@ private slots:
     void startupAppliesTheSavedSort();
     void commandsSortBothPanelsInEveryView();
     void commandsAreInTheViewMenu();
+    void sortByTypeIsACommand();
     void savedSortSurvivesARestart();
 
 private:
@@ -177,14 +178,19 @@ void TestSortCommands::commandsSortBothPanelsInEveryView()
     QTRY_VERIFY_WITH_TIMEOUT(!miller->findChildren<DirModel *>().isEmpty(), 10000);
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("view.sortSize"), context));
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("view.sortDescending"), context));
+    // The column stack builds its models when it is shown, so the root column
+    // arrives asynchronously: wait for the one holding this folder's rows
+    // instead of assuming it was scanned while the stack was hidden.
     DirModel *rootColumn = nullptr;
-    for (DirModel *model : miller->findChildren<DirModel *>()) {
-        if (model->rowCount() == 3) {
-            rootColumn = model;
-            break;
+    QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+        for (DirModel *model : miller->findChildren<DirModel *>()) {
+            if (model->rowCount() == 3) {
+                rootColumn = model;
+                return true;
+            }
         }
-    }
-    QVERIFY(rootColumn);
+        return false;
+    })(), 10000);
     QTRY_COMPARE(names(rootColumn), QStringList({"b.txt", "c.txt", "a.txt"}));
     window.close();
 }
@@ -195,6 +201,7 @@ void TestSortCommands::commandsAreInTheViewMenu()
     QVERIFY(menuHas(window, QStringLiteral("View"), QStringLiteral("Sort by name")));
     QVERIFY(menuHas(window, QStringLiteral("View"), QStringLiteral("Sort by size")));
     QVERIFY(menuHas(window, QStringLiteral("View"), QStringLiteral("Sort by modified")));
+    QVERIFY(menuHas(window, QStringLiteral("View"), QStringLiteral("Sort by type")));
     QVERIFY(menuHas(window, QStringLiteral("View"), QStringLiteral("Sort ascending")));
     QVERIFY(menuHas(window, QStringLiteral("View"), QStringLiteral("Sort descending")));
 
@@ -226,6 +233,24 @@ void TestSortCommands::savedSortSurvivesARestart()
     QCOMPARE(names(reopened.sourcePanel()->model()), QStringList({"b.txt", "c.txt", "a.txt"}));
     QCOMPARE(reopened.sourcePanel()->sortOrder(), Qt::DescendingOrder);
     reopened.close();
+}
+
+void TestSortCommands::sortByTypeIsACommand()
+{
+    MainWindow window{QString()};
+    QCOMPARE(window.sourcePanel()->sortColumn(), int(SortState::NameColumn));
+
+    // The key is not on the Details header, so the menu and palette command is
+    // the only way to reach it. It must reach both panels, like the others.
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("view.sortType"), context));
+    QCOMPARE(window.sourcePanel()->sortColumn(), int(SortState::TypeColumn));
+    QCOMPARE(window.destPanel()->sortColumn(), int(SortState::TypeColumn));
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("view.sortDescending"), context));
+    QCOMPARE(window.sourcePanel()->sortColumn(), int(SortState::TypeColumn));
+    QCOMPARE(window.sourcePanel()->sortOrder(), Qt::DescendingOrder);
+    QVERIFY(window.sourcePanel()->statusText().contains(QStringLiteral("type")));
+    window.close();
 }
 
 QTEST_MAIN(TestSortCommands)

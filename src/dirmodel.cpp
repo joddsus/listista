@@ -8,7 +8,9 @@
 #include "thumbnails.h"
 #include "vfs.h"
 
+#include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QImage>
 #include <QMimeData>
@@ -21,6 +23,7 @@
 static_assert(int(SortState::NameColumn) == int(DirModel::NameColumn), "sort column mismatch");
 static_assert(int(SortState::SizeColumn) == int(DirModel::SizeColumn), "sort column mismatch");
 static_assert(int(SortState::DateColumn) == int(DirModel::DateColumn), "sort column mismatch");
+static_assert(int(SortState::TypeColumn) == int(DirModel::TypeColumn), "sort column mismatch");
 
 DirModel::DirModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -54,6 +57,7 @@ DirModel::~DirModel()
 {
     m_thread.quit();
     m_thread.wait();
+    delete m_scanClock;
 }
 
 void DirModel::setUri(const QString &uri)
@@ -151,6 +155,11 @@ void DirModel::startScan()
         return;
 
     const quint64 token = ++m_token;
+    if (qEnvironmentVariableIsSet("LISTISTA_LOG_LOAD_MS")) {
+        if (!m_scanClock)
+            m_scanClock = new QElapsedTimer;
+        m_scanClock->start();
+    }
     QMetaObject::invokeMethod(m_worker, "scan", Qt::QueuedConnection, Q_ARG(QString, m_uri),
                               Q_ARG(quint64, token), Q_ARG(bool, m_showHidden),
                               Q_ARG(bool, m_flat));
@@ -170,9 +179,24 @@ void DirModel::applyScan(const QString &uri, quint64 token, const QVector<Entry>
     beginResetModel();
     m_entries = entries;
     m_lastError.clear();
+    QElapsedTimer passClock;
+    passClock.start();
     sortEntries();
+    const qint64 sortMs = passClock.elapsed();
+    passClock.restart();
     rebuildVisible();
+    const qint64 filterMs = passClock.elapsed();
     endResetModel();
+    if (m_scanClock) {
+        // Off unless LISTISTA_LOG_LOAD_MS is set. It separates the wait for the
+        // scan from the two passes the UI thread runs, which is what tells a
+        // slow filesystem apart from a slow model.
+        const qint64 totalMs = m_scanClock->elapsed();
+        qInfo("listista: listed %s: %d rows in %lld ms (wait %lld, sort %lld, filter %lld)",
+              qPrintable(uri), int(m_entries.size()), (long long)totalMs,
+              (long long)(totalMs - sortMs - filterMs), (long long)sortMs,
+              (long long)filterMs);
+    }
     m_loadedUri = uri;
 
     emit loaded(m_entries.size());
@@ -209,30 +233,39 @@ void DirModel::sortEntries()
     const int column = m_sortColumn;
     const Qt::SortOrder order = m_sortOrder;
 
-    const auto keyLess = [column](const Entry &a, const Entry &b) {
+    // One three-way comparison per pair. Asking the key both ways, as this did,
+    // doubled the work of a sort that runs on every load and every key press of
+    // a sort command.
+    const auto compareKeys = [column](const Entry &a, const Entry &b) -> int {
         switch (column) {
         case DirModel::SizeColumn:
-            return a.size < b.size;
+            if (a.size != b.size)
+                return a.size < b.size ? -1 : 1;
+            return 0;
         case DirModel::DateColumn:
-            return a.modified < b.modified;
+            if (a.modified != b.modified)
+                return a.modified < b.modified ? -1 : 1;
+            return 0;
+        case DirModel::TypeColumn:
+            return SortState::compareTypes(a.name, b.name);
         default:
-            return SortState::nameLess(a.name, b.name);
+            return SortState::compareNames(a.name, b.name);
         }
     };
 
-    std::stable_sort(m_entries.begin(), m_entries.end(), [order, keyLess](const Entry &a,
-                                                                         const Entry &b) {
-        if (a.isDir != b.isDir)
-            return a.isDir; // directories always first
+    // Names are unique inside a folder and the comparator is total (equal keys
+    // fall back to the name), so an unstable sort cannot reorder equal rows.
+    std::sort(m_entries.begin(), m_entries.end(),
+              [order, compareKeys](const Entry &a, const Entry &b) {
+                  if (a.isDir != b.isDir)
+                      return a.isDir; // directories always first
 
-        const bool aBefore = keyLess(a, b);
-        const bool bBefore = keyLess(b, a);
+                  const int key = compareKeys(a, b);
+                  if (key == 0) // equal keys: fall back to name order
+                      return SortState::nameLess(a.name, b.name);
 
-        if (aBefore == bBefore) // equal keys: fall back to name order
-            return SortState::nameLess(a.name, b.name);
-
-        return order == Qt::AscendingOrder ? aBefore : bBefore;
-    });
+                  return order == Qt::AscendingOrder ? key < 0 : key > 0;
+              });
 }
 
 void DirModel::rebuildVisible()

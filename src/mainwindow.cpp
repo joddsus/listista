@@ -2019,6 +2019,13 @@ void MainWindow::registerCommands()
                       applySort(SortState::DateColumn, Qt::AscendingOrder);
                   }});
 
+    // Sort by extension group, as Thunar, Dolphin and Nautilus do. It is the
+    // one sort key every competitor had and this one did not.
+    registry.add({QStringLiteral("view.sortType"), tr("Sort by type"), tr("View"),
+                  [this](CommandContext &) {
+                      applySort(SortState::TypeColumn, Qt::AscendingOrder);
+                  }});
+
     registry.add({QStringLiteral("view.sortAscending"), tr("Sort ascending"), tr("View"),
                   [this](CommandContext &) { applySortOrder(Qt::AscendingOrder); }});
 
@@ -6275,8 +6282,15 @@ void MainWindow::restoreSession(const QString &startPath)
     }
 
     // A folder given on the command line still wins over the saved first tab.
-    if (!startPath.isEmpty())
-        session.tabs[0].source = startPath;
+    // It can be a plain path ("..", "/home/ola"), which is not a URI yet: the
+    // usable() check below only understands URIs, so a plain path used to fail
+    // it and the window opened at home instead of the folder that was named.
+    if (!startPath.isEmpty()) {
+        QString start = startPath;
+        if (!VfsUri::parse(start).isValid())
+            start = QUrl::fromLocalFile(QFileInfo(startPath).absoluteFilePath()).toString();
+        session.tabs[0].source = start;
+    }
 
     const bool showHidden = settings.value(QStringLiteral("view/showHidden"), true).toBool();
     m_source->model()->setShowHidden(showHidden);

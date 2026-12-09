@@ -49,13 +49,13 @@ launcher that desktop reads, so no payload path points at a missing file.
 | Platform | Package payload | Status |
 | --- | --- | --- |
 | Linux | `.deb` and `.tar.gz`: `bin/listista`, `applications/listista.desktop`, every hicolor PNG (16–256) and the scalable SVG plus `pixmaps` the entry names | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
-| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 69 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
+| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 70 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
 | OpenBSD, NetBSD | `.tar.gz`: the same Unix install tree as Linux | Portable Qt source; no build has been run on either |
 | macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | All sources and tests compile for arm64-apple-macos; no macOS build or CTest run has been verified |
 | Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; the CI job now also configures, builds, tests and packages on a real Windows runner |
 | Haiku | none | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 69 passing off-screen test programs covering
+The current development build has 70 passing off-screen test programs covering
 the pure modules (RecentFiles (the bounded recently-modified walk), PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
@@ -64,8 +64,10 @@ FolderViews, ListerGrid, SelectionState, SortState, ShellSession, SshAuth,
 PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps, NameSort (the numeric-aware name order),
-DragPayload (the newline-safe drag payload) and ModelFailure (a listing that
-fails to reload empties itself), and others, plus real-window suites
+DragPayload (the newline-safe drag payload), ModelFailure (a listing that
+fails to reload empties itself) and ListingEdge (a 20,000-row folder, Unicode
+and shell-special names, a missing folder, an unreadable one and links to a
+file, a folder and nothing), and others, plus real-window suites
 such as NavigationHistory, StatusCounts, SameFolder, SelectionSummary, TypeSelection,
 GoLocations and ArchiveExtract).
 No widget is clicked in the tests: the newest suite (`test_windowui`)
@@ -205,10 +207,11 @@ before running that test to produce the readable capture.
 
 ## What works today
 
-- Two panels sorted by Name, Size or Modified in either direction. The View
-  menu and palette sort both panels in every view, including the icon grids
-  and Miller columns where there is no column header, and the choice is
-  restored at startup. Async scanning and an empty state when a folder has
+- Two panels sorted by Name, Size, Modified or Type in either direction. Type
+  groups files by their last suffix, case-insensitively, with folders first
+  and names without a suffix before the rest; the View menu and palette sort
+  both panels in every view, including the icon grids and Miller columns where
+  there is no column header, and the choice is restored at startup. Async scanning and an empty state when a folder has
   nothing in it. Open local folders watch the filesystem and reload themselves
   when files appear, change or disappear.
 - Copy, move, new folder, rename, trash (freedesktop trash, created on demand)

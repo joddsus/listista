@@ -20,6 +20,7 @@ private slots:
     void toleratesNamesAndLegacyNumbers();
     void orderNamesRoundTrip();
     void labelsNameTheKeyAndDirection();
+    void typeSortIsNamedSavedAndCompared();
 
 private:
     QTemporaryDir m_config;
@@ -125,6 +126,39 @@ void TestSortState::labelsNameTheKeyAndDirection()
     QVERIFY(SortState::indicator(state).contains(QStringLiteral("↓")));
     QVERIFY(SortState::indicator({SortState::NameColumn, Qt::AscendingOrder})
                 .contains(QStringLiteral("↑")));
+}
+
+void TestSortState::typeSortIsNamedSavedAndCompared()
+{
+    QCOMPARE(SortState::name(SortState::TypeColumn), QStringLiteral("type"));
+    QCOMPARE(SortState::title(SortState::TypeColumn), QStringLiteral("type"));
+    QCOMPARE(SortState::columnFromName(QStringLiteral("type")), int(SortState::TypeColumn));
+    QCOMPARE(SortState::columnFromName(QStringLiteral(" Extension ")), int(SortState::TypeColumn));
+    QVERIFY(SortState::isValidColumn(SortState::TypeColumn));
+    QCOMPARE(SortState::describe({SortState::TypeColumn, Qt::DescendingOrder}),
+             QStringLiteral("type, descending"));
+
+    // The choice survives a restart under its own name, not only as a number.
+    QSettings settings;
+    settings.setValue(QStringLiteral("view/sortColumn"), SortState::name(SortState::TypeColumn));
+    settings.setValue(QStringLiteral("view/sortOrder"),
+                      SortState::orderName(Qt::DescendingOrder));
+    settings.sync();
+    const SortState::State state = SortState::load();
+    QCOMPARE(state.column, int(SortState::TypeColumn));
+    QCOMPARE(state.order, Qt::DescendingOrder);
+
+    // The last suffix, case-folded, without the dot. A hidden name, a name with
+    // no dot and a trailing dot have no type.
+    QCOMPARE(SortState::typeKey(QStringLiteral("photo.JPG")), QStringLiteral("jpg"));
+    QCOMPARE(SortState::typeKey(QStringLiteral("archive.tar.gz")), QStringLiteral("gz"));
+    QCOMPARE(SortState::typeKey(QStringLiteral("README")), QString());
+    QCOMPARE(SortState::typeKey(QStringLiteral(".bashrc")), QString());
+    QCOMPARE(SortState::typeKey(QStringLiteral("trailing.")), QString());
+    QVERIFY(SortState::compareTypes(QStringLiteral("a.png"), QStringLiteral("b.txt")) < 0);
+    QVERIFY(SortState::compareTypes(QStringLiteral("a.txt"), QStringLiteral("b.png")) > 0);
+    QCOMPARE(SortState::compareTypes(QStringLiteral("a.txt"), QStringLiteral("b.TXT")), 0);
+    QVERIFY(SortState::compareTypes(QStringLiteral("a"), QStringLiteral("b.txt")) < 0);
 }
 
 QTEST_MAIN(TestSortState)

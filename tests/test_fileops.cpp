@@ -45,6 +45,9 @@ private slots:
     void copyRecreatesPipeWithoutOpeningIt();
     void copyAsksBeforeReplacingDanglingSymlink();
     void copyKeepsUserExtendedAttributes();
+    void copyMissingSourceReportsFailure();
+    void copyIntoUnwritableTargetReportsFailure();
+    void copyKeepsUnicodeName();
 };
 
 namespace {
@@ -812,6 +815,82 @@ void TestFileOps::copyKeepsUserExtendedAttributes()
 #else
     QSKIP("User extended attributes are not available on this platform.");
 #endif
+}
+
+void TestFileOps::copyMissingSourceReportsFailure()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString gone = tmp.path() + QStringLiteral("/gone.txt");
+    writeFile(gone, QByteArray("gone"));
+    QVERIFY(QFile::remove(gone));
+
+    // A source that vanished between the listing and the copy is a failed item
+    // that says so, not a success and not a crash.
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({gone}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(!result.failed.isEmpty(), "a missing source must be reported");
+    QVERIFY(!result.error.isEmpty());
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 0);
+}
+
+void TestFileOps::copyIntoUnwritableTargetReportsFailure()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/source.txt");
+    writeFile(source, QByteArray("data"));
+    const QString targetDir = tmp.path() + QStringLiteral("/readonly");
+    QVERIFY(QDir().mkpath(targetDir));
+    QVERIFY(QFile::setPermissions(targetDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+
+    // root ignores the mode, so the condition this test is about does not exist.
+    QFile probe(targetDir + QStringLiteral("/probe"));
+    const bool bypassed = probe.open(QIODevice::WriteOnly);
+    if (bypassed) {
+        probe.close();
+        QFile::remove(targetDir + QStringLiteral("/probe"));
+        QVERIFY(QFile::setPermissions(targetDir, QFileDevice::ReadOwner
+                                                   | QFileDevice::WriteOwner
+                                                   | QFileDevice::ExeOwner));
+        QSKIP("this user can write to a read-only folder (root), so the refusal cannot be seen");
+    }
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    const bool refused = !result.failed.isEmpty();
+    QFile::setPermissions(targetDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                       | QFileDevice::ExeOwner);
+
+    // The item fails, and nothing half-written stays behind in the folder that
+    // said no.
+    QVERIFY2(refused, "a read-only destination must be reported");
+    QVERIFY(!error.isEmpty());
+    QVERIFY(!QFileInfo::exists(targetDir + QStringLiteral("/source.txt")));
+}
+
+void TestFileOps::copyKeepsUnicodeName()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString name = QStringLiteral("æøå 日本 😀 \"quote\".txt");
+    const QString source = tmp.path() + QLatin1Char('/') + name;
+    writeFile(source, QByteArray("unicode"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QFile copy(targetDir + QLatin1Char('/') + name);
+    QVERIFY2(copy.open(QIODevice::ReadOnly), "the copy must keep the name byte for byte");
+    QCOMPARE(copy.readAll(), QByteArray("unicode"));
 }
 
 QTEST_MAIN(TestFileOps)

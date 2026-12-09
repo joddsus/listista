@@ -26,7 +26,7 @@ public:
         UriRole,
     };
 
-    enum Column { NameColumn = 0, SizeColumn = 1, DateColumn = 2 };
+    enum Column { NameColumn = 0, SizeColumn = 1, DateColumn = 2, TypeColumn = 3 };
 
     // The visible listing split into exclusive row kinds. Unreadable wins over
     // the row's nominal kind, so the parts add up to total.
@@ -119,6 +119,9 @@ private:
     int rowOfUri(const QString &uri);
 
     QString m_uri;
+    // Only used when LISTISTA_LOG_LOAD_MS is set: how long a listing took, so a
+    // slow folder can be measured on the real binary instead of guessed at.
+    class QElapsedTimer *m_scanClock = nullptr;
     // The folder whose rows the model holds, so a rescan of the same folder is
     // told apart from a navigation into a different one.
     QString m_loadedUri;

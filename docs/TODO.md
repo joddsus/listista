@@ -1,6 +1,49 @@
 # Listista TODO
 
-Last updated: 2026-12-08.
+Last updated: 2026-12-09.
+
+## Sort by type and a faster first listing (9 December 2026)
+
+- [x] **Sort by type.** Thunar, Dolphin and Nautilus all offer "Sort by Type";
+  Listista offered name, size and modified only. `view.sortType` ("Sort by
+  type", View menu and palette) groups rows by the case-folded last suffix,
+  with folders first and suffixless names (including hidden names such as
+  `.bashrc`) before the rest; equal types keep name order in both directions.
+  The choice is saved as `type` in `view/sortColumn`, and hand-written names
+  `type`, `kind`, `extension` and `ext` are accepted. No MIME lookup is done.
+  Covered by `test_sortstate::typeSortIsNamedSavedAndCompared`,
+  `test_sorting::sortsByTypeGroupAndKeepsFoldersFirst` and
+  `test_sortcommands::sortByTypeIsACommand`.
+
+- [x] **A panel no longer lists its folder twice.** `Panel::navigateTo()` fed
+  the Miller column stack on every navigation, even when the panel was showing
+  the details list or a grid, so the same folder was scanned by a hidden model
+  as well. On a tmpfs folder (Release build, one scan per folder, best of
+  three): 20,000 entries went from 469-538 ms to 271-286 ms, and 100,000 from
+  2052-2528 ms to 1221-1388 ms. The stack is now fed by `setMillerView()`, and
+  a panel already in Miller view still follows every navigation.
+
+- [x] **`--path` opened the home folder instead of the folder named on the
+  command line.** A plain path was not a URI, so the "is this usable" check in
+  `restoreSession()` rejected it and fell back to home. A plain path is now
+  turned into a `file://` URI before the check.
+
+- [x] **`LISTER_SCREENSHOT_DELAY` was never read.** The delay test read the
+  variable only after an `ok` flag that was false on entry, so every capture
+  waited 200 ms and a slow folder was photographed before it had loaded. The
+  variable is now read first and still has a 100 ms floor.
+
+- [x] **Listing edge cases are covered.** The new `ListingEdge` suite lists a
+  20,000-row folder (every row present once, numeric order, type sort and
+  filter on the same rows), Unicode and shell-special names (emoji, a
+  combining mark, a tab, quotes, a trailing space), filters on a non-Latin
+  name, a missing folder (an error, not an empty folder), an unreadable folder
+  (an error; skipped where root ignores the mode) and links to a file, a folder
+  and a missing target (counted as 1 folder, 1 file, 1 symlink, 1 unreadable).
+  `test_fileops` also covers a source that vanished before the copy (reported,
+  target untouched), a read-only destination (reported, nothing left behind)
+  and a Unicode name copied byte for byte.
+
 
 ## FreeBSD verification (8 December 2026)
 

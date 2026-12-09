@@ -318,6 +318,18 @@ target_link_libraries(test_sorting PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::
 add_test(NAME Sorting COMMAND test_sorting)
 set_tests_properties(Sorting PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# The listing meets the filesystem here: a 20,000-row folder, Unicode names, a
+# missing folder, one without read bits, and links to a file, a folder and
+# nothing. It drives DirModel directly, so it needs the same model stack as the
+# sorting suite and no window.
+add_executable(test_listingedge test_listingedge.cpp ../src/dirmodel.cpp
+    ../src/dirworker.cpp ../src/flatscan.cpp ../src/thumbnails.cpp ../src/vfs.cpp
+    ../src/vfs_local.cpp ../src/clipboardtofile.cpp ../src/folderviews.cpp
+    ../src/sortstate.cpp ../src/atomicfile.cpp)
+target_include_directories(test_listingedge PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_listingedge PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+add_test(NAME ListingEdge COMMAND test_listingedge)
+
 # The real window, so the sort commands are exercised through the command ids
 # the View menu and palette use rather than only through Panel's API.
 add_executable(test_sortcommands test_sortcommands.cpp

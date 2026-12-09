@@ -107,6 +107,12 @@ jobs:
             cmake --build build --parallel
             env QT_QPA_PLATFORM=offscreen ctest --test-dir build \
               --output-on-failure --timeout 120
+            # A case that asked to be skipped must not pass for a check, so the
+            # two suites whose verdict matters for BSD — extended attributes on
+            # a copy, and the permission refusals — are listed case by case.
+            for suite in FileOps SettingsSafety; do
+              env QT_QPA_PLATFORM=offscreen ctest --test-dir build -R "^$suite$" -V
+            done
             cmake --build build --target package
             ls -l build/*.tar.gz
 

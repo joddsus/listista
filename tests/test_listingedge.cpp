@@ -463,6 +463,9 @@ void TestListingEdge::veryLongNameIsListed()
 
 void TestListingEdge::refreshIntoAnUnreadableFolderClearsTheRows()
 {
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows does not let a test remove every permission bit from a folder");
+#endif
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     QVERIFY(createManyFiles(folder.path(), 3000));

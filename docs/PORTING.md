@@ -103,8 +103,10 @@ working branch/tag, not the default branch.
    virtual machine, installs Qt 6, libarchive and libcurl from packages,
    configures, builds, runs every CTest program and produces the `.tar.gz`.
    User-defined extended attributes are preserved on a copy or move there
-   (`src/fileops.cpp` uses the FreeBSD `extattr_*` API, with a test that reads
-   the attribute back from the copy on both Linux and FreeBSD). The VM runs as
+   (`src/fileops.cpp` uses the FreeBSD `extattr_*` API). `test_fileops` writes
+   an attribute and reads it back from the copy; the FreeBSD job shows that
+   case passing, and it asks to be skipped only on a filesystem that stores no
+   user attributes. The VM runs as
    root, so two settings-safety cases ask to be skipped there: root writes a
    mode-000 file anyway, and the Linux job covers those refusals as an ordinary
    user.

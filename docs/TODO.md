@@ -17,8 +17,9 @@ Last updated: 2026-12-08.
   names live; the stored name keeps the `user.` prefix so the metadata
   comparison compares the same names on every platform. Covered by
   `test_fileops::copyKeepsUserExtendedAttributes`, which writes an attribute,
-  copies the file and reads the attribute back from the copy (Linux and
-  FreeBSD).
+  copies the file and reads the attribute back from the copy. The FreeBSD CI
+  job lists that case and shows it passing; on a filesystem with no user
+  attributes it skips with that reason.
 
 - [x] The first FreeBSD run built everything and ran all 69 programs, then
   failed two settings-safety cases for a test-environment reason: the CI VM

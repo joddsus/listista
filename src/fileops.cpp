@@ -5,6 +5,7 @@
 #include "transferplan.h"
 #include "treesnapshot.h"
 #include "vfs.h"
+#include "winpath.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -2303,13 +2304,49 @@ bool createFile(const QString &parentDir, const QString &name, QString *newPath,
 
 namespace {
 
-// True when the two paths reach the same file. That is how a case-only rename
-// looks on a case-insensitive volume: the target "exists" because it is the
-// source spelled differently.
-bool sameFile(const QString &a, const QString &b)
+// True when `b` is `a` under another case: the same directory entry, which a
+// case-insensitive volume resolves to one file. Two files that are only case
+// apart on a case-sensitive volume have different identities, so the identity
+// check is what decides, not the spelling.
+bool sameFileDifferentCase(const QString &a, const QString &b)
 {
-    const QString first = QFileInfo(a).canonicalFilePath();
-    return !first.isEmpty() && first == QFileInfo(b).canonicalFilePath();
+    if (QString::compare(a, b, Qt::CaseInsensitive) != 0)
+        return false;
+#if defined(Q_OS_WIN)
+    // Windows has no inode number: the volume serial plus the file index of two
+    // open handles is the same answer.
+    const auto open = [](const QString &path) {
+        const QString native = WinPath::extended(path);
+        return ::CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), 0,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    };
+    const HANDLE first = open(a);
+    if (first == INVALID_HANDLE_VALUE)
+        return false;
+    const HANDLE second = open(b);
+    if (second == INVALID_HANDLE_VALUE) {
+        ::CloseHandle(first);
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION firstInfo{};
+    BY_HANDLE_FILE_INFORMATION secondInfo{};
+    const bool same = ::GetFileInformationByHandle(first, &firstInfo)
+        && ::GetFileInformationByHandle(second, &secondInfo)
+        && firstInfo.dwVolumeSerialNumber == secondInfo.dwVolumeSerialNumber
+        && firstInfo.nFileIndexHigh == secondInfo.nFileIndexHigh
+        && firstInfo.nFileIndexLow == secondInfo.nFileIndexLow;
+    ::CloseHandle(first);
+    ::CloseHandle(second);
+    return same;
+#else
+    struct stat first;
+    struct stat second;
+    return ::lstat(QFile::encodeName(a).constData(), &first) == 0
+        && ::lstat(QFile::encodeName(b).constData(), &second) == 0
+        && first.st_dev == second.st_dev && first.st_ino == second.st_ino;
+#endif
 }
 
 } // namespace
@@ -2328,14 +2365,27 @@ bool rename(const QString &path, const QString &newName, QString *newPath, QStri
     // Finder, Explorer, Dolphin and Thunar all rename `File` to `FILE`. The
     // target of that rename exists on a case-insensitive volume, so only a
     // different file is a collision.
-    if ((QFileInfo::exists(target) && !sameFile(path, target))
+    if ((QFileInfo::exists(target) && !sameFileDifferentCase(path, target))
         || QFileInfo(target).isSymLink()) {
         if (error)
             *error = QObject::tr("%1 already exists").arg(newName);
         return false;
     }
 
-    if (!QFile::rename(path, target)) {
+    bool renamed = QFile::rename(path, target);
+    if (!renamed && sameFileDifferentCase(path, target)) {
+        // Some systems refuse to move a file onto a name that "exists" because
+        // it is the same file in another case. A temporary name in the same
+        // folder turns the case change into two ordinary renames.
+        const QString staged = AtomicFile::stagingPath(target, QStringLiteral("case"));
+        if (QFile::rename(path, staged)) {
+            if (QFile::rename(staged, target))
+                renamed = true;
+            else
+                QFile::rename(staged, path); // put the old name back
+        }
+    }
+    if (!renamed) {
         if (error)
             *error = QObject::tr("Could not rename %1").arg(info.fileName());
         return false;

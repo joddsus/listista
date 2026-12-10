@@ -30,13 +30,49 @@ qint64 modifiedMs(const struct ::stat &st)
 }
 #endif
 
-// True when the two paths name the same file. A case-only rename asks for a
-// path that "exists" on a case-insensitive volume because it is the source
-// spelled differently; the canonical paths collapse that to one answer.
-bool sameFile(const QString &a, const QString &b)
+// True when `b` is `a` under another case: the same directory entry, which a
+// case-insensitive volume resolves to one file. Two files that are only case
+// apart on a case-sensitive volume have different identities, so the identity
+// check is what decides, not the spelling.
+bool sameFileDifferentCase(const QString &a, const QString &b)
 {
-    const QString first = QFileInfo(a).canonicalFilePath();
-    return !first.isEmpty() && first == QFileInfo(b).canonicalFilePath();
+    if (QString::compare(a, b, Qt::CaseInsensitive) != 0)
+        return false;
+#if defined(Q_OS_WIN)
+    // Windows has no inode number: the volume serial plus the file index of two
+    // open handles is the same answer.
+    const auto open = [](const QString &path) {
+        const QString native = WinPath::extended(path);
+        return ::CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), 0,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                             OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    };
+    const HANDLE first = open(a);
+    if (first == INVALID_HANDLE_VALUE)
+        return false;
+    const HANDLE second = open(b);
+    if (second == INVALID_HANDLE_VALUE) {
+        ::CloseHandle(first);
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION firstInfo{};
+    BY_HANDLE_FILE_INFORMATION secondInfo{};
+    const bool same = ::GetFileInformationByHandle(first, &firstInfo)
+        && ::GetFileInformationByHandle(second, &secondInfo)
+        && firstInfo.dwVolumeSerialNumber == secondInfo.dwVolumeSerialNumber
+        && firstInfo.nFileIndexHigh == secondInfo.nFileIndexHigh
+        && firstInfo.nFileIndexLow == secondInfo.nFileIndexLow;
+    ::CloseHandle(first);
+    ::CloseHandle(second);
+    return same;
+#else
+    struct stat first;
+    struct stat second;
+    return ::lstat(QFile::encodeName(a).constData(), &first) == 0
+        && ::lstat(QFile::encodeName(b).constData(), &second) == 0
+        && first.st_dev == second.st_dev && first.st_ino == second.st_ino;
+#endif
 }
 
 } // namespace
@@ -275,8 +311,21 @@ bool LocalBackend::rename(const VfsUri &uri, const QString &newName, QString *ne
     }
     // On a case-insensitive volume the new name exists because it is the source
     // spelled differently. That is a rename, not a collision.
-    if (sameFile(uri.path, target)) {
-        if (!QFile::rename(uri.path, target)) {
+    if (sameFileDifferentCase(uri.path, target)) {
+        // Some systems refuse to move a file onto a name that "exists" because
+        // it is the same file in another case. A temporary name in the same
+        // folder turns the case change into two ordinary renames.
+        bool renamed = QFile::rename(uri.path, target);
+        if (!renamed) {
+            const QString staged = AtomicFile::stagingPath(target, QStringLiteral("case"));
+            if (QFile::rename(uri.path, staged)) {
+                if (QFile::rename(staged, target))
+                    renamed = true;
+                else
+                    QFile::rename(staged, uri.path); // put the old name back
+            }
+        }
+        if (!renamed) {
             if (error)
                 *error = QStringLiteral("Could not rename %1").arg(info.fileName());
             return false;

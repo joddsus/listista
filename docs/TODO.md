@@ -19,6 +19,10 @@ Last updated: 2026-12-10.
   device path and an already extended path alone, turns `\\server\share` into
   `\\?\UNC\server\share`, resolves a drive-relative `C:folder` against that
   drive before prefixing, and leaves a relative path as it is.
+- [x] **A staged file is published on a deep path.** `AtomicFile::publish()`
+  renamed the staged copy with `MoveFileExW` on the plain path, which fails
+  with ERROR_PATH_NOT_FOUND past MAX_PATH, so a copy into a deep folder gave up
+  after writing the data. It now renames through `WinPath::extended()`.
 - [x] **Errors are reported.** The deep-path test also renames onto a taken
   name and deletes a missing entry, and checks that each call fails with a
   message instead of failing quietly.

@@ -11,7 +11,7 @@
 #endif
 
 #ifdef Q_OS_WIN
-#include <windows.h>
+#include "winpath.h"
 #endif
 
 namespace AtomicFile {
@@ -65,8 +65,11 @@ bool publish(const QString &staged, const QString &target, QString *error)
     }
     return true;
 #elif defined(Q_OS_WIN)
-    const QString nativeStaged = QDir::toNativeSeparators(staged);
-    const QString nativeTarget = QDir::toNativeSeparators(target);
+    // MoveFileExW reads only the extended-length form past MAX_PATH (it fails
+    // with ERROR_PATH_NOT_FOUND), and Qt builds that form for its own calls, so
+    // this one must build it too.
+    const QString nativeStaged = WinPath::extended(staged);
+    const QString nativeTarget = WinPath::extended(target);
     // Windows refuses the rename while any handle is open on either name, which
     // a scanner, the search indexer or a writer that closed a moment ago can do
     // for a few milliseconds. Retry briefly, then fall back to removing the old

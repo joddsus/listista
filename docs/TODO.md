@@ -116,7 +116,9 @@ What the comparison did expose is a slow path: **sorting 100,000 names by type
 took 330 ms, 2.5–4× the cost of sorting by size or date**, because the
 comparator built two temporary strings out of the names for every comparison —
 about 3.4 million allocations for one folder. That is a genuine defect in the
-sorting path, and it is fixed.
+sorting path, and it is fixed. Chasing the same measurement into the CI runs
+turned up a second one: entering a folder started a whole-tree watch on the UI
+thread, which froze the window in proportion to the tree (see below).
 
 Not gaps, checked and left alone:
 
@@ -148,6 +150,41 @@ carries the model's row rebuild and the sandbox's noise, which is why the
 isolated A/B is the evidence. The comparison is unchanged in meaning:
 `TestSortState::typeComparisonMatchesItsKeyDefinition` checks every ordered pair
 of a name set against `typeKey()` itself, which is exactly the old definition.
+
+### The navigation freeze the same measurement exposed
+
+While waiting for the 100,000-entry numbers, the Linux CI job timed out in
+`GoLocations` after 120 s — a test that had passed in 100.5 s on the run
+before, so it was sitting exactly on the budget. Six windows, two panels each,
+and every navigation to `/` started `FolderWatcher::setFolder()`, which walked
+the whole tree below the folder and registered one inotify watch per folder
+before it returned, on the thread that paints the window. A 1,024-folder cap
+did not help: the walk was the cost, and it ran synchronously.
+
+Measured on a scratch tree, `FolderWatcher::setFolder()`:
+
+| tree | before | after |
+| --- | ---: | ---: |
+| 1,200 folders | 35–44 ms | **0 ms** (`< 1 ms`) |
+| 2,000 folders | 119 ms (of a 160 ms walk) | **< 1 ms** |
+
+For a user that was a frozen window every time they entered a folder with a
+large subtree; on the CI runner's overlay filesystem it was seconds per
+navigation, which is what pushed the test over its budget. Both tree watchers
+(inotify on Linux, Qt's watcher on macOS and FreeBSD) now register the watched
+folder itself and then walk the tree in 8 ms slices on the event loop, capped
+as before, so the window paints between slices and the folders nearest the top
+are watched first. `FolderWatcher`'s behaviour is unchanged: a change below the
+watched folder is still reported, only a few milliseconds later for a very
+large tree.
+
+The regression test,
+`TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning`, builds 2,000
+folders, times a single recursive walk of that tree as the reference, and
+requires `setFolder()` to cost less than half of it; it then writes two levels
+down and waits for the change. On the old code it fails with `setFolder took
+119.2 ms, the walk takes 160.4 ms`; on the new code it passes with under a
+millisecond.
 
 ### Measured, then discarded as artifacts
 

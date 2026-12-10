@@ -1,6 +1,30 @@
 # Listista TODO
 
-Last updated: 2026-12-09.
+Last updated: 2026-12-10.
+
+## Windows names pass hardened (10 December 2026)
+
+- [x] **The names of a big folder are right on Windows too.** The pass read a
+  short path only, so a folder deeper than MAX_PATH showed no first rows, and
+  an entry whose name ends in a dot or a space could come back different from
+  the finished listing. `src/winpath.h` builds the extended-length form
+  (`\\?\C:\...`, `\\?\UNC\server\share\...`) that Qt's own listing already
+  uses, and the pass calls `FindFirstFileExW` with `FindExInfoBasic` and
+  `FIND_FIRST_EX_LARGE_FETCH`, the flags Qt uses. Each name still comes from the
+  directory read itself: there is no stat per entry.
+- [x] **A folder that cannot be opened says so on Windows.** Qt returns an
+  empty listing, and no error, for a folder it cannot open. When the listing is
+  empty, `LocalBackend::list()` asks the directory itself, so an unreadable
+  folder gives the same "cannot be read" message as on Unix and a truly empty
+  folder still lists as empty. The check runs only for an empty listing, so an
+  ordinary folder pays nothing and a big one is never read twice.
+- [x] **Covered by `test_listingedge`** (19 cases): a name ending in a dot and
+  one ending in a space, non-BMP names (including one far into a long name), a
+  folder deeper than MAX_PATH, hidden versus system attributes, and an
+  unreadable folder. On Windows the read right is denied with `icacls`, so
+  those cases run there instead of being skipped. Each checks that the first
+  rows hold exactly the names of the finished listing: same set, same size, no
+  name twice.
 
 ## Fast first rows in a very large folder (9 December 2026)
 

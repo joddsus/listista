@@ -1,14 +1,13 @@
 #include "dirworker.h"
 #include "flatscan.h"
 #include "vfs.h"
+#include "winpath.h"
 
 #include <QDir>
 #include <QFile>
 
 #if defined(Q_OS_UNIX)
 #include <dirent.h>
-#elif defined(Q_OS_WIN)
-#include <windows.h>
 #endif
 
 // Below this many names a normal folder lists almost instantly, and a
@@ -41,17 +40,15 @@ QStringList readLocalNames(const QString &path, bool showHidden)
     return names;
 #elif defined(Q_OS_WIN)
     QStringList names;
-    // FindFirstFileW returns the name from the directory enumeration itself, so
-    // this pass does no stat per entry here either. A forward slash is a
-    // separator to the Win32 file APIs, so the path needs no conversion.
-    QString pattern = path;
-    if (!pattern.endsWith(QLatin1Char('/')) && !pattern.endsWith(QLatin1Char('\\')))
-        pattern += QLatin1Char('/');
-    pattern += QLatin1Char('*');
-
+    // The same call and flags Qt's own listing uses: FindExInfoBasic leaves out
+    // the 8.3 short name, and LARGE_FETCH asks the folder for bigger blocks.
+    // Both save work, and the name still comes from the directory read itself,
+    // so this pass does no stat per entry.
     WIN32_FIND_DATAW data;
-    const HANDLE handle = ::FindFirstFileW(
-        reinterpret_cast<const wchar_t *>(pattern.utf16()), &data);
+    const QString pattern = WinPath::folderPattern(path);
+    const HANDLE handle = ::FindFirstFileExW(reinterpret_cast<LPCWSTR>(pattern.utf16()),
+                                             FindExInfoBasic, &data, FindExSearchNameMatch,
+                                             nullptr, FIND_FIRST_EX_LARGE_FETCH);
     if (handle == INVALID_HANDLE_VALUE)
         return names;
     do {

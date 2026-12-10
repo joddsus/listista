@@ -1,5 +1,6 @@
 #include "vfs_local.h"
 #include "atomicfile.h"
+#include "winpath.h"
 
 #include <QDir>
 #include <QFile>
@@ -33,6 +34,19 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
 
     const QFileInfoList infos = dir.entryInfoList(filters, QDir::NoSort);
     entries->clear();
+
+#if defined(Q_OS_WIN)
+    // Qt reports no error when it cannot open a folder: the listing comes back
+    // empty, which looks like an empty folder. Ask the folder itself, but only
+    // when there is nothing to show, so an ordinary folder pays nothing and a
+    // folder of 100,000 entries is never read twice.
+    if (infos.isEmpty() && !WinPath::folderCanBeRead(uri.path)) {
+        if (error)
+            *error = QStringLiteral("%1 cannot be read").arg(uri.path);
+        return false;
+    }
+#endif
+
     entries->reserve(infos.size());
 
     for (const QFileInfo &info : infos) {

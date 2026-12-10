@@ -1,7 +1,10 @@
 #include <QtTest/QtTest>
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QSet>
 #include <QSettings>
@@ -12,6 +15,7 @@
 #include "sortstate.h"
 #include "vfs.h"
 #include "vfs_local.h"
+#include "winpath.h"
 
 // The listing path is where a file manager meets the filesystem, so this suite
 // feeds it the things that break naive code: a very large folder, names with
@@ -61,6 +65,10 @@ private slots:
     void folderThatCannotBeReadIsReported();
     void linksStayVisibleAndAreCounted();
     void largeFolderShowsNamesBeforeTheFullListing();
+    void trailingDotAndSpaceNamesMatchTheFirstRows();
+    void nonBmpNamesMatchTheFirstRows();
+    void longPathNamesMatchTheFirstRows();
+    void hiddenAndSystemNamesMatchTheFirstRows();
     void smallFolderDoesNotSendProvisionalRows();
     void switchingFolderDuringProvisionalDropsTheOldNames();
     void refreshAfterDeleteDropsTheRemovedRow();
@@ -216,37 +224,6 @@ void TestListingEdge::missingFolderIsReported()
     QVERIFY(model.lastError().contains(QStringLiteral("not-there")));
 }
 
-void TestListingEdge::folderThatCannotBeReadIsReported()
-{
-#if !defined(Q_OS_UNIX)
-    QSKIP("Windows does not let a test remove every permission bit from a folder");
-#endif
-    QTemporaryDir folder;
-    QVERIFY(folder.isValid());
-    const QString locked = folder.path() + QStringLiteral("/locked");
-    QVERIFY(QDir().mkpath(locked));
-    QVERIFY(writeOne(locked + QStringLiteral("/inside.txt")));
-    // No bits at all: ReadOwner would still let the owner list it.
-    QVERIFY(QFile::setPermissions(locked, QFileDevice::Permissions()));
-
-    // root reads a folder whatever the mode says, so probe before asserting.
-    const bool readable = !QDir(locked).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
-    if (readable) {
-        QVERIFY(QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                                 | QFileDevice::ExeOwner));
-        QSKIP("this user can read a folder with no read bits (root), so the refusal cannot be seen");
-    }
-
-    DirModel model;
-    QSignalSpy failed(&model, &DirModel::loadFailed);
-    model.setUri(localUri(locked));
-    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 10000);
-    const bool reported = model.rowCount() == 0 && !model.lastError().isEmpty();
-    QVERIFY(QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                             | QFileDevice::ExeOwner));
-    QVERIFY2(reported, "an unreadable folder must report an error, not an empty listing");
-}
-
 void TestListingEdge::linksStayVisibleAndAreCounted()
 {
     QTemporaryDir folder;
@@ -288,6 +265,37 @@ void TestListingEdge::linksStayVisibleAndAreCounted()
 
 namespace {
 
+// A file whose name is kept exactly as written. On Windows an ordinary create
+// strips a trailing dot or space and refuses a path past MAX_PATH; the
+// extended-length form does neither, and it is what the application itself
+// uses to read such a folder.
+bool writeOneRaw(const QString &path)
+{
+#if defined(Q_OS_WIN)
+    const QString wide = WinPath::extended(path);
+    const HANDLE handle = ::CreateFileW(reinterpret_cast<LPCWSTR>(wide.utf16()), GENERIC_WRITE, 0,
+                                        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    ::CloseHandle(handle);
+    return true;
+#else
+    return writeOne(path);
+#endif
+}
+
+#if defined(Q_OS_WIN)
+// Adds one attribute (hidden or system) to an entry and keeps the others.
+bool addWindowsAttribute(const QString &path, DWORD attribute)
+{
+    const QString wide = WinPath::extended(path);
+    const DWORD current = ::GetFileAttributesW(reinterpret_cast<LPCWSTR>(wide.utf16()));
+    if (current == INVALID_FILE_ATTRIBUTES)
+        return false;
+    return ::SetFileAttributesW(reinterpret_cast<LPCWSTR>(wide.utf16()), current | attribute) != 0;
+}
+#endif
+
 // A folder of N empty files with zero-padded names, so both the numeric name
 // order and the count are unambiguous.
 bool createManyFiles(const QString &path, int count)
@@ -300,6 +308,159 @@ bool createManyFiles(const QString &path, int count)
     }
     return true;
 }
+
+// The same, written in the extended-length form, for a folder a plain path
+// cannot reach on Windows.
+bool createManyFilesRaw(const QString &path, int count)
+{
+    QDir dir(path);
+    for (int i = 0; i < count; ++i) {
+        const QString name = QStringLiteral("file_%1.dat").arg(i, 5, 10, QLatin1Char('0'));
+        if (!writeOneRaw(dir.filePath(name)))
+            return false;
+    }
+    return true;
+}
+
+// A folder whose path is longer than MAX_PATH on Windows. Each component is
+// made in the extended-length form, so the limit is never hit while building
+// it. The name is ordinary apart from its depth.
+QString makeDeepFolder(const QString &root)
+{
+    QString path = root;
+    for (int i = 0; i < 20; ++i) {
+        path += QStringLiteral("/deep folder %1").arg(i, 2, 10, QLatin1Char('0'));
+#if defined(Q_OS_WIN)
+        if (!::CreateDirectoryW(reinterpret_cast<LPCWSTR>(WinPath::extended(path).utf16()),
+                                nullptr))
+            return QString();
+#else
+        if (!QDir().mkdir(path))
+            return QString();
+#endif
+    }
+    return path;
+}
+
+// The names of one load: the rows painted before the metadata, and the rows of
+// the finished listing. The early names are copied inside the signal, because
+// the model replaces them a moment later.
+struct LoadedNames
+{
+    QStringList firstRows;
+    QStringList settled;
+    bool sawFirstRows = false;
+    bool settledInTime = false;
+};
+
+LoadedNames loadFolder(const QString &path, bool showHidden, int expected)
+{
+    DirModel model;
+    LoadedNames out;
+    QObject::connect(&model, &DirModel::provisionalLoaded, &model,
+                     [&model, &out](const QString &, int) {
+                         out.sawFirstRows = true;
+                         out.firstRows = names(model);
+                     });
+    model.setShowHidden(showHidden);
+    model.setUri(localUri(path));
+
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 180000) {
+        if (out.sawFirstRows && !model.isProvisional() && model.rowCount() == expected)
+            break;
+        QTest::qWait(20);
+    }
+    out.settledInTime = out.sawFirstRows && !model.isProvisional() && model.rowCount() == expected;
+    out.settled = names(model);
+    return out;
+}
+
+// Empty when the first rows hold exactly the names of the finished listing:
+// same set, same size, no name twice and no name missing. The order may differ,
+// because the early rows are deliberately not sorted.
+QString firstRowsMismatch(const LoadedNames &load)
+{
+    if (!load.sawFirstRows)
+        return QStringLiteral("the folder sent no rows before the metadata");
+    if (!load.settledInTime)
+        return QStringLiteral("the listing did not settle");
+    if (load.firstRows.size() != load.settled.size())
+        return QStringLiteral("first rows: %1 names, finished listing: %2 names")
+            .arg(load.firstRows.size())
+            .arg(load.settled.size());
+
+    QStringList first = load.firstRows;
+    QStringList settled = load.settled;
+    first.sort();
+    settled.sort();
+    for (int i = 0; i < first.size(); ++i) {
+        if (first.at(i) != settled.at(i))
+            return QStringLiteral("first rows show \"%1\" where the listing shows \"%2\"")
+                .arg(first.at(i), settled.at(i));
+    }
+    for (int i = 1; i < first.size(); ++i) {
+        if (first.at(i) == first.at(i - 1))
+            return QStringLiteral("\"%1\" is listed twice").arg(first.at(i));
+    }
+    return QString();
+}
+
+// Takes read access away from a folder for the life of the object. A Windows
+// folder cannot lose every permission bit the way a POSIX one can, so there the
+// read right is denied with icacls; the deny names every user, which includes
+// the one running the test. The destructor gives the access back, so a failed
+// check never leaves an unreadable folder behind.
+class ReadDenial
+{
+public:
+    explicit ReadDenial(const QString &path) : m_path(path) {}
+    ~ReadDenial() { allow(); }
+
+    bool deny()
+    {
+#if defined(Q_OS_WIN)
+        // A command-line tool wants the native separator in its path argument.
+        return runIcacls({QDir::toNativeSeparators(m_path), QStringLiteral("/deny"),
+                          QStringLiteral("*S-1-1-0:(RD)")});
+#else
+        // No bits at all: ReadOwner would still let the owner list it.
+        return QFile::setPermissions(m_path, QFileDevice::Permissions());
+#endif
+    }
+
+    bool allow()
+    {
+#if defined(Q_OS_WIN)
+        runIcacls({QDir::toNativeSeparators(m_path), QStringLiteral("/remove:d"),
+                   QStringLiteral("*S-1-1-0")});
+        return true;
+#else
+        return QFile::setPermissions(m_path, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                                  | QFileDevice::ExeOwner);
+#endif
+    }
+
+private:
+#if defined(Q_OS_WIN)
+    static bool runIcacls(const QStringList &arguments)
+    {
+        QString program
+            = qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/icacls.exe");
+        program = QDir::toNativeSeparators(program);
+        if (!QFileInfo::exists(program))
+            program = QStringLiteral("icacls");
+        QProcess process;
+        process.start(program, arguments);
+        if (!process.waitForStarted(30000) || !process.waitForFinished(60000))
+            return false;
+        return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+    }
+#endif
+
+    QString m_path;
+};
 
 } // namespace
 
@@ -353,6 +514,130 @@ void TestListingEdge::largeFolderShowsNamesBeforeTheFullListing()
     QCOMPARE(model.entry(0).name, QStringLiteral("file_00000.dat"));
     model.setFilter(QStringLiteral("file_0299"));
     QCOMPARE(model.rowCount(), 10);
+}
+
+void TestListingEdge::trailingDotAndSpaceNamesMatchTheFirstRows()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 2000));
+
+    // Windows drops a trailing dot and a trailing space from an ordinary name;
+    // the extended-length form keeps them, so such an entry can exist, and both
+    // the early rows and the finished listing have to show the name as stored.
+    const QString dotName = QStringLiteral("ends with a dot.");
+    const QString spaceName = QStringLiteral("ends with a space ");
+    QVERIFY2(writeOneRaw(QDir(folder.path()).filePath(dotName)), qPrintable(dotName));
+    QVERIFY2(writeOneRaw(QDir(folder.path()).filePath(spaceName)), qPrintable(spaceName));
+
+    const LoadedNames load = loadFolder(folder.path(), true, 2002);
+    const QString mismatch = firstRowsMismatch(load);
+    QVERIFY2(mismatch.isEmpty(), qPrintable(mismatch));
+
+    QCOMPARE(load.settled.size(), 2002);
+    QVERIFY2(load.settled.contains(dotName), qPrintable(load.settled.join(QStringLiteral(", "))));
+    QVERIFY2(load.settled.contains(spaceName), qPrintable(load.settled.join(QStringLiteral(", "))));
+}
+
+void TestListingEdge::nonBmpNamesMatchTheFirstRows()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 2000));
+
+    // A character outside the Basic Multilingual Plane is two UTF-16 units on
+    // Windows. A name that holds one must come back whole, from both passes.
+    const QString name = QStringLiteral("\U0001F600 emoji \U0001F4C1 folder.txt");
+    QVERIFY2(writeOne(QDir(folder.path()).filePath(name)), qPrintable(name));
+    // The same pair far from the start of a long name, where a size counted in
+    // characters rather than units would cut it short.
+    const QString longName = QString(120, QChar(0x00E6)) + QStringLiteral(" \U0001F600.txt");
+    QVERIFY2(writeOne(QDir(folder.path()).filePath(longName)), qPrintable(longName));
+
+    const LoadedNames load = loadFolder(folder.path(), true, 2002);
+    const QString mismatch = firstRowsMismatch(load);
+    QVERIFY2(mismatch.isEmpty(), qPrintable(mismatch));
+
+    QVERIFY(load.firstRows.contains(name));
+    QVERIFY(load.settled.contains(name));
+    QVERIFY(load.firstRows.contains(longName));
+    QVERIFY(load.settled.contains(longName));
+    QCOMPARE(load.firstRows.filter(name).size(), 1);
+}
+
+void TestListingEdge::longPathNamesMatchTheFirstRows()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString deep = makeDeepFolder(folder.path());
+    QVERIFY(!deep.isEmpty());
+    // Past MAX_PATH, which is where the ordinary Win32 form stops reading.
+    QVERIFY2(deep.size() > 259, qPrintable(QString::number(deep.size())));
+    QVERIFY(createManyFilesRaw(deep, 2000));
+
+    const LoadedNames load = loadFolder(deep, true, 2000);
+    const QString mismatch = firstRowsMismatch(load);
+    QVERIFY2(mismatch.isEmpty(), qPrintable(mismatch));
+
+    QCOMPARE(load.firstRows.size(), 2000);
+    QVERIFY(load.settled.contains(QStringLiteral("file_00000.dat")));
+    QVERIFY(load.settled.contains(QStringLiteral("file_01999.dat")));
+}
+
+void TestListingEdge::hiddenAndSystemNamesMatchTheFirstRows()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 2000));
+    QDir dir(folder.path());
+
+    QString hiddenName;
+    QVERIFY(writeOne(dir.filePath(QStringLiteral("ordinary.txt"))));
+#if defined(Q_OS_WIN)
+    hiddenName = QStringLiteral("hidden by attribute.txt");
+    QVERIFY(writeOne(dir.filePath(hiddenName)));
+    QVERIFY2(addWindowsAttribute(dir.filePath(hiddenName), FILE_ATTRIBUTE_HIDDEN),
+             qPrintable(hiddenName));
+#else
+    // A leading dot is what makes an entry hidden on Unix.
+    hiddenName = QStringLiteral(".hidden by dot.txt");
+    QVERIFY(writeOne(dir.filePath(hiddenName)));
+#endif
+    // The System attribute is not the Hidden one: Windows lists a system entry
+    // whether or not hidden entries are shown, and both passes must agree.
+    const QString systemName = QStringLiteral("system by attribute.txt");
+#if defined(Q_OS_WIN)
+    QVERIFY(writeOne(dir.filePath(systemName)));
+    QVERIFY2(addWindowsAttribute(dir.filePath(systemName), FILE_ATTRIBUTE_SYSTEM),
+             qPrintable(systemName));
+#endif
+
+    // The backend is the reference for how many entries each filter keeps, so
+    // the counts do not assume an attribute rule: they come from the listing.
+    LocalBackend backend;
+    VfsUri uri;
+    uri.scheme = QStringLiteral("file");
+    uri.path = folder.path();
+    QVector<Entry> everything;
+    QVector<Entry> visible;
+    QString error;
+    QVERIFY2(backend.list(uri, true, &everything, &error), qPrintable(error));
+    QVERIFY2(backend.list(uri, false, &visible, &error), qPrintable(error));
+    QVERIFY(everything.size() >= 2000);
+
+    const LoadedNames all = loadFolder(folder.path(), true, everything.size());
+    QString mismatch = firstRowsMismatch(all);
+    QVERIFY2(mismatch.isEmpty(), qPrintable(mismatch));
+    QVERIFY2(all.settled.contains(hiddenName), qPrintable(hiddenName));
+
+    const LoadedNames shown = loadFolder(folder.path(), false, visible.size());
+    mismatch = firstRowsMismatch(shown);
+    QVERIFY2(mismatch.isEmpty(), qPrintable(mismatch));
+    QVERIFY2(!shown.settled.contains(hiddenName), qPrintable(hiddenName));
+    QVERIFY2(!shown.firstRows.contains(hiddenName), qPrintable(hiddenName));
+#if defined(Q_OS_WIN)
+    QCOMPARE(shown.settled.contains(systemName), shown.firstRows.contains(systemName));
+#endif
 }
 
 void TestListingEdge::smallFolderDoesNotSendProvisionalRows()
@@ -463,9 +748,6 @@ void TestListingEdge::veryLongNameIsListed()
 
 void TestListingEdge::refreshIntoAnUnreadableFolderClearsTheRows()
 {
-#if !defined(Q_OS_UNIX)
-    QSKIP("Windows does not let a test remove every permission bit from a folder");
-#endif
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     QVERIFY(createManyFiles(folder.path(), 3000));
@@ -475,16 +757,18 @@ void TestListingEdge::refreshIntoAnUnreadableFolderClearsTheRows()
     model.setUri(localUri(folder.path()));
     QTRY_VERIFY_WITH_TIMEOUT(loaded.count() >= 2 && model.rowCount() == 3000, 60000);
 
-    // No bits at all: ReadOwner would still let the owner list it.
-    QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::Permissions()));
+    ReadDenial denial(folder.path());
+    QVERIFY2(denial.deny(), "the test could not take read access away from the folder");
     const bool readable
         = !QDir(folder.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
+#if defined(Q_OS_WIN)
+    QVERIFY2(!readable, "the folder is still readable, so the refusal cannot be seen");
+#else
     if (readable) {
-        QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::ReadOwner
-                                                      | QFileDevice::WriteOwner
-                                                      | QFileDevice::ExeOwner));
+        QVERIFY(denial.allow());
         QSKIP("this filesystem ignores the mode bits, so an unreadable folder cannot be made");
     }
+#endif
 
     // The rows are on screen; the reload must report the failure and drop them
     // rather than leave a stale listing of a folder that cannot be read.
@@ -495,9 +779,48 @@ void TestListingEdge::refreshIntoAnUnreadableFolderClearsTheRows()
     QVERIFY(!model.lastError().isEmpty());
     QVERIFY(!model.isProvisional());
 
-    QVERIFY(QFile::setPermissions(folder.path(), QFileDevice::ReadOwner
-                                                  | QFileDevice::WriteOwner
-                                                  | QFileDevice::ExeOwner));
+    QVERIFY(denial.allow());
+}
+
+void TestListingEdge::folderThatCannotBeReadIsReported()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString locked = folder.path() + QStringLiteral("/locked");
+    QVERIFY(QDir().mkpath(locked));
+    QVERIFY(writeOne(locked + QStringLiteral("/inside.txt")));
+
+    ReadDenial denial(locked);
+    QVERIFY2(denial.deny(), "the test could not take read access away from the folder");
+
+    // A user who can read the folder anyway (root on Unix) cannot show the
+    // refusal; on Windows the deny is for every user, so it must take effect.
+    const bool readable = !QDir(locked).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
+#if defined(Q_OS_WIN)
+    QVERIFY2(!readable, "the folder is still readable, so the refusal cannot be seen");
+#else
+    if (readable) {
+        QVERIFY(denial.allow());
+        QSKIP("this user can read a folder with no read bits (root), so the refusal cannot be seen");
+    }
+#endif
+
+    DirModel model;
+    QSignalSpy failed(&model, &DirModel::loadFailed);
+    QSignalSpy firstRows(&model, &DirModel::provisionalLoaded);
+    model.setUri(localUri(locked));
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 10000);
+
+    // An empty listing would look like an empty folder. The error has to be the
+    // one the full listing gives, and the early rows must not appear at all.
+    QCOMPARE(model.rowCount(), 0);
+    QCOMPARE(firstRows.count(), 0);
+    QVERIFY(!model.isProvisional());
+    const QString error = model.lastError();
+    QVERIFY2(error.contains(QDir::fromNativeSeparators(locked)), qPrintable(error));
+    QVERIFY2(error.contains(QStringLiteral("cannot be read")), qPrintable(error));
+
+    QVERIFY(denial.allow());
 }
 
 QTEST_GUILESS_MAIN(TestListingEdge)

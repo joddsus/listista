@@ -495,7 +495,9 @@ namespace {
 // The cost: one watched folder per folder in the tree (an open descriptor on
 // kqueue, a stream on FSEvents), a directory listing only for the folder that
 // reported a change, and one stat a second so a deleted or renamed folder is
-// noticed even when no event comes.
+// noticed even when no event comes. FreeBSD additionally watches the files in
+// those folders, because kqueue reports a write on the vnode of the file that
+// was written and not on its folder; see watchFiles().
 class QtTreeWatch : public QObject
 {
 public:
@@ -504,6 +506,15 @@ public:
         m_watcher = new QFileSystemWatcher(this);
         QObject::connect(m_watcher, &QFileSystemWatcher::directoryChanged, this,
                          [this](const QString &path) { handleChange(path); });
+#if defined(Q_OS_FREEBSD)
+        // kqueue raises EVFILT_VNODE NOTE_WRITE on the vnode of the file that was
+        // written, so a file's content change is reported only when that file
+        // itself is watched (Qt's kqueue engine, qfilesystemwatcher_kqueue.cpp:
+        // NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_RENAME |
+        // NOTE_REVOKE on the opened path).
+        QObject::connect(m_watcher, &QFileSystemWatcher::fileChanged, this,
+                         [this](const QString &path) { handleFileChange(path); });
+#endif
         m_check = new QTimer(this);
         m_check->setInterval(1000);
         QObject::connect(m_check, &QTimer::timeout, this, [this]() { confirmPath(); });
@@ -536,6 +547,13 @@ public:
             m_watcher->removePaths(QStringList(m_paths.cbegin(), m_paths.cend()));
             m_paths.clear();
         }
+#if defined(Q_OS_FREEBSD)
+        if (!m_files.isEmpty()) {
+            m_watcher->removePaths(QStringList(m_files.cbegin(), m_files.cend()));
+            m_files.clear();
+        }
+        m_fileOrder.clear();
+#endif
     }
 
 private:
@@ -543,6 +561,13 @@ private:
     // this keeps the folders nearest the top; the rest are not watched rather
     // than opening a descriptor for every folder of a huge tree.
     static constexpr int kMaxFolders = 1024;
+#if defined(Q_OS_FREEBSD)
+    // File watches cost one open descriptor each on kqueue, so they are capped
+    // and the oldest goes first. A folder that holds thousands of files keeps
+    // the files looked at last; the folder watch still reports every entry
+    // change in it.
+    static constexpr int kMaxFiles = 512;
+#endif
 
     void addTree(const QString &path)
     {
@@ -557,14 +582,64 @@ private:
             QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden | QDir::System);
         for (const QFileInfo &child : children)
             addTree(child.filePath());
+#if defined(Q_OS_FREEBSD)
+        watchFiles(path);
+#endif
     }
+
+#if defined(Q_OS_FREEBSD)
+    // Every regular file directly in a watched folder, up to the cap. A symbolic
+    // link is left out: opening it would watch the file it points at, which may
+    // be anywhere, and a FIFO would block the open itself.
+    void watchFiles(const QString &folder)
+    {
+        const QFileInfoList files =
+            QDir(folder).entryInfoList(QDir::Files | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo &file : files) {
+            const QString path = file.filePath();
+            if (m_files.contains(path) || !file.isFile())
+                continue;
+            while (m_fileOrder.size() >= kMaxFiles)
+                dropOldestFile();
+            if (!m_watcher->addPath(path))
+                continue;
+            m_files.insert(path);
+            m_fileOrder.append(path);
+        }
+    }
+
+    void dropOldestFile()
+    {
+        if (m_fileOrder.isEmpty())
+            return;
+        const QString oldest = m_fileOrder.takeFirst();
+        m_files.remove(oldest);
+        // It may already have been removed with the file itself.
+        m_watcher->removePath(oldest);
+    }
+
+    void handleFileChange(const QString &path)
+    {
+        if (m_lost || m_lossPosted)
+            return;
+        if (!QFileInfo::exists(path)) {
+            // The file was removed or renamed, and its watch ends with it.
+            m_files.remove(path);
+            m_fileOrder.removeAll(path);
+        }
+        if (onChange)
+            onChange();
+        confirmPath();
+    }
+#endif
 
     void handleChange(const QString &path)
     {
         if (m_lost || m_lossPosted)
             return;
         if (m_paths.contains(path)) {
-            // A folder made or moved in since the last look needs its own watch.
+            // A folder made or moved in since the last look needs its own watch,
+            // and the files it holds need one each for a write in place.
             const QFileInfoList children = QDir(path).entryInfoList(
                 QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden
                 | QDir::System);
@@ -572,6 +647,9 @@ private:
                 if (!m_paths.contains(child.filePath()))
                     addTree(child.filePath());
             }
+#if defined(Q_OS_FREEBSD)
+            watchFiles(path);
+#endif
         }
         if (onChange)
             onChange();
@@ -611,6 +689,10 @@ private:
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_check = nullptr;
     QSet<QString> m_paths;
+#if defined(Q_OS_FREEBSD)
+    QSet<QString> m_files;
+    QList<QString> m_fileOrder; // oldest watch first, for the eviction order
+#endif
     QString m_folder;
     bool m_lost = false;
     bool m_lossPosted = false;
@@ -658,9 +740,11 @@ void FolderWatcher::setFolder(const QString &folder)
         return;
 
 #if defined(Q_OS_WIN)
-    // A deep folder needs the handle form below; an ordinary one keeps Qt's
-    // watcher, which is cheaper and already tested.
-    if (WinPath::needsExtended(m_folder)) {
+    // One handle per watched folder, opened in the extended-length form, so a
+    // short path and a path past MAX_PATH behave the same and both report the
+    // whole tree below the folder. The prefixed form also keeps a name that
+    // ends in a dot or a space as written.
+    {
         auto *watch = new DeepFolderWatch(this);
         watch->onChange = [this]() { m_timer->start(); };
         watch->onLost = [this]() { notifyLoss(); };
@@ -670,6 +754,8 @@ void FolderWatcher::setFolder(const QString &folder)
         }
         delete watch;
     }
+    // The handle could not be opened; Qt's own watcher at least reports the
+    // folder's own entries.
     m_watcher->addPath(m_folder);
 #else
     // Every folder in the tree is watched, so a change several levels down is

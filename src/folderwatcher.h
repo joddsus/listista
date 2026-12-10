@@ -42,8 +42,9 @@ private:
     QTimer *m_timer = nullptr;
     QString m_folder;
     // The watcher of the whole tree below the folder: the handle form on
-    // Windows for a deep folder, inotify on Linux, a watched folder per folder
-    // on macOS and FreeBSD. Null when Qt's own watcher is in use.
+    // Windows for every folder, inotify on Linux, a watched folder (and on
+    // FreeBSD a watched file) per entry on macOS and FreeBSD. Null when Qt's
+    // own watcher is in use.
     class QObject *m_platformWatch = nullptr;
     bool m_watchLost = false;
 };

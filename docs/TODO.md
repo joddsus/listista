@@ -2,6 +2,31 @@
 
 Last updated: 2026-12-10.
 
+## A watched folder reports every change on every platform (10 December 2026)
+
+- [x] **FreeBSD reports a file written in place.** kqueue raises
+  `EVFILT_VNODE NOTE_WRITE` on the vnode of the file that was written, so
+  Qt's folder watch cannot see it. The watcher now also asks Qt for each
+  regular file directly in a watched folder (`QFileSystemWatcher::addPath` on
+  the file, `fileChanged`), capped at 512 files with the oldest watch evicted
+  first. A symbolic link is skipped, because opening it would watch the file it
+  names, and a FIFO would block the open.
+- [x] **Windows uses the tree watcher for every folder.** A short folder has no
+  reason to keep Qt's watcher, which reports only its own entries: the handle
+  form is opened for every watched folder now, and `WinPath::extended()` turns
+  a short path into `\\?\C:\...` without changing what it names, so the deep
+  behaviour, the trailing-dot and trailing-space behaviour and the two symlink
+  skips are untouched.
+- [x] **The deep-subfolder case covers the whole set**: a file created three
+  folders down, written in place, renamed and deleted, plus a subfolder
+  renamed there, on all four platforms.
+- [x] **The cost is still bounded.** Windows: one handle and one 64 KiB buffer
+  per watched folder. Linux: one inotify watch per folder. macOS: one FSEvents
+  stream per folder. FreeBSD: one descriptor per folder plus one per watched
+  file, capped at 1024 folders and 512 files. A change costs one event read and
+  one listing of the folder that changed; the app reloads at most once per
+  250 ms.
+
 ## A watched folder reports its whole tree on every platform (10 December 2026)
 
 - [x] **Linux watches the tree itself.** Qt's Linux watcher asks a single
@@ -14,8 +39,8 @@ Last updated: 2026-12-10.
   watch.
 - [x] **macOS and FreeBSD watch the tree through Qt.** One watched folder per
   folder in the tree, added when the watch starts and when a folder appears.
-  FreeBSD's kqueue reports a folder's entries, not the content of a file inside
-  it, so a file written in place is not reported there.
+  (FreeBSD's lack of a content-write report was closed in the next pass by
+  watching the files too.)
 - [x] **A renamed or deleted watched folder is named, not silent** on every
   platform: the inotify and kqueue backends both report it, and a one-second
   check of the path is the backstop. `watchLost` is sent, and asking for the
@@ -30,11 +55,8 @@ Last updated: 2026-12-10.
 - [x] **Covered by `test_folderwatcher`** (14 cases, 0 skips on Linux): the
   subfolder cases, the burst, the rename and delete of the watched folder and
   the re-watch now run on every platform.
-- [ ] **A short Windows folder still reports its own entries only.** The tree
-  watcher there is the handle form, opened for a deep folder because Qt's
-  watcher cannot reach one past MAX_PATH. Pointing it at every short folder
-  too would make Windows match Linux and macOS; it was left alone because this
-  pass was scoped to Linux, macOS and FreeBSD.
+- [x] **A short Windows folder reports its whole tree too** (closed in the
+  next pass: the handle watcher is used for every watched folder).
 
 ## The deep-path code hardened (10 December 2026)
 

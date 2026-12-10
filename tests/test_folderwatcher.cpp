@@ -260,12 +260,6 @@ void TestFolderWatcher::reportsAChangeInADeepFolder()
 
 void TestFolderWatcher::reportsAChangeInASubfolderOfAnOrdinaryFolder()
 {
-#if defined(Q_OS_WIN)
-    // A Windows folder shorter than MAX_PATH keeps Qt's own watcher, which
-    // reports the folder's own entries and nothing below them; only a deep
-    // folder gets the tree watcher, and the deep cases below cover it.
-    QSKIP("A short Windows folder keeps Qt's watcher by design; the deep cases cover the tree watcher.");
-#endif
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString folder = QDir(tmp.path()).absolutePath();
@@ -307,16 +301,27 @@ void TestFolderWatcher::reportsAChangeInADeepSubfolder()
     QVERIFY(writeFile(QDir(nested).filePath(QStringLiteral("inside.txt"))));
     QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
 
-    // A file written in place, not created: Windows asks for the last write and
-    // the Linux watch asks for IN_MODIFY, so both report it. FreeBSD's kqueue
-    // reports a folder's entries, not the content of a file inside it, so that
-    // platform is not asserted here.
-#if !defined(Q_OS_FREEBSD)
+    // The same file written in place, not created: Windows asks for the last
+    // write, Linux for IN_MODIFY, macOS for the event FSEvents raises, and
+    // FreeBSD for NOTE_WRITE on the file's own vnode.
+    const QString inside = QDir(nested).filePath(QStringLiteral("inside.txt"));
     settle(changed);
     changed.clear();
-    QVERIFY(writeFile(QDir(nested).filePath(QStringLiteral("inside.txt")), "more"));
+    QVERIFY(writeFile(inside, "more"));
     QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
-#endif
+
+    // The file renamed inside that subfolder.
+    settle(changed);
+    changed.clear();
+    const QString renamedFile = QDir(nested).filePath(QStringLiteral("moved.txt"));
+    QVERIFY2(QDir().rename(inside, renamedFile), qPrintable(inside));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+
+    // And deleted.
+    settle(changed);
+    changed.clear();
+    QVERIFY(QFile::remove(renamedFile));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
 
     // A subfolder renamed below the watched one, after watching started.
     settle(changed);

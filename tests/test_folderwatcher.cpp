@@ -123,14 +123,18 @@ void TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning()
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString root = QDir(tmp.path()).absolutePath();
-    // Small enough to stay under the smallest per-platform watch cap (1,024
-    // folders on macOS and FreeBSD), big enough that walking it is measurable.
-    const int folders = 600;
+    // 200 folders at the top, four below each: 1,000 folders to walk, under the
+    // smallest per-platform watch cap (1,024 on macOS and FreeBSD), and a top
+    // listing small enough that reading it cannot be mistaken for the walk.
+    const int folders = 200;
+    const QStringList leaves = {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c"),
+                                QStringLiteral("d")};
     for (int i = 0; i < folders; ++i) {
         const QString folder = QDir(root).filePath(
             QStringLiteral("dir_%1").arg(i, 4, 10, QLatin1Char('0')));
         QVERIFY(QDir().mkpath(folder));
-        QVERIFY(QDir().mkpath(QDir(folder).filePath(QStringLiteral("inner"))));
+        for (const QString &leaf : leaves)
+            QVERIFY(QDir().mkpath(QDir(folder).filePath(leaf)));
     }
 
     // The reference cost: walking the same tree in one go, which is what
@@ -190,8 +194,7 @@ void TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning()
     // levels down is still reported. dir_0000 is reached early, inside every
     // platform's watch cap.
     QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
-    const QString late =
-        QDir(root).filePath(QStringLiteral("dir_0000/inner/late.txt"));
+    const QString late = QDir(root).filePath(QStringLiteral("dir_0000/a/late.txt"));
     bool reported = false;
     for (int attempt = 0; attempt < 20 && !reported; ++attempt) {
         QVERIFY(writeFile(late));

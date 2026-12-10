@@ -14,6 +14,7 @@
 #include "dirmodel.h"
 #include "fileops.h"
 #include "folderwatcher.h"
+#include "listingfixtures.h"
 #include "sortstate.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -23,18 +24,12 @@
 // feeds it the things that break naive code: a very large folder, names with
 // Unicode and shell-special characters, a missing folder, one that cannot be
 // read, and links that point at files, at folders and at nothing.
+// The folder fixtures live in a header so the listing benchmark builds the same
+// shapes this suite feeds the model.
 namespace {
 
-QString localUri(const QString &path)
-{
-    return QUrl::fromLocalFile(path).toString();
-}
-
-bool writeOne(const QString &path)
-{
-    QFile file(path);
-    return file.open(QIODevice::WriteOnly) && file.write("x") == 1;
-}
+using ListingFixtures::localUri;
+using ListingFixtures::writeOne;
 
 // A visible row, not an internal entry index: after a filter the two differ,
 // and the trap of reading entry(row) is what this helper keeps out of the test.
@@ -268,24 +263,7 @@ void TestListingEdge::linksStayVisibleAndAreCounted()
 
 namespace {
 
-// A file whose name is kept exactly as written. On Windows an ordinary create
-// strips a trailing dot or space and refuses a path past MAX_PATH; the
-// extended-length form does neither, and it is what the application itself
-// uses to read such a folder.
-bool writeOneRaw(const QString &path)
-{
-#if defined(Q_OS_WIN)
-    const QString wide = WinPath::extended(path);
-    const HANDLE handle = ::CreateFileW(reinterpret_cast<LPCWSTR>(wide.utf16()), GENERIC_WRITE, 0,
-                                        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE)
-        return false;
-    ::CloseHandle(handle);
-    return true;
-#else
-    return writeOne(path);
-#endif
-}
+using ListingFixtures::writeOneRaw;
 
 #if defined(Q_OS_WIN)
 // Adds one attribute (hidden or system) to an entry and keeps the others.
@@ -299,51 +277,9 @@ bool addWindowsAttribute(const QString &path, DWORD attribute)
 }
 #endif
 
-// A folder of N empty files with zero-padded names, so both the numeric name
-// order and the count are unambiguous.
-bool createManyFiles(const QString &path, int count)
-{
-    QDir dir(path);
-    for (int i = 0; i < count; ++i) {
-        const QString name = QStringLiteral("file_%1.dat").arg(i, 5, 10, QLatin1Char('0'));
-        if (!writeOne(dir.filePath(name)))
-            return false;
-    }
-    return true;
-}
-
-// The same, written in the extended-length form, for a folder a plain path
-// cannot reach on Windows.
-bool createManyFilesRaw(const QString &path, int count)
-{
-    QDir dir(path);
-    for (int i = 0; i < count; ++i) {
-        const QString name = QStringLiteral("file_%1.dat").arg(i, 5, 10, QLatin1Char('0'));
-        if (!writeOneRaw(dir.filePath(name)))
-            return false;
-    }
-    return true;
-}
-
-// A folder whose path is longer than MAX_PATH on Windows. Each component is
-// made in the extended-length form, so the limit is never hit while building
-// it. The name is ordinary apart from its depth.
-QString makeDeepFolder(const QString &root)
-{
-    QString path = root;
-    for (int i = 0; i < 20; ++i) {
-        path += QStringLiteral("/deep folder %1").arg(i, 2, 10, QLatin1Char('0'));
-#if defined(Q_OS_WIN)
-        if (!::CreateDirectoryW(reinterpret_cast<LPCWSTR>(WinPath::extended(path).utf16()),
-                                nullptr))
-            return QString();
-#else
-        if (!QDir().mkdir(path))
-            return QString();
-#endif
-    }
-    return path;
-}
+using ListingFixtures::createManyFiles;
+using ListingFixtures::createManyFilesRaw;
+using ListingFixtures::makeDeepFolder;
 
 // The names of one load: the rows painted before the metadata, and the rows of
 // the finished listing. The early names are copied inside the signal, because

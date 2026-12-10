@@ -840,3 +840,28 @@ Last updated: 2026-12-10.
   `TestSessionStore::perPanelStateRoundTrip` and the existing WindowUi
   session tests. Session restore is exercised off-screen; no real restart
   was observed on a display.
+
+- [x] Checked-in listing benchmark, and the metadata read it exposed
+  (2026-12-10). `tests/bench_listing.cpp` builds a 20,000-entry folder and a
+  20-deep tree (325-character path, over `MAX_PATH`) through the same fixtures
+  the listing suite uses (`tests/listingfixtures.h`), opens each through
+  `DirModel` and prints `BENCH folder=… first-row-ms=… full-ms=…`. It is not a
+  ctest test; all four CI jobs run it after the suite so each platform records
+  its own numbers. The run shows the per-entry metadata read as the cost:
+  Qt's `QFileInfo` needs three to five directory calls per entry, one `stat`
+  per name is enough. `LocalBackend::list` on Unix now does exactly that
+  (one `lstat`, plus one `stat` only for a symbolic link); Windows keeps Qt's
+  listing, which already reads name and attributes in one `FindFirstFile`.
+  Isolated: 547 → 270 ms per 20,000 entries. End to end on this shared VM:
+  3860 → 3571 ms cold and 3036 → 3090 ms warm, inside the run-to-run spread,
+  so no end-to-end speedup is claimed. Numbers and method in
+  `docs/COMPETITION.md`.
+- [x] “Extract here” closes the one cheap capability gap the comparison
+  exposed (2026-12-10). `file.extractHere` unpacks an archive's members next to
+  the archive, with no `<archive name> extracted` folder in between, which is
+  the plain action Dolphin, Thunar, Nautilus, Explorer and Files all offer;
+  Listista only had the new-folder form. It shares the member listing and the
+  transfer with `file.extract`, so a name that is already taken goes through
+  the same conflict question and nothing is replaced silently. Covered by
+  `TestArchiveExtract::extractHerePutsMembersNextToTheArchive`, and the
+  existing three cases for `file.extract` are unchanged.

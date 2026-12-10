@@ -202,7 +202,8 @@ const QStringList &fileContextMenu()
         QStringLiteral("file.clipboardPaste"), QStringLiteral("file.clipboardToFile"),
         QStringLiteral("file.copyPath"), QStringLiteral("file.exportList"),
         QStringLiteral("file.compress"),
-        QStringLiteral("file.extract"),   QStringLiteral("file.trash"),     QStringLiteral("file.properties"),
+        QStringLiteral("file.extractHere"), QStringLiteral("file.extract"),
+        QStringLiteral("file.trash"),     QStringLiteral("file.properties"),
     };
     return ids;
 }
@@ -2710,66 +2711,79 @@ void MainWindow::registerCommands()
                       runTransfer(items, VfsUri::archiveUriFor(fileUri), false);
                   }});
 
-    // Listi extracts into a new "... extracted" folder instead of merging the
-    // archive's members into the destination. The name is made unique, so a
-    // second extraction never replaces the first result.
+    // Both extract commands list the same members and run the same transfer.
+    // They differ in one thing only: where the members land. Listi puts them in
+    // a new "... extracted" folder, compared with merging them into the folder
+    // that holds the archive. The folder name is made unique, so a second
+    // extraction never replaces the first result.
+    const auto extractSelected = [this](bool intoNewFolder) {
+        Panel *from = activePanel();
+        Panel *target = Vfs::writableLocation(from->uri()) ? from : inactivePanel();
+        if (!Vfs::isLocal(target->uri())) {
+            statusBar()->showMessage(tr("Choose a local folder to extract into."), 4000);
+            return;
+        }
+
+        const QString targetDir = Vfs::localPathOf(target->uri());
+        bool sawArchive = false;
+        for (const QString &uri : from->selectedUris()) {
+            if (!VfsUri::looksLikeArchive(uri))
+                continue;
+            sawArchive = true;
+            const QString root = VfsUri::archiveUriFor(uri);
+            QVector<Entry> entries;
+            QString error;
+            if (!Vfs::instance().list(root, true, &entries, &error)) {
+                QMessageBox::warning(this, tr("Extract"), error);
+                continue;
+            }
+
+            QString folderUri = target->uri();
+            if (intoNewFolder) {
+                // Strip the archive suffix (compound ones such as .tar.gz
+                // included) for the folder name.
+                QString base = vfsLeafName(uri);
+                const QString suffix = TypeSelection::suffixOf(base);
+                if (!suffix.isEmpty())
+                    base.chop(suffix.size());
+                const QString folderName =
+                    uniqueChildFolder(targetDir, tr("%1 extracted").arg(base));
+                if (!QDir(targetDir).mkdir(folderName)) {
+                    statusBar()->showMessage(
+                        tr("Could not create a folder for %1.").arg(base), 4000);
+                    continue;
+                }
+                folderUri = VfsUri::childUri(target->uri(), folderName);
+            }
+
+            QVector<FileOps::CopyItem> items;
+            for (const Entry &entry : entries) {
+                FileOps::CopyItem item;
+                item.uri = VfsUri::childUri(root, entry.name);
+                item.isDir = entry.isDir;
+                items.append(item);
+            }
+            // An empty archive still gets its own (empty) folder when one was
+            // asked for; extracting here has nothing to place.
+            if (items.isEmpty())
+                refreshBoth();
+            else
+                runTransfer(items, folderUri, false);
+        }
+
+        if (!sawArchive)
+            statusBar()->showMessage(tr("Select an archive first."), 4000);
+    };
+
     registry.add({QStringLiteral("file.extract"), tr("Extract to new folder"), tr("Files"),
-                  [this](CommandContext &) {
-                      Panel *from = activePanel();
-                      Panel *target = Vfs::writableLocation(from->uri()) ? from : inactivePanel();
-                      if (!Vfs::isLocal(target->uri())) {
-                          statusBar()->showMessage(
-                              tr("Choose a local folder to extract into."), 4000);
-                          return;
-                      }
+                  [extractSelected](CommandContext &) { extractSelected(true); }});
 
-                      const QString targetDir = Vfs::localPathOf(target->uri());
-                      bool sawArchive = false;
-                      for (const QString &uri : from->selectedUris()) {
-                          if (!VfsUri::looksLikeArchive(uri))
-                              continue;
-                          sawArchive = true;
-                          const QString root = VfsUri::archiveUriFor(uri);
-                          QVector<Entry> entries;
-                          QString error;
-                          if (!Vfs::instance().list(root, true, &entries, &error)) {
-                              QMessageBox::warning(this, tr("Extract"), error);
-                              continue;
-                          }
-
-                          // Strip the archive suffix (compound ones such as
-                          // .tar.gz included) for the folder name.
-                          QString base = vfsLeafName(uri);
-                          const QString suffix = TypeSelection::suffixOf(base);
-                          if (!suffix.isEmpty())
-                              base.chop(suffix.size());
-                          const QString folderName = uniqueChildFolder(
-                              targetDir, tr("%1 extracted").arg(base));
-                          if (!QDir(targetDir).mkdir(folderName)) {
-                              statusBar()->showMessage(
-                                  tr("Could not create a folder for %1.").arg(base), 4000);
-                              continue;
-                          }
-
-                          const QString folderUri =
-                              VfsUri::childUri(target->uri(), folderName);
-                          QVector<FileOps::CopyItem> items;
-                          for (const Entry &entry : entries) {
-                              FileOps::CopyItem item;
-                              item.uri = VfsUri::childUri(root, entry.name);
-                              item.isDir = entry.isDir;
-                              items.append(item);
-                          }
-                          // An empty archive still gets its own (empty) folder.
-                          if (items.isEmpty())
-                              refreshBoth();
-                          else
-                              runTransfer(items, folderUri, false);
-                      }
-
-                      if (!sawArchive)
-                          statusBar()->showMessage(tr("Select an archive first."), 4000);
-                  }});
+    // "Extract here" is the plain action the mainstream file managers offer:
+    // the members appear next to the archive, with no folder in between. A
+    // member whose name is already taken goes through the same conflict
+    // question as any other transfer, so nothing is replaced silently.
+    registry.add({QStringLiteral("file.extractHere"), tr("Extract here"), tr("Files"),
+                  [extractSelected](CommandContext &) { extractSelected(false); }});
 
     registry.add({QStringLiteral("file.copyPath"), tr("Copy path"), tr("Files"),
                   [this](CommandContext &) {

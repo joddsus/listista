@@ -333,6 +333,19 @@ target_include_directories(test_listingedge PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_listingedge PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 add_test(NAME ListingEdge COMMAND test_listingedge)
 
+# The listing benchmark. It is deliberately not a ctest test: it is a
+# measurement, and each CI job runs the binary so the numbers for that platform
+# are kept in the log. Same model stack and folder fixtures as the listing suite.
+add_executable(bench_listing bench_listing.cpp ../src/dirmodel.cpp
+    ../src/dirworker.cpp ../src/flatscan.cpp ../src/thumbnails.cpp ../src/vfs.cpp
+    ../src/vfs_local.cpp ../src/clipboardtofile.cpp ../src/folderviews.cpp
+    ../src/sortstate.cpp ../src/atomicfile.cpp ../src/folderwatcher.cpp
+    ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
+    ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
+    ../src/treesnapshot.cpp)
+target_include_directories(bench_listing PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(bench_listing PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+
 # The real window, so the sort commands are exercised through the command ids
 # the View menu and palette use rather than only through Panel's API.
 add_executable(test_sortcommands test_sortcommands.cpp

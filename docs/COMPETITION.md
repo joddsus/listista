@@ -1,6 +1,6 @@
 # Listista among the file managers
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-10.
 
 This is the competitive survey behind the capability work: what the file
 managers people actually use in 2026 offer, what Listista already does, and
@@ -68,7 +68,10 @@ Have (in the tree, covered by the off-screen suite):
 - Dry-run transfer and destination-filesystem preflight (FAT32/exFAT/NTFS/
   ext4/HFS+/APFS size, name, character and metadata rules).
 - Archives browsed as folders through libarchive (ZIP, 7z, tar family, ISO,
-  ar, cpio), create/extract, split sets read-only.
+  ar, cpio), create/extract, split sets read-only. Extraction goes either to a
+  fresh `<archive name> extracted` folder (`file.extract`) or next to the
+  archive itself (`file.extractHere`), which is the plain action Dolphin,
+  Thunar, Nautilus, Explorer and Files all offer under that name.
 - SFTP, FTP, explicit and implicit FTPS over libcurl, SMB through
   libsmbclient when it is present; credentials redacted in the UI.
 - Checksums: SHA-256/SHA-1/MD5, plus interoperable SFV and GNU SHA-256
@@ -190,6 +193,79 @@ is 21–29 ms for 20,000 rows and 122–161 ms for 100,000.
 A remote or archive thumbnail arriving used to walk the whole listing to find
 its row. It now uses an index built on demand, so K photos arriving into an
 N-row folder cost K lookups instead of K×N.
+
+### The checked-in listing benchmark (10 December 2026)
+
+`tests/bench_listing.cpp` is part of the tree now, built by `tests/CMakeLists.txt`
+and run by every CI job (Linux, macOS, Windows, FreeBSD) after the suite, so each
+platform records its own numbers in its job log. It builds its tree with the
+same fixtures the listing suite uses (`tests/listingfixtures.h`, moved out of
+`test_listingedge.cpp`), so the shapes are identical:
+
+- a folder of 20,000 files, opened cold and again warm;
+- a tree of 20 folders whose path is 325 characters — longer than `MAX_PATH` —
+  with 200 files in the deepest folder.
+
+Each open goes through the real `DirModel` and prints one line per shape:
+
+```
+BENCH folder=large entries=20000 first-row-ms=.. full-ms=.. path-length=..
+BENCH folder=large-second entries=20000 first-row-ms=.. full-ms=.. path-length=..
+BENCH folder=deep entries=200 first-row-ms=.. full-ms=.. path-length=325
+```
+
+`first-row-ms` is the wait until the model publishes rows (the provisional
+paint for a large folder, the finished listing for a small one); `full-ms` is
+the wait until sizes, dates and kinds are all there. The binary is not a ctest
+test: a slow machine records slow numbers instead of failing the suite.
+
+Measured here (Ubuntu 24.04 container, 4 shared vCPUs, Release build):
+
+| Shape | first row | full listing |
+| --- | --- | --- |
+| 20,000 entries, cold | 27–350 ms | 0.9–4.2 s |
+| 20,000 entries, second open | 6–121 ms | 0.4–3.3 s |
+| 200 entries at depth 20 (325 chars) | 5–274 ms | 5–274 ms |
+
+The spread is the machine: one build on one folder varies by three to four
+times between runs, and the isolated probe below agrees with the low end. Read
+these as order-of-magnitude, and compare a platform against itself rather than
+against another platform's job.
+
+### What the benchmark exposed: the metadata read
+
+Inside the worker, a 20,000-entry listing spends 0.3–0.5 s in the readdir pass,
+0.05–0.1 s sorting, and the rest reading metadata one entry at a time. Qt's
+`QFileInfo` costs three to five directory calls per entry (`isDir`, `size`,
+`lastModified`, `isSymLink`, `exists` each fill metadata of their own). A
+standalone probe on the same folder measured:
+
+| 20,000 entries | time |
+| --- | --- |
+| `entryInfoList` alone | 46 ms |
+| `isDir` + `size` + `lastModified` | 411 ms |
+| … + `isSymLink` | 463 ms |
+| … + `exists` | 547 ms |
+| one `stat` per name | 270 ms |
+
+`LocalBackend::list` on Unix now takes the names from one `entryList` and reads
+each entry with one `lstat` (one `stat` more only for a symbolic link, to reach
+its target). The rows, the unreadable flag and the dates are unchanged; Windows
+keeps Qt's own listing, which already gets the name and the attributes from the
+same `FindFirstFile` call per entry.
+
+End to end, on this shared VM, alternating the two binaries five times each:
+
+| 20,000 entries | before (median) | after (median) |
+| --- | --- | --- |
+| cold, full listing | 3860 ms | 3571 ms |
+| second open, full listing | 3036 ms | 3090 ms |
+| cold, first row | 161 ms | 167 ms |
+
+That is a wash: the difference is smaller than the run-to-run spread, so no
+end-to-end speedup is claimed. The metadata work itself is what got cheaper
+(547 → 270 ms in the isolated probe). On a disk where a `stat` is a real round
+trip instead of a cached inode, fewer calls per entry is the part that travels.
 
 ## What to measure next
 

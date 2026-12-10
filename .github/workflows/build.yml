@@ -40,6 +40,13 @@ jobs:
       # so its case-by-case lines are in the log.
       - name: Record the watcher cases
         run: ./build/tests/test_folderwatcher
+      # The measured listing times for this platform: the wait for the first
+      # row and for the full listing of a 20,000-entry folder and of a tree
+      # deeper than MAX_PATH. The binary is not a ctest test, so a slow machine
+      # records its numbers without failing the suite.
+      - name: Record the listing benchmark
+        timeout-minutes: 10
+        run: ./build/tests/bench_listing
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -80,6 +87,10 @@ jobs:
       # See the Linux job: the passing cases have to be in the log to count.
       - name: Record the watcher cases
         run: ./build/tests/test_folderwatcher
+      # See the Linux job: the measured listing times for this platform.
+      - name: Record the listing benchmark
+        timeout-minutes: 10
+        run: ./build/tests/bench_listing
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -121,6 +132,8 @@ jobs:
             for suite in FileOps SettingsSafety FolderWatcher; do
               env QT_QPA_PLATFORM=offscreen ctest --test-dir build -R "^$suite$" -V
             done
+            # The measured listing times for this platform, in the log.
+            env QT_QPA_PLATFORM=offscreen ./build/tests/bench_listing
             cmake --build build --target package
             ls -l build/*.tar.gz
       # The VM workspace is copied back to the runner after the step above, so
@@ -224,6 +237,14 @@ jobs:
         # this suite needs more than a couple of seconds.
         timeout-minutes: 25
         run: ctest --test-dir build --output-on-failure --timeout 120
+      # See the Linux job: the measured listing times for this platform. The
+      # binary is named bench_listing, not test_*, so the diagnose loop above
+      # neither runs nor times it.
+      - name: Record the listing benchmark
+        env:
+          QT_QPA_PLATFORM: offscreen
+        timeout-minutes: 10
+        run: ./build/tests/bench_listing.exe
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts

@@ -243,7 +243,9 @@ before running that test to produce the readable capture.
   xz, zstd or Unix compress), ISO, ar or cpio archive in one step, optionally
   password-protected (ZIP AES-256); “Extract to new folder” unpacks a selected
   archive into a fresh `<archive name> extracted` folder in the other panel, so a
-  repeat extraction never merges into or replaces an earlier result.
+  repeat extraction never merges into or replaces an earlier result, and
+  “Extract here” unpacks it next to the archive, asking before a member would
+  replace a file that is already there.
 - “Rename selected…” renames many files at once with find/replace, prefix,
   suffix, numbering and extension preservation, with a live preview.
 - “Select by pattern…” selects visible entries matching a wildcard pattern,

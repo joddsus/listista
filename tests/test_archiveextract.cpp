@@ -61,6 +61,7 @@ private slots:
     void initTestCase();
     void init();
     void extractCreatesANewFolderAndDoesNotMerge();
+    void extractHerePutsMembersNextToTheArchive();
     void aSecondExtractUsesAFreshFolderName();
     void refusingWithoutAnArchiveChangesNothing();
 
@@ -164,6 +165,41 @@ void TestArchiveExtract::extractCreatesANewFolderAndDoesNotMerge()
                              10000);
     QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("extracted"))
             || window.statusBar()->currentMessage().contains(QStringLiteral("Done")));
+    window.close();
+}
+
+// The plain action every mainstream file manager offers: the members of the
+// archive land in the folder the archive is in, with no folder in between. The
+// new-folder command above must keep behaving exactly as it did.
+void TestArchiveExtract::extractHerePutsMembersNextToTheArchive()
+{
+    MainWindow window{QString()};
+    window.show();
+    Panel *source = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+
+    const Command *const command = CommandRegistry::instance().find(
+        QStringLiteral("file.extractHere"));
+    QVERIFY(command);
+    QCOMPARE(command->category, QStringLiteral("Files"));
+    QCOMPARE(command->title, QStringLiteral("Extract here"));
+
+    selectOnly(source, QStringLiteral("sample.zip"));
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.extractHere"), context));
+
+    const QString memberPath = m_sourceFolder.path() + QStringLiteral("/doc.txt");
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(memberPath), 15000);
+    QFile member(memberPath);
+    QVERIFY(member.open(QIODevice::ReadOnly));
+    QCOMPARE(member.readAll(), QByteArray("hello from the archive"));
+
+    // No "... extracted" folder was made, and the archive was not consumed.
+    QVERIFY(!QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/sample extracted")));
+    QVERIFY(QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/sample.zip")));
+
+    // The member joins the listing of the folder that holds the archive.
+    QTRY_VERIFY_WITH_TIMEOUT(source->model()->indexOf(QStringLiteral("doc.txt")) >= 0, 10000);
     window.close();
 }
 

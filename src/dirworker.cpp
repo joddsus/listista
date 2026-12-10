@@ -7,6 +7,8 @@
 
 #if defined(Q_OS_UNIX)
 #include <dirent.h>
+#elif defined(Q_OS_WIN)
+#include <windows.h>
 #endif
 
 // Below this many names a normal folder lists almost instantly, and a
@@ -15,10 +17,11 @@ static constexpr int kProvisionalRows = 2000;
 
 namespace {
 
-// Names only, from one readdir pass. QDir::entryList() is not used here: with
-// QDir::System in its filters it stats every entry to decide what to include,
-// which is the very cost this pass exists to avoid. A folder that cannot be
-// opened yields an empty list and the full listing then reports the error.
+// Names only, from one directory read (POSIX readdir, Windows FindFirstFileW).
+// QDir::entryList() is not used here: with QDir::System in its filters it stats
+// every entry to decide what to include, which is the very cost this pass
+// exists to avoid. A folder that cannot be opened yields an empty list and the
+// full listing then reports the error.
 QStringList readLocalNames(const QString &path, bool showHidden)
 {
 #if defined(Q_OS_UNIX)
@@ -36,9 +39,37 @@ QStringList readLocalNames(const QString &path, bool showHidden)
     }
     ::closedir(dir);
     return names;
+#elif defined(Q_OS_WIN)
+    QStringList names;
+    // FindFirstFileW returns the name from the directory enumeration itself, so
+    // this pass does no stat per entry here either. A forward slash is a
+    // separator to the Win32 file APIs, so the path needs no conversion.
+    QString pattern = path;
+    if (!pattern.endsWith(QLatin1Char('/')) && !pattern.endsWith(QLatin1Char('\\')))
+        pattern += QLatin1Char('/');
+    pattern += QLatin1Char('*');
+
+    WIN32_FIND_DATAW data;
+    const HANDLE handle = ::FindFirstFileW(
+        reinterpret_cast<const wchar_t *>(pattern.utf16()), &data);
+    if (handle == INVALID_HANDLE_VALUE)
+        return names;
+    do {
+        const wchar_t *raw = data.cFileName;
+        if (raw[0] == L'.' && (raw[1] == L'\0' || (raw[1] == L'.' && raw[2] == L'\0')))
+            continue;
+        // On Windows QDir::Hidden means the hidden attribute, not a leading
+        // dot, so the filter has to follow the attribute to match the full
+        // listing.
+        if (!showHidden && (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
+            continue;
+        names.append(QString::fromWCharArray(raw));
+    } while (::FindNextFileW(handle, &data));
+    ::FindClose(handle);
+    return names;
 #else
-    // Windows has no cheap readdir equivalent here; the full listing is the
-    // only path, so no provisional rows are sent.
+    // No cheap directory read here; the full listing is the only path, so no
+    // provisional rows are sent.
     Q_UNUSED(path)
     Q_UNUSED(showHidden)
     return QStringList();

@@ -140,8 +140,9 @@ compare; the extra time is the digit scan that decides which path to take.
 
 A folder of 100,000 entries took 1.2-2.4 s to show anything, because the whole
 listing waited for a stat of every entry. A local folder with 2,000 or more
-names now publishes the names from one readdir pass first, and the full listing
-replaces them when the metadata is ready. The order, sizes and kinds of the
+names now publishes the names from one directory read first (POSIX `readdir`,
+Windows `FindFirstFileW`), and the full listing replaces them when the metadata
+is ready. The order, sizes and kinds of the
 settled listing are unchanged: the provisional rows are only an early paint.
 
 Measured on this machine, Release build, tmpfs folder, three runs. Two

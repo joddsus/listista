@@ -7,7 +7,8 @@ Last updated: 2026-12-09.
 - [x] **A folder of 100,000 or 500,000 entries paints rows at once.** The wait
   was the metadata pass: `QDir::entryInfoList()` stats every entry, so nothing
   appeared until all of them were ready. `DirWorker` now reads the names of a
-  local folder with one readdir pass (POSIX `opendir`/`readdir`), sends them to
+  local folder with one directory read (POSIX `opendir`/`readdir`, Windows
+  `FindFirstFileW`), sends them to
   the model as provisional rows when there are 2,000 or more, and the full
   listing replaces them. Provisional rows carry no size and their kind is not
   yet known; the panel footer says "Listing N names…" instead of counting them
@@ -31,11 +32,19 @@ Last updated: 2026-12-09.
   returning it as a successful, empty listing: a share that drops out shows the
   error and clears the rows. A navigation during a provisional load drops the
   old names; a reload after a delete leaves no stale row. Covered by
-  `test_listingedge` (13 cases): provisional names before the full listing
+  `test_listingedge` (15 cases): provisional names before the full listing
   with no size claimed, no provisional pass for a small folder, switching
   folder mid-load, refresh after delete, a symlink loop (listed as rows, never
   walked), a 180-character name, a folder made unreadable mid-load, a 20,000-row
   folder, Unicode names, a missing folder and links.
+
+- [x] **Windows has the same pass (10 December 2026).** Windows sent no
+  provisional rows, so a folder of 100,000 entries there waited for the whole
+  metadata scan. `readLocalNames()` now also reads the directory with one
+  `FindFirstFileW` enumeration, which returns each name from the directory
+  read itself, and filters hidden entries by the hidden attribute, the way
+  `QDir::Hidden` does on Windows. The provisional test case no longer skips on
+  Windows. No Windows timings were taken, so none are claimed.
 
 
 ## Sort by type and a faster first listing (9 December 2026)

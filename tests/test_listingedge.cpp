@@ -410,8 +410,10 @@ QString firstRowsMismatch(const LoadedNames &load)
 // Takes read access away from a folder for the life of the object. A Windows
 // folder cannot lose every permission bit the way a POSIX one can, so there the
 // read right is denied with icacls; the deny names every user, which includes
-// the one running the test. The destructor gives the access back, so a failed
-// check never leaves an unreadable folder behind.
+// the one running the test. The backup privileges are switched off first: an
+// elevated runner can hold them, and an enabled one lets the file APIs open a
+// folder that the access control list denies. The destructor gives the access
+// back, so a failed check never leaves an unreadable folder behind.
 class ReadDenial
 {
 public:
@@ -421,6 +423,8 @@ public:
     bool deny()
     {
 #if defined(Q_OS_WIN)
+        setPrivilegeState(SE_BACKUP_NAME, 0);
+        setPrivilegeState(SE_RESTORE_NAME, 0);
         // A command-line tool wants the native separator in its path argument.
         return runIcacls({QDir::toNativeSeparators(m_path), QStringLiteral("/deny"),
                           QStringLiteral("*S-1-1-0:(RD)")});
@@ -442,9 +446,54 @@ public:
 #endif
     }
 
+    // What the last icacls run said, so a failure names the reason.
+    QString lastCommand() const { return m_lastRun; }
+
+    // The raw call the listing makes, also for the failure message: with the
+    // deny in place it must fail, and its error says why it did or did not.
+    QString probe() const
+    {
+#if defined(Q_OS_WIN)
+        WIN32_FIND_DATAW data;
+        const QString pattern = WinPath::folderPattern(m_path);
+        const HANDLE handle = ::FindFirstFileExW(reinterpret_cast<LPCWSTR>(pattern.utf16()),
+                                                 FindExInfoBasic, &data, FindExSearchNameMatch,
+                                                 nullptr, FIND_FIRST_EX_LARGE_FETCH);
+        if (handle == INVALID_HANDLE_VALUE)
+            return QStringLiteral("the raw listing failed with error %1").arg(::GetLastError());
+        ::FindClose(handle);
+        return QStringLiteral("the raw listing still opened the folder");
+#else
+        return QString();
+#endif
+    }
+
 private:
 #if defined(Q_OS_WIN)
-    static bool runIcacls(const QStringList &arguments)
+    // An attribute of 0 disables the privilege; SE_PRIVILEGE_ENABLED would
+    // enable it. A failure is not fatal: the deny is checked afterwards.
+    static bool setPrivilegeState(const wchar_t *name, DWORD attributes)
+    {
+        HANDLE token = nullptr;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                                &token))
+            return false;
+        LUID luid;
+        bool ok = false;
+        if (::LookupPrivilegeValueW(nullptr, name, &luid)) {
+            TOKEN_PRIVILEGES privileges;
+            privileges.PrivilegeCount = 1;
+            privileges.Privileges[0].Luid = luid;
+            privileges.Privileges[0].Attributes = attributes;
+            ok = ::AdjustTokenPrivileges(token, FALSE, &privileges, sizeof(privileges), nullptr,
+                                         nullptr)
+                 && ::GetLastError() == ERROR_SUCCESS;
+        }
+        ::CloseHandle(token);
+        return ok;
+    }
+
+    bool runIcacls(const QStringList &arguments)
     {
         QString program
             = qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/icacls.exe");
@@ -452,14 +501,21 @@ private:
         if (!QFileInfo::exists(program))
             program = QStringLiteral("icacls");
         QProcess process;
+        process.setProcessChannelMode(QProcess::MergedChannels);
         process.start(program, arguments);
-        if (!process.waitForStarted(30000) || !process.waitForFinished(60000))
+        if (!process.waitForStarted(30000) || !process.waitForFinished(60000)) {
+            m_lastRun = QStringLiteral("icacls did not finish");
             return false;
+        }
+        m_lastRun = QStringLiteral("icacls exit %1: %2")
+                        .arg(process.exitCode())
+                        .arg(QString::fromLocal8Bit(process.readAll()).trimmed());
         return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
     }
 #endif
 
     QString m_path;
+    QString m_lastRun;
 };
 
 } // namespace
@@ -537,6 +593,15 @@ void TestListingEdge::trailingDotAndSpaceNamesMatchTheFirstRows()
     QCOMPARE(load.settled.size(), 2002);
     QVERIFY2(load.settled.contains(dotName), qPrintable(load.settled.join(QStringLiteral(", "))));
     QVERIFY2(load.settled.contains(spaceName), qPrintable(load.settled.join(QStringLiteral(", "))));
+
+#if defined(Q_OS_WIN)
+    // Qt's recursive remove leaves these two names behind, so the temporary
+    // folder would survive the test; delete them in the form that can name them.
+    ::DeleteFileW(reinterpret_cast<LPCWSTR>(
+        WinPath::extended(QDir(folder.path()).filePath(dotName)).utf16()));
+    ::DeleteFileW(reinterpret_cast<LPCWSTR>(
+        WinPath::extended(QDir(folder.path()).filePath(spaceName)).utf16()));
+#endif
 }
 
 void TestListingEdge::nonBmpNamesMatchTheFirstRows()
@@ -762,7 +827,10 @@ void TestListingEdge::refreshIntoAnUnreadableFolderClearsTheRows()
     const bool readable
         = !QDir(folder.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
 #if defined(Q_OS_WIN)
-    QVERIFY2(!readable, "the folder is still readable, so the refusal cannot be seen");
+    QVERIFY2(!readable,
+             qPrintable(QStringLiteral("the folder is still readable, so the refusal cannot be "
+                                       "seen; %1; %2")
+                            .arg(denial.lastCommand(), denial.probe())));
 #else
     if (readable) {
         QVERIFY(denial.allow());
@@ -797,7 +865,10 @@ void TestListingEdge::folderThatCannotBeReadIsReported()
     // refusal; on Windows the deny is for every user, so it must take effect.
     const bool readable = !QDir(locked).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty();
 #if defined(Q_OS_WIN)
-    QVERIFY2(!readable, "the folder is still readable, so the refusal cannot be seen");
+    QVERIFY2(!readable,
+             qPrintable(QStringLiteral("the folder is still readable, so the refusal cannot be "
+                                       "seen; %1; %2")
+                            .arg(denial.lastCommand(), denial.probe())));
 #else
     if (readable) {
         QVERIFY(denial.allow());

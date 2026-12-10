@@ -1,0 +1,10 @@
+# Leaks inside Qt and OpenSSL that every test process reports at exit, with no
+# direct root and no frame in Listista's own code. They come from library-wide
+# caches (icons, TLS state) that outlive the test's objects. Suppress the
+# libraries, not our sources: a leak allocated by Listista still fails the run.
+leak:libQt6Core.so
+leak:libQt6Gui.so
+leak:libQt6Widgets.so
+leak:libQt6Network.so
+leak:libcrypto.so
+leak:libssl.so

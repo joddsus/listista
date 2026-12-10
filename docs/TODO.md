@@ -869,3 +869,87 @@ Last updated: 2026-12-10.
   the same conflict question and nothing is replaced silently. Covered by
   `TestArchiveExtract::extractHerePutsMembersNextToTheArchive`, and the
   existing three cases for `file.extract` are unchanged.
+
+## Adversarial filesystem shapes (10 December 2026)
+
+A sanitizer build (Debug, `-fsanitize=address,undefined
+-fno-sanitize-recover=undefined`) ran the whole suite:
+
+```
+cmake -S . -B /tmp/asan -DLISTISTA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_PREFIX_PATH=$HOME/qt-env \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined'
+cmake --build /tmp/asan --parallel 4
+cd /tmp/asan && ASAN_OPTIONS=detect_leaks=1 \
+  LSAN_OPTIONS=suppressions=/path/to/listista/tools/lsan.supp \
+  UBSAN_OPTIONS=print_stacktrace=1 QT_QPA_PLATFORM=offscreen \
+  LD_LIBRARY_PATH=$HOME/qt-env/lib ctest --output-on-failure -j 2
+```
+
+Result: `100% tests passed out of 70`, with no AddressSanitizer and no
+UndefinedBehaviorSanitizer report. Without the suppression file 15 tests
+"failed" on LeakSanitizer output alone: every reported block is an indirect leak
+allocated inside Qt or OpenSSL, with no direct root and no Listista frame.
+`tools/lsan.supp` names those libraries only, so a leak allocated by Listista
+still fails the run.
+
+A scratch folder of hostile entries was listed through the real local backend
+and through `DirModel`, and the rows were compared with a raw
+`readdir`+`lstat` oracle — the same calls `ls -l` and `stat` make, not another
+Qt call. The comparison ran on tmpfs and on the 9p host mount. Cases, verdicts
+and the tests that now hold them:
+
+| Shape | Ground truth | Verdict |
+| --- | --- | --- |
+| combining marks (`e` + U+0301) | one entry, 1 byte | listed, name unchanged. No defect |
+| emoji, ZWJ family (non-BMP) | one entry each | listed, name unchanged. No defect |
+| invalid UTF-8 in a name (`0xFF`, `0xFE`) | two entries | **defect**: Qt's listing dropped both, so two files that `ls` shows were invisible in every window. Fixed by reading names with `opendir`/`readdir`; test `TestListingEdge::namesThatAreNotUtf8StillAppear` (fails on the old code: 1 row vs 3) |
+| newline, tab in a name | one entry each | listed literally, 1:1 with the oracle. No defect |
+| glob metacharacters (`*`, `?`, `[a-z]`, backslash) | one entry each | listed literally; the listing never treats a name as a pattern. No defect |
+| copy-name with a trailing space, leading dash | one entry each | listed, size and kind match. No defect; the rename and create dialogs still refuse such names on purpose |
+| hidden entry (`.hidden`) | one entry | shown with hidden files on, left out with them off, as before. No defect |
+| dangling symbolic link | link, unreadable, size = link's own | **defect**: the row kept `unreadable`, but its size was 0 while `lstat` reports the link (14 bytes here). Fixed with the same raw listing; a row now matches `stat` |
+| link to a file, link to a folder | target kind and size | match. No defect; `remove` still deletes the link, not the target |
+| permission-denied folder (mode 000) | `opendir` fails | one error naming the folder, 0 rows, no partial rows. No defect |
+| permission-denied file (mode 000) | still statable | row with its real size, not marked unreadable, as `ls` shows it. No defect |
+| 100,000 entries in one folder | 100,000 entries | 100,000 rows, 0 mismatches (3.7 s against 1.4 s for the bare oracle on tmpfs). No defect |
+| a path of 5,045 characters (over `PATH_MAX`) | `stat` fails `ENAMETOOLONG` | **defect**: the kernel cannot open it, but the app said "does not exist" for a folder that is there. It now says "is too long to open"; test `TestListingEdge::pathLongerThanTheSystemLimitIsReported` (fails on the old code) |
+| 5,000 deletes and 5,000 renames during a 50,000-entry listing | 45,000 entries after the churn | the listing in flight is a snapshot (45,164 rows: some removed entries were read before deletion); it invents no row, and the next listing is exactly the oracle's 45,000. No defect: a panel that is open when entries change is refreshed the same way a watcher signal does |
+| entries that appear during a listing | present after the next load | same snapshot rule; no duplicate and no missing row after the refresh. No defect |
+
+Three more fixes came out of the same pass:
+
+- **Case-only rename** (`File.txt` → `file.txt`) was refused on macOS and
+  Windows, because the target resolves to the source file and the collision
+  check said "already exists". Finder, Explorer, Dolphin and Thunar all rename
+  it. Both rename paths now recognise the same file by canonical path;
+  covered by `TestFileOps::caseOnlyRenameKeepsOneFile` and
+  `TestListingEdge::caseOnlyRenameIsNotACollision` (the first fails on the old
+  code on a case-insensitive volume).
+- **A failed overwrite through `Vfs::put` deleted the file it was replacing**:
+  the local backend removed the target and copied afterwards. It now copies to
+  a staged sibling and publishes it, so a failed copy leaves the saved version
+  intact. Covered by `TestUpload::failedLocalReplaceKeepsTheOldFile` (fails on
+  the old code).
+- The Unix listing therefore no longer uses `QDir::entryInfoList`; it reads
+  names itself and stats each one. This is not a speed change: the measured
+  A/B in `docs/COMPETITION.md` found no difference either way, so the raw read
+  is kept for the correctness above, not for time.
+
+Known limitations left open:
+
+- A name that is not valid UTF-8 has no `QString` form. It is listed, but two
+  such names can look identical (both decode to U+FFFD), and it cannot be
+  opened, renamed, copied or deleted from the app, because every path the app
+  builds goes back through UTF-8. Fixing that needs a byte-preserving path
+  layer, not a patch to the listing.
+- **Flat View** still walks with `QDirIterator`, so it drops such a name. The
+  same raw walk would have to be written for that mode.
+- On Unix a path longer than `PATH_MAX` cannot be opened at all; the Windows
+  extended-length form has no such limit and is used there. An absolute path
+  that long also makes `getcwd` fail, so the app cannot form it from a current
+  folder — it can only be reached if it is typed or stored.
+- The 100,000-entry scratch case is not in the suite (creating the tree takes
+  about a minute); the checked-in benchmark covers 20,000 entries on every CI
+  platform.

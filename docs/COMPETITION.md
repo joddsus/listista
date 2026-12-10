@@ -274,8 +274,15 @@ kinds, link flags, sizes, dates and unreadable flags, checked by fingerprint):
 
 The paired median changes sign between runs of the same pair, and none of these
 counts is a result on its own. There is no win outside the noise on either
-filesystem, so the change is gone: `LocalBackend::list` is the `entryInfoList`
-loop on every platform again, and the benchmark stays.
+filesystem, so the change was reverted: `LocalBackend::list` went back to the
+`entryInfoList` loop, and the benchmark stays.
+
+It has since come back for a different reason. Qt's own listing drops a
+filename that is not valid UTF-8, and a file `ls` shows must not be invisible in
+the window. The Unix backend now reads the names with `readdir` — it needs the
+raw bytes for that — and stats each one. The numbers above still say that this
+loop is no faster; it is there for correctness. See the adversarial cases in
+`docs/TODO.md`.
 
 There is no real disk here to test on: this container has no block device.
 `/dev/shm` is tmpfs, and `/` and `/workspace` are 9p mounts of a host directory

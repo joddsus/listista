@@ -20,6 +20,13 @@
 #include "vfs_local.h"
 #include "winpath.h"
 
+#if defined(Q_OS_UNIX)
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 // The listing path is where a file manager meets the filesystem, so this suite
 // feeds it the things that break naive code: a very large folder, names with
 // Unicode and shell-special characters, a missing folder, one that cannot be
@@ -47,6 +54,27 @@ QStringList names(const DirModel &model)
     return result;
 }
 
+#if defined(Q_OS_UNIX)
+// A folder chain whose absolute path is longer than PATH_MAX. It is built one
+// relative component at a time, because no single call may carry the long path,
+// and it is removed the same way: from inside, one level up.
+struct DeepTree
+{
+    QTemporaryDir root;
+    QString absolute;
+    QList<QByteArray> levels;
+
+    ~DeepTree()
+    {
+        for (int i = levels.size() - 1; i >= 0; --i) {
+            (void)::chdir("..");
+            (void)::rmdir(levels.at(i).constData());
+        }
+        (void)::chdir("/");
+    }
+};
+#endif
+
 } // namespace
 
 class TestListingEdge : public QObject
@@ -73,6 +101,9 @@ private slots:
     void symlinkLoopsDoNotHangListing();
     void veryLongNameIsListed();
     void refreshIntoAnUnreadableFolderClearsTheRows();
+    void namesThatAreNotUtf8StillAppear();
+    void caseOnlyRenameIsNotACollision();
+    void pathLongerThanTheSystemLimitIsReported();
 
 private:
     QTemporaryDir m_config;
@@ -918,6 +949,133 @@ void TestListingEdge::folderThatCannotBeReadIsReported()
     QVERIFY2(error.contains(QStringLiteral("cannot be read")), qPrintable(error));
 
     QVERIFY(denial.allow());
+}
+
+// A filename is a byte string on Unix, and not every byte string is UTF-8. Qt's
+// own directory listing drops such a name, so `ls` shows a file the window
+// never did. The rows are compared with a raw readdir count, because that is
+// the ground truth and Qt is the code under test.
+void TestListingEdge::namesThatAreNotUtf8StillAppear()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(writeOne(folder.path() + QStringLiteral("/plain.txt")));
+
+    QByteArray first;
+    QByteArray second;
+#if defined(Q_OS_UNIX)
+    // Two names that are legal files and not legal UTF-8, differing only in the
+    // byte no UTF-8 decoder accepts.
+    first = QFile::encodeName(folder.path()) + "/not-utf8-\xff.txt";
+    second = QFile::encodeName(folder.path()) + "/not-utf8-\xfe.txt";
+    for (const QByteArray &raw : {first, second}) {
+        const int fd = ::open(raw.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0)
+            ::close(fd);
+    }
+#endif
+
+    // Ground truth: the directory counts itself.
+    int expected = 0;
+#if defined(Q_OS_UNIX)
+    if (DIR *handle = ::opendir(QFile::encodeName(folder.path()).constData())) {
+        while (const dirent *item = ::readdir(handle)) {
+            if (qstrcmp(item->d_name, ".") != 0 && qstrcmp(item->d_name, "..") != 0)
+                ++expected;
+        }
+        ::closedir(handle);
+    }
+#else
+    expected = int(QDir(folder.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size());
+#endif
+    QVERIFY(expected >= 1);
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), expected, 10000);
+    QCOMPARE(names(model).size(), expected);
+
+#if defined(Q_OS_UNIX)
+    // The filesystem may refuse such a name (some do); whatever it accepted has
+    // to be listed, under the replacement character a QString can hold.
+    int created = 0;
+    for (const QByteArray &raw : {first, second}) {
+        if (::access(raw.constData(), F_OK) == 0)
+            ++created;
+    }
+    if (created > 0) {
+        const QString shown = QFile::decodeName("not-utf8-\xff.txt");
+        QVERIFY2(shown.contains(QChar::ReplacementCharacter), qPrintable(shown));
+        QCOMPARE(names(model).count(shown), created);
+    }
+
+    // Qt cannot name these files, so it cannot remove them either; take them
+    // out by their raw bytes or the temporary folder is left behind.
+    for (const QByteArray &raw : {first, second})
+        ::unlink(raw.constData());
+#endif
+}
+
+// A rename that only changes case is a rename, not a collision. On a
+// case-insensitive volume (macOS, Windows) the target name already resolves to
+// the source file, and refusing it left the user unable to change the case.
+void TestListingEdge::caseOnlyRenameIsNotACollision()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString oldPath = folder.path() + QStringLiteral("/MixedCase.txt");
+    QVERIFY(writeOne(oldPath));
+
+    QString newUri;
+    QString error;
+    QVERIFY2(Vfs::instance().rename(QUrl::fromLocalFile(oldPath).toString(),
+                                    QStringLiteral("mixedcase.txt"), &newUri, &error),
+             qPrintable(error));
+    const QString newPath = Vfs::localPathOf(newUri);
+    QCOMPARE(QFileInfo(newPath).fileName(), QStringLiteral("mixedcase.txt"));
+    QCOMPARE(QDir(folder.path()).entryList(QDir::Files | QDir::NoDotAndDotDot),
+             QStringList{QStringLiteral("mixedcase.txt")});
+
+    // A different file that is already there is still a collision.
+    QVERIFY(writeOne(folder.path() + QStringLiteral("/other.txt")));
+    QVERIFY(!Vfs::instance().rename(QUrl::fromLocalFile(newPath).toString(),
+                                    QStringLiteral("other.txt"), &newUri, &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(QFileInfo(newPath).exists());
+    QVERIFY(QFileInfo(folder.path() + QStringLiteral("/other.txt")).exists());
+}
+
+// A folder that exists but whose absolute path is longer than PATH_MAX cannot
+// be opened by the kernel. The app used to report it as missing, which is the
+// one thing it is not.
+void TestListingEdge::pathLongerThanTheSystemLimitIsReported()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows opens a path past MAX_PATH through the extended-length form");
+#else
+    DeepTree tree;
+    QVERIFY(tree.root.isValid());
+    const QByteArray root = QFile::encodeName(tree.root.path());
+    QCOMPARE(::chdir(root.constData()), 0);
+    QByteArray absolute = root;
+    for (int i = 0; i < 25; ++i) {
+        const QByteArray name(200, char('a' + i));
+        QCOMPARE(::mkdir(name.constData(), 0755), 0);
+        QCOMPARE(::chdir(name.constData()), 0);
+        tree.levels.append(name);
+        absolute += '/' + name;
+    }
+    tree.absolute = QString::fromLocal8Bit(absolute);
+    QVERIFY2(tree.absolute.size() > 4096, qPrintable(QString::number(tree.absolute.size())));
+
+    DirModel model;
+    QSignalSpy failed(&model, &DirModel::loadFailed);
+    model.setUri(localUri(tree.absolute));
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 10000);
+    QCOMPARE(model.rowCount(), 0);
+    QVERIFY2(model.lastError().contains(QStringLiteral("too long")),
+             qPrintable(model.lastError()));
+#endif
 }
 
 QTEST_GUILESS_MAIN(TestListingEdge)

@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QSet>
 #include <QTemporaryDir>
+#include <QUrl>
 
 #include <memory>
 
@@ -107,6 +108,7 @@ private slots:
     void folderUploadsRecursivelyAndKeepsEmptyFolders();
     void linksAreRejectedNotFollowed();
     void readOnlyTargetFailsWithoutTouchingAnything();
+    void failedLocalReplaceKeepsTheOldFile();
 };
 
 static void registerBackends()
@@ -335,6 +337,37 @@ void TestUpload::readOnlyTargetFailsWithoutTouchingAnything()
     QCOMPARE(result.failed.size(), 1);
     QVERIFY(!error.isEmpty());
     QVERIFY(QFile::exists(source));
+}
+
+// Saving over a local file is a replace, and a replace that fails must leave
+// the file the user already had. The backend used to remove the target and copy
+// afterwards, so a failed copy deleted the saved version.
+void TestUpload::failedLocalReplaceKeepsTheOldFile()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString dest = tmp.path() + QStringLiteral("/notes.txt");
+    const QByteArray saved("the version the user already has");
+    writeFile(dest, saved);
+
+    const QString targetUri = QUrl::fromLocalFile(tmp.path()).toString();
+    const QString missing = tmp.path() + QStringLiteral("/gone.txt");
+    QString error;
+    QVERIFY(!Vfs::instance().put(targetUri, QStringLiteral("notes.txt"), missing, &error));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(readFile(dest), saved);
+
+    // The successful replace still overwrites, through a staged copy.
+    const QString source = tmp.path() + QStringLiteral("/new.txt");
+    writeFile(source, "new");
+    QVERIFY2(Vfs::instance().put(targetUri, QStringLiteral("notes.txt"), source, &error),
+             qPrintable(error));
+    QCOMPARE(readFile(dest), QByteArray("new"));
+
+    // No staging file is left behind next to the target.
+    const QStringList leftovers
+        = QDir(tmp.path()).entryList(QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    QCOMPARE(leftovers, (QStringList{QStringLiteral("new.txt"), QStringLiteral("notes.txt")}));
 }
 
 QTEST_MAIN(TestUpload)

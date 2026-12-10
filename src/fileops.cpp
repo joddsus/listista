@@ -2301,6 +2301,19 @@ bool createFile(const QString &parentDir, const QString &name, QString *newPath,
     return true;
 }
 
+namespace {
+
+// True when the two paths reach the same file. That is how a case-only rename
+// looks on a case-insensitive volume: the target "exists" because it is the
+// source spelled differently.
+bool sameFile(const QString &a, const QString &b)
+{
+    const QString first = QFileInfo(a).canonicalFilePath();
+    return !first.isEmpty() && first == QFileInfo(b).canonicalFilePath();
+}
+
+} // namespace
+
 bool rename(const QString &path, const QString &newName, QString *newPath, QString *error)
 {
     const QFileInfo info(path);
@@ -2312,7 +2325,11 @@ bool rename(const QString &path, const QString &newName, QString *newPath, QStri
         return true;
     }
 
-    if (QFileInfo::exists(target) || QFileInfo(target).isSymLink()) {
+    // Finder, Explorer, Dolphin and Thunar all rename `File` to `FILE`. The
+    // target of that rename exists on a case-insensitive volume, so only a
+    // different file is a collision.
+    if ((QFileInfo::exists(target) && !sameFile(path, target))
+        || QFileInfo(target).isSymLink()) {
         if (error)
             *error = QObject::tr("%1 already exists").arg(newName);
         return false;

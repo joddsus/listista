@@ -48,6 +48,7 @@ private slots:
     void copyMissingSourceReportsFailure();
     void copyIntoUnwritableTargetReportsFailure();
     void copyKeepsUnicodeName();
+    void caseOnlyRenameKeepsOneFile();
 };
 
 namespace {
@@ -107,6 +108,41 @@ QByteArray userAttribute(const QString &path, const QByteArray &name)
 #endif
 
 } // namespace
+
+// A case-only rename is how a user changes `Photo.JPG` to `photo.jpg`. On a
+// case-insensitive volume the target already exists because it is the source
+// spelled differently; refusing it as a collision made the rename impossible.
+void TestFileOps::caseOnlyRenameKeepsOneFile()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString path = tmp.path() + QStringLiteral("/MixedCase.txt");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("x"), qint64(1));
+    file.close();
+
+    QString renamed;
+    QString error;
+    QVERIFY2(FileOps::rename(path, QStringLiteral("mixedcase.txt"), &renamed, &error),
+             qPrintable(error));
+    QCOMPARE(QFileInfo(renamed).fileName(), QStringLiteral("mixedcase.txt"));
+    QVERIFY(QFileInfo(renamed).exists());
+    QCOMPARE(QDir(tmp.path()).entryList(QDir::Files | QDir::NoDotAndDotDot),
+             QStringList{QStringLiteral("mixedcase.txt")});
+
+    // Renaming onto a different file that is already there is still refused,
+    // and neither file is touched.
+    const QString other = tmp.path() + QStringLiteral("/other.txt");
+    QFile second(other);
+    QVERIFY(second.open(QIODevice::WriteOnly));
+    second.close();
+    QString refused;
+    QVERIFY(!FileOps::rename(renamed, QStringLiteral("other.txt"), &refused, &error));
+    QVERIFY2(error.contains(QStringLiteral("already exists")), qPrintable(error));
+    QVERIFY(QFileInfo(renamed).exists());
+    QVERIFY(QFileInfo(other).exists());
+}
 
 void TestFileOps::copyOverwritesByStaging()
 {

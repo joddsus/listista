@@ -2,9 +2,44 @@
 #include "atomicfile.h"
 #include "winpath.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+
+#if defined(Q_OS_UNIX)
+#include <dirent.h>
+#include <sys/stat.h>
+#include <cerrno>
+#endif
+
+namespace {
+
+#if defined(Q_OS_UNIX)
+// The modification time in milliseconds. struct stat spells the sub-second part
+// st_mtim on Linux and FreeBSD and st_mtimespec on macOS; the listing shows the
+// same instant QFileInfo would.
+qint64 modifiedMs(const struct ::stat &st)
+{
+#if defined(Q_OS_MACOS)
+    const qint64 nsec = qint64(st.st_mtimespec.tv_nsec);
+#else
+    const qint64 nsec = qint64(st.st_mtim.tv_nsec);
+#endif
+    return qint64(st.st_mtime) * 1000 + nsec / 1000000;
+}
+#endif
+
+// True when the two paths name the same file. A case-only rename asks for a
+// path that "exists" on a case-insensitive volume because it is the source
+// spelled differently; the canonical paths collapse that to one answer.
+bool sameFile(const QString &a, const QString &b)
+{
+    const QString first = QFileInfo(a).canonicalFilePath();
+    return !first.isEmpty() && first == QFileInfo(b).canonicalFilePath();
+}
+
+} // namespace
 
 bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                         QString *error)
@@ -16,6 +51,17 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
     // program makes use WinPath directly.
     const QDir dir(uri.path);
     if (!dir.exists()) {
+#if defined(Q_OS_UNIX)
+        // An existing folder whose absolute path is longer than PATH_MAX cannot
+        // be reached by the kernel at all. Saying it does not exist would send
+        // the user looking for a folder that is there; `stat` gives the reason.
+        struct stat st;
+        if (::stat(QFile::encodeName(uri.path).constData(), &st) != 0 && errno == ENAMETOOLONG) {
+            if (error)
+                *error = QStringLiteral("%1 is too long to open").arg(uri.path);
+            return false;
+        }
+#endif
         if (error)
             *error = QStringLiteral("%1 does not exist").arg(uri.path);
         return false;
@@ -30,6 +76,74 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         return false;
     }
 
+    entries->clear();
+
+#if defined(Q_OS_UNIX)
+    // Names come from the raw directory read. QDir::entryInfoList drops a name
+    // that is not valid UTF-8 (measured: two files named with 0xFF and 0xFE
+    // bytes were both missing), and a file that `ls` shows must not vanish from
+    // the window. Such a name decodes with the replacement character, which is
+    // all a QString can hold: it can be listed and counted, but not opened or
+    // renamed, because no QString path reaches its bytes.
+    const QByteArray root = QFile::encodeName(uri.path);
+    DIR *handle = ::opendir(root.constData());
+    if (!handle) {
+        if (error)
+            *error = QStringLiteral("%1 cannot be read").arg(uri.path);
+        return false;
+    }
+
+    while (const dirent *item = ::readdir(handle)) {
+        const char *raw = item->d_name;
+        // QDir always leaves out the two dot entries.
+        if (raw[0] == '.' && (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0')))
+            continue;
+        // On Unix Qt's Hidden filter means a name that starts with a dot.
+        if (!includeHidden && raw[0] == '.')
+            continue;
+
+        QByteArray full = root;
+        if (!full.endsWith('/'))
+            full += '/';
+        full += raw;
+
+        Entry entry;
+        entry.name = QFile::decodeName(raw);
+
+        struct stat link;
+        const bool linkKnown = ::lstat(full.constData(), &link) == 0;
+
+        entry.isSymLink = linkKnown && S_ISLNK(link.st_mode);
+
+        // The target holds the kind, the size and the date of an ordinary
+        // entry. A link to nothing has no target: it stays in the listing as
+        // unreadable, with the link's own size and date, which is what lstat
+        // and QFileInfo report for it.
+        struct stat target;
+        bool targetKnown = false;
+        if (linkKnown) {
+            target = link;
+            targetKnown = true;
+            if (entry.isSymLink)
+                targetKnown = ::stat(full.constData(), &target) == 0;
+        }
+
+        entry.isDir = targetKnown && S_ISDIR(target.st_mode);
+        entry.size = entry.isDir ? 0 : (targetKnown ? qint64(target.st_size)
+                                                    : (linkKnown ? qint64(link.st_size) : 0));
+        entry.hasSize = !entry.isDir;
+        if (targetKnown)
+            entry.modified = QDateTime::fromMSecsSinceEpoch(modifiedMs(target));
+        else if (linkKnown)
+            entry.modified = QDateTime::fromMSecsSinceEpoch(modifiedMs(link));
+        // exists() performs the actual stat. A dangling link or an entry whose
+        // metadata cannot be read stays in the listing but is explicitly
+        // unreadable; this is not inferred from its name or extension.
+        entry.unreadable = !targetKnown;
+        entries->append(entry);
+    }
+    ::closedir(handle);
+#else
     // System includes entries whose target stat fails, notably dangling
     // symlinks. Without it QDir silently drops them, so they cannot be shown or
     // counted as unreadable.
@@ -37,10 +151,11 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
     if (includeHidden)
         filters |= QDir::Hidden;
 
+    // Qt gathers the name and the attributes of every entry from the same
+    // directory read on Windows (FindFirstFile), so its own listing is already
+    // one call per entry and is kept here.
     const QFileInfoList infos = dir.entryInfoList(filters, QDir::NoSort);
-    entries->clear();
 
-#if defined(Q_OS_WIN)
     // Qt reports no error when it cannot open a folder: the listing comes back
     // empty, which looks like an empty folder. Ask the folder itself, but only
     // when there is nothing to show, so an ordinary folder pays nothing and a
@@ -50,7 +165,6 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
             *error = QStringLiteral("%1 cannot be read").arg(uri.path);
         return false;
     }
-#endif
 
     entries->reserve(infos.size());
 
@@ -66,12 +180,10 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         entry.size = entry.isDir ? 0 : info.size();
         entry.hasSize = !entry.isDir;
         entry.modified = info.lastModified();
-        // exists() performs the actual stat. A dangling link or an entry whose
-        // metadata cannot be read stays in the listing but is explicitly
-        // unreadable; this is not inferred from its name or extension.
         entry.unreadable = !info.exists();
         entries->append(entry);
     }
+#endif
 
     return true;
 }
@@ -161,6 +273,21 @@ bool LocalBackend::rename(const VfsUri &uri, const QString &newName, QString *ne
             *newUri = uri.toString();
         return true;
     }
+    // On a case-insensitive volume the new name exists because it is the source
+    // spelled differently. That is a rename, not a collision.
+    if (sameFile(uri.path, target)) {
+        if (!QFile::rename(uri.path, target)) {
+            if (error)
+                *error = QStringLiteral("Could not rename %1").arg(info.fileName());
+            return false;
+        }
+        if (newUri) {
+            VfsUri u = uri;
+            u.path = target;
+            *newUri = u.toString();
+        }
+        return true;
+    }
     if (QFileInfo::exists(target)) {
         if (error)
             *error = QStringLiteral("%1 already exists").arg(newName);
@@ -182,14 +309,18 @@ bool LocalBackend::rename(const VfsUri &uri, const QString &newName, QString *ne
 bool LocalBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile, QString *error)
 {
     const QString dest = QDir(targetDir.path).filePath(name);
-    if (QFile::exists(dest) && !QFile::remove(dest)) {
-        if (error)
-            *error = QStringLiteral("Could not overwrite %1").arg(name);
-        return false;
-    }
-    if (!QFile::copy(localFile, dest)) {
+    // The copy lands beside the target first and is published only when it is
+    // complete. Removing the old file first, as this used to, lost the saved
+    // version whenever the copy failed halfway.
+    const QString staged = AtomicFile::stagingPath(dest, QStringLiteral("put"));
+    if (!QFile::copy(localFile, staged)) {
+        QFile::remove(staged);
         if (error)
             *error = QStringLiteral("Could not write %1").arg(name);
+        return false;
+    }
+    if (!AtomicFile::publish(staged, dest, error)) {
+        QFile::remove(staged);
         return false;
     }
     return true;

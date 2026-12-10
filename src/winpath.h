@@ -60,12 +60,13 @@ inline QString extended(const QString &path)
 }
 
 // True when the path is long enough that only the extended-length form reaches
-// it. A drive or network root is never "long" whatever its text says.
+// it, and can carry the prefix at all: a relative path cannot, so it is never
+// "long" here whatever its text says.
 inline bool needsExtended(const QString &path)
 {
 #if defined(Q_OS_WIN)
     const QString native = QDir::toNativeSeparators(QDir::cleanPath(path));
-    return native.size() >= MAX_PATH;
+    return native.size() >= MAX_PATH && extended(native) != native;
 #else
     Q_UNUSED(path)
     return false;

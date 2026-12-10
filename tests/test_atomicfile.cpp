@@ -24,6 +24,28 @@ QByteArray read(const QString &path)
     return f.readAll();
 }
 
+// A folder deeper than MAX_PATH, where a rename needs the extended-length form
+// on Windows.
+QString makeDeepFolder(const QString &root)
+{
+    QString path = QDir(root).filePath(QStringLiteral("deep"));
+    for (int depth = 0; path.size() < 300; ++depth) {
+        path = QDir(path).filePath(
+            QStringLiteral("deep folder %1").arg(depth, 2, 10, QLatin1Char('0')));
+    }
+    if (!QDir().mkpath(path))
+        return QString();
+    return QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+}
+
+// A staged copy of a file is a hidden sibling; one left behind is litter that
+// only the random name knows about.
+QStringList stagedLeftovers(const QString &folder)
+{
+    return QDir(folder).entryList({QStringLiteral(".listista-*")},
+                                  QDir::Files | QDir::Hidden | QDir::System);
+}
+
 } // namespace
 
 class TestAtomicFile : public QObject
@@ -36,6 +58,8 @@ private slots:
     void writeReplacesAndKeepsPermissions();
     void writeFailureKeepsOriginal();
     void writeThroughSymlinkKeepsTheLink();
+    void publishIntoADeepFolderReplacesTheTarget();
+    void failedPublishInADeepFolderLeavesNothingBehind();
 };
 
 void TestAtomicFile::publishReplacesExisting()
@@ -152,6 +176,63 @@ void TestAtomicFile::writeThroughSymlinkKeepsTheLink()
     QVERIFY(!AtomicFile::write(dangling, QByteArray("x"), &error));
     QVERIFY(!error.isEmpty());
     QVERIFY(QFileInfo(dangling).isSymLink());
+}
+
+void TestAtomicFile::publishIntoADeepFolderReplacesTheTarget()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+    QVERIFY2(deep.size() > 259, qPrintable(QString::number(deep.size())));
+
+    // A first write makes the target, then a second replaces a file that is
+    // already there, which is the path a rename over an existing name takes.
+    const QString target = QDir(deep).filePath(QStringLiteral("target.txt"));
+    QString error;
+    QVERIFY2(AtomicFile::write(target, QByteArray("old"), &error), qPrintable(error));
+    QCOMPARE(read(target), QByteArray("old"));
+    QVERIFY2(AtomicFile::write(target, QByteArray("new"), &error), qPrintable(error));
+    QCOMPARE(read(target), QByteArray("new"));
+    QVERIFY(error.isEmpty());
+
+    // The same through publish, with the staged copy made here.
+    const QString staged = AtomicFile::stagingPath(target, QStringLiteral("deep"));
+    write(staged, "newer");
+    QVERIFY2(AtomicFile::publish(staged, target, &error), qPrintable(error));
+    QCOMPARE(read(target), QByteArray("newer"));
+    QVERIFY(!QFileInfo::exists(staged));
+
+    QVERIFY2(stagedLeftovers(deep).isEmpty(), qPrintable(stagedLeftovers(deep).join(',')));
+}
+
+void TestAtomicFile::failedPublishInADeepFolderLeavesNothingBehind()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+
+    const QString folderTarget = QDir(deep).filePath(QStringLiteral("taken"));
+    QVERIFY(QDir().mkpath(folderTarget));
+    const QString staged = AtomicFile::stagingPath(folderTarget, QStringLiteral("deep"));
+    write(staged, "new");
+
+    // A rename onto a folder cannot work, and the staged copy must not be left
+    // in the deep folder for nobody to find.
+    QString error;
+    QVERIFY(!AtomicFile::publish(staged, folderTarget, &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(QFileInfo(folderTarget).isDir());
+    QVERIFY(!QFileInfo::exists(staged));
+    QVERIFY2(stagedLeftovers(deep).isEmpty(), qPrintable(stagedLeftovers(deep).join(',')));
+
+    // A write that fails the same way leaves nothing either.
+    error.clear();
+    QVERIFY(!AtomicFile::write(folderTarget, QByteArray("data"), &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(QFileInfo(folderTarget).isDir());
+    QVERIFY2(stagedLeftovers(deep).isEmpty(), qPrintable(stagedLeftovers(deep).join(',')));
 }
 
 QTEST_MAIN(TestAtomicFile)

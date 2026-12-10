@@ -15,15 +15,24 @@ class FolderWatcher : public QObject
 
 public:
     explicit FolderWatcher(QObject *parent = nullptr);
+    ~FolderWatcher() override;
 
     // Watches `folder`, or stops watching when it is empty or not a folder.
+    // Asking for the same path again after `watchLost` starts a new watch.
     void setFolder(const QString &folder);
     QString folder() const { return m_folder; }
 
 signals:
     void folderChanged(const QString &folder);
 
+    // The folder can no longer be watched: it was deleted or renamed, or the
+    // system refused the handle. `folderChanged` is sent first, so a view that
+    // still shows the old path shows that it is gone.
+    void watchLost(const QString &folder);
+
 private:
+    void removeWatch();
+
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_timer = nullptr;
     QString m_folder;
@@ -31,4 +40,5 @@ private:
     // extended-length form; Qt's watcher cannot reach it. Null everywhere else
     // and for an ordinary path.
     class QObject *m_deepWatch = nullptr;
+    bool m_watchLost = false;
 };

@@ -14,6 +14,20 @@
 #include "winpath.h"
 #endif
 
+namespace {
+
+// A failed publish must not leave the staged copy behind: the caller only knows
+// the error, never the random name the copy was given.
+bool fail(const QString &staged, const QString &message, QString *error)
+{
+    QFile::remove(staged);
+    if (error)
+        *error = message;
+    return false;
+}
+
+} // namespace
+
 namespace AtomicFile {
 
 QString stagingPath(const QString &target, const QString &tag)
@@ -25,17 +39,13 @@ QString stagingPath(const QString &target, const QString &tag)
 
 bool publish(const QString &staged, const QString &target, QString *error)
 {
-    if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink()) {
-        if (error)
-            *error = QObject::tr("The staged copy of %1 is missing").arg(target);
-        return false;
-    }
+    if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink())
+        return fail(staged, QObject::tr("The staged copy of %1 is missing").arg(target), error);
 
-    if (QFileInfo(target).isDir() && !QFileInfo(target).isSymLink()) {
-        if (error)
-            *error = QObject::tr("%1 is a folder and cannot be replaced by a file").arg(target);
-        return false;
-    }
+    if (QFileInfo(target).isDir() && !QFileInfo(target).isSymLink())
+        return fail(staged,
+                    QObject::tr("%1 is a folder and cannot be replaced by a file").arg(target),
+                    error);
 
     // Flush the staged file to disk before it becomes visible under the real
     // name, so a crash right after the rename cannot leave an empty file.
@@ -49,11 +59,8 @@ bool publish(const QString &staged, const QString &target, QString *error)
             stagedFile.close();
         }
     }
-    if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) != 0) {
-        if (error)
-            *error = QObject::tr("Could not replace %1").arg(target);
-        return false;
-    }
+    if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) != 0)
+        return fail(staged, QObject::tr("Could not replace %1").arg(target), error);
     // Make the directory entry itself durable where the platform allows it.
     const QString dir = QFileInfo(target).absolutePath();
     QFile dirHandle(dir);
@@ -87,33 +94,43 @@ bool publish(const QString &staged, const QString &target, QString *error)
             break;
         ::Sleep(DWORD(20 * (attempt + 1)));
     }
-    if (QFileInfo(target).isFile() && QFile::remove(target)
-        && ::MoveFileExW(reinterpret_cast<const wchar_t *>(nativeStaged.utf16()),
-                         reinterpret_cast<const wchar_t *>(nativeTarget.utf16()),
-                         MOVEFILE_WRITE_THROUGH)) {
+    // The target is still in place. Last resort: move it aside, put the staged
+    // copy in its place, and put the old name back if that fails. Removing the
+    // target first would lose it whenever the second move also fails.
+    const bool hadTarget = QFileInfo(target).isFile() && !QFileInfo(target).isSymLink();
+    const QString backup = stagingPath(target, QStringLiteral("backup"));
+    const QString nativeBackup = WinPath::extended(backup);
+    if (hadTarget
+        && !::MoveFileExW(reinterpret_cast<const wchar_t *>(nativeTarget.utf16()),
+                          reinterpret_cast<const wchar_t *>(nativeBackup.utf16()), 0)) {
+        lastError = ::GetLastError();
+    } else if (::MoveFileExW(reinterpret_cast<const wchar_t *>(nativeStaged.utf16()),
+                             reinterpret_cast<const wchar_t *>(nativeTarget.utf16()),
+                             MOVEFILE_WRITE_THROUGH)) {
+        if (hadTarget)
+            QFile::remove(backup);
         return true;
+    } else {
+        lastError = ::GetLastError();
+        if (hadTarget)
+            ::MoveFileExW(reinterpret_cast<const wchar_t *>(nativeBackup.utf16()),
+                          reinterpret_cast<const wchar_t *>(nativeTarget.utf16()),
+                          MOVEFILE_WRITE_THROUGH);
     }
-    if (error)
-        *error = QObject::tr("Could not replace %1 (Windows error %2)")
-                     .arg(target)
-                     .arg(lastError);
-    return false;
+    return fail(staged,
+                QObject::tr("Could not replace %1 (Windows error %2)").arg(target, QString::number(lastError)),
+                error);
 #else
     // No atomic replacement primitive: keep the old target until the new file
     // has been moved into place under a backup name.
     const QString backup = stagingPath(target, QStringLiteral("backup"));
     const bool hadTarget = QFileInfo::exists(target) || QFileInfo(target).isSymLink();
-    if (hadTarget && !QFile::rename(target, backup)) {
-        if (error)
-            *error = QObject::tr("Could not replace %1").arg(target);
-        return false;
-    }
+    if (hadTarget && !QFile::rename(target, backup))
+        return fail(staged, QObject::tr("Could not replace %1").arg(target), error);
     if (!QFile::rename(staged, target)) {
         if (hadTarget)
             QFile::rename(backup, target);
-        if (error)
-            *error = QObject::tr("Could not replace %1").arg(target);
-        return false;
+        return fail(staged, QObject::tr("Could not replace %1").arg(target), error);
     }
     if (hadTarget)
         QFile::remove(backup);

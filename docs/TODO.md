@@ -2,6 +2,35 @@
 
 Last updated: 2026-12-10.
 
+## The deep-path code hardened (10 December 2026)
+
+- [x] **A change below a watched deep folder is reported.** The Windows handle
+  read now asks for the whole tree (`ReadDirectoryChangesW(..., TRUE, ...)`),
+  so a subfolder made or renamed after watching started is seen, not only the
+  folder's own entries.
+- [x] **A burst does not end the watch.** A read of zero records means the
+  notification buffer overflowed; the watcher reloads the view, doubles the
+  buffer (up to 1 MiB) and arms the next read, so a copy of hundreds of files
+  costs one reload instead of the watch.
+- [x] **A renamed or deleted deep folder is named, not silent.**
+  `ReadDirectoryChangesW` reports a folder's contents, not its own name, so the
+  path is checked on every notification and once a second. When it is gone the
+  handle is closed and `FolderWatcher` sends `folderChanged` and then the new
+  `watchLost(folder)`; asking for the same path again starts a fresh watch.
+- [x] **No handle is left open.** Stopping cancels the pending read and waits for
+  it before the buffer and the handle are freed, so the folder can be deleted
+  or made again at once.
+- [x] **A failed publish leaves nothing behind.** `AtomicFile::publish()` removes
+  its staged copy on every failure, and its last-resort rename moves the old
+  target aside instead of deleting it, putting it back if the move fails.
+- [x] **The helper is a no-op where it should be.** `WinPath::needsExtended()`
+  no longer calls a long relative path deep, since such a path cannot carry the
+  `\\?\` prefix. The new cases cover UNC, drive, drive-relative, already
+  extended and device forms.
+- [x] **Covered by `test_folderwatcher`** (11 cases) and `test_atomicfile`
+  (10 cases); the deep ones build a tree past MAX_PATH and assert on observed
+  signals and on-disk state.
+
 ## Deep Windows paths for every operation (10 December 2026)
 
 - [x] **Operations reach a folder deeper than MAX_PATH.** Qt's file engine

@@ -1,10 +1,60 @@
 #include <QtTest/QtTest>
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 
 #include "folderwatcher.h"
+#include "winpath.h"
+
+namespace {
+
+bool writeFile(const QString &path, const QByteArray &data = QByteArray("x"))
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+// A folder deeper than MAX_PATH, which is where Windows needs the
+// extended-length path form and where the deep watcher takes over from Qt's.
+// The chain is built a segment at a time because a single mkpath is fine but a
+// deep chain is what the case is about.
+QString makeDeepFolder(const QString &root)
+{
+    QString path = QDir(root).filePath(QStringLiteral("deep"));
+    for (int depth = 0; path.size() < 300; ++depth) {
+        path = QDir(path).filePath(
+            QStringLiteral("deep folder %1").arg(depth, 2, 10, QLatin1Char('0')));
+    }
+    if (!QDir().mkpath(path))
+        return QString();
+    return QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+}
+
+// Waits until no new signal has arrived for `quietMs`, so the next step starts
+// from a settled watcher rather than in the middle of a burst.
+void settle(QSignalSpy &spy, int quietMs = 600, int limitMs = 8000)
+{
+    QElapsedTimer limit;
+    limit.start();
+    QElapsedTimer quiet;
+    quiet.start();
+    int seen = spy.count();
+    while (limit.elapsed() < limitMs) {
+        QTest::qWait(50);
+        if (spy.count() != seen) {
+            seen = spy.count();
+            quiet.restart();
+        }
+        if (quiet.elapsed() >= quietMs)
+            return;
+    }
+}
+
+} // namespace
 
 class TestFolderWatcher : public QObject
 {
@@ -13,6 +63,20 @@ private slots:
     void reportsAChangeInTheWatchedFolder();
     void ignoresMissingFolders();
     void reportsOnceForABurst();
+    void rewatchesAfterBeingCleared();
+
+    // The shared path helper, on every platform: Windows-only forms on Windows,
+    // and the identity every other platform must keep.
+    void pathFormsAreNotPrefixedTwice();
+
+    // Deep folders: a change at the top runs everywhere, the rest needs the
+    // Windows handle watcher.
+    void reportsAChangeInADeepFolder();
+    void reportsAChangeInADeepSubfolder();
+    void reportsABurstInADeepFolderAndKeepsWatching();
+    void reportsTheWatchedDeepFolderBeingRenamed();
+    void reportsTheWatchedDeepFolderBeingDeleted();
+    void resumesWatchingADeepFolderAfterItComesBack();
 };
 
 void TestFolderWatcher::reportsAChangeInTheWatchedFolder()
@@ -74,6 +138,262 @@ void TestFolderWatcher::reportsOnceForABurst()
     // signal per file.
     QTest::qWait(400);
     QCOMPARE(changed.count(), 1);
+}
+
+void TestFolderWatcher::rewatchesAfterBeingCleared()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = QDir(dir.path()).absolutePath();
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    watcher.setFolder(folder);
+    QCOMPARE(watcher.folder(), folder);
+
+    // Unwatch, then watch the same folder again: the second watch must report.
+    watcher.setFolder(QString());
+    QVERIFY(watcher.folder().isEmpty());
+    watcher.setFolder(folder);
+    QCOMPARE(watcher.folder(), folder);
+
+    QVERIFY(writeFile(QDir(folder).filePath(QStringLiteral("after-rewatch.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 10000);
+    QCOMPARE(changed.last().first().toString(), folder);
+}
+
+void TestFolderWatcher::pathFormsAreNotPrefixedTwice()
+{
+#if defined(Q_OS_WIN)
+    // A plain drive path gains the prefix exactly once.
+    QCOMPARE(WinPath::extended(QStringLiteral("C:\\folder\\sub")),
+             QStringLiteral("\\\\?\\C:\\folder\\sub"));
+    // A network path becomes the UNC form, not \\?\ behind a plain share.
+    QCOMPARE(WinPath::extended(QStringLiteral("\\\\server\\share\\dir")),
+             QStringLiteral("\\\\?\\UNC\\server\\share\\dir"));
+    // A path that already carries the prefix is left as it is.
+    const QString already = QStringLiteral("\\\\?\\C:\\deep\\folder");
+    QCOMPARE(WinPath::extended(already), already);
+    const QString alreadyUnc = QStringLiteral("\\\\?\\UNC\\server\\share\\dir");
+    QCOMPARE(WinPath::extended(alreadyUnc), alreadyUnc);
+    // Twice through the helper is the same as once.
+    const QString once = WinPath::extended(QStringLiteral("C:\\folder\\sub"));
+    QCOMPARE(WinPath::extended(once), once);
+    // A device path is not a file path and keeps its form.
+    QCOMPARE(WinPath::extended(QStringLiteral("\\\\.\\PhysicalDrive0")),
+             QStringLiteral("\\\\.\\PhysicalDrive0"));
+    // A relative path cannot carry the prefix, so it is returned unchanged.
+    QCOMPARE(WinPath::extended(QStringLiteral("folder\\sub")),
+             QStringLiteral("folder\\sub"));
+    // A drive on its own names that drive's current folder.
+    QCOMPARE(WinPath::extended(QStringLiteral("C:")), QStringLiteral("\\\\?\\C:\\"));
+    // "C:folder" hangs off the drive's current folder, so it resolves to a full
+    // path before the prefix goes on.
+    const QString driveRelative = QStringLiteral("C:listista-drive-relative-case");
+    const QString resolved = WinPath::extended(driveRelative);
+    QVERIFY2(resolved.startsWith(QStringLiteral("\\\\?\\C:\\")), qPrintable(resolved));
+    QCOMPARE(QDir::cleanPath(resolved.mid(4)),
+             QDir::cleanPath(QFileInfo(driveRelative).absoluteFilePath()));
+
+    // The pattern a folder read uses gets one prefix and one trailing star.
+    QCOMPARE(WinPath::folderPattern(QStringLiteral("C:\\folder")),
+             QStringLiteral("\\\\?\\C:\\folder\\*"));
+    QCOMPARE(WinPath::folderPattern(already), already + QStringLiteral("\\*"));
+
+    // Only a path that is both long and prefixable counts as deep.
+    const QString longRelative(MAX_PATH + 10, QLatin1Char('a'));
+    QVERIFY(!WinPath::needsExtended(longRelative));
+    const QString shortAbsolute = QStringLiteral("C:\\folder");
+    QVERIFY(!WinPath::needsExtended(shortAbsolute));
+
+    QString longAbsolute = QStringLiteral("C:\\");
+    while (longAbsolute.size() < MAX_PATH)
+        longAbsolute += QLatin1Char('a');
+    QVERIFY(WinPath::needsExtended(longAbsolute));
+    QVERIFY(WinPath::extended(longAbsolute).size() > longAbsolute.size());
+#else
+    // Nothing on these platforms changes a path on the way to the system call.
+    const QStringList paths = {
+        QStringLiteral("C:\\folder\\sub"),
+        QStringLiteral("\\\\server\\share\\dir"),
+        QStringLiteral("\\\\?\\C:\\deep"),
+        QStringLiteral("\\\\.\\PhysicalDrive0"),
+        QStringLiteral("folder/sub"),
+        QString(400, QLatin1Char('a')),
+    };
+    for (const QString &path : paths) {
+        QCOMPARE(WinPath::extended(path), path);
+        QCOMPARE(WinPath::folderPattern(path), path);
+        QVERIFY(!WinPath::needsExtended(path));
+    }
+#endif
+}
+
+void TestFolderWatcher::reportsAChangeInADeepFolder()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+    QVERIFY2(deep.size() > 259, qPrintable(QString::number(deep.size())));
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    watcher.setFolder(deep);
+    QCOMPARE(watcher.folder(), deep);
+
+    QVERIFY(writeFile(QDir(deep).filePath(QStringLiteral("new.txt")), "hello"));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+    QCOMPARE(changed.first().first().toString(), deep);
+}
+
+void TestFolderWatcher::reportsAChangeInADeepSubfolder()
+{
+#if !defined(Q_OS_WIN)
+    QSKIP("Only the Windows watcher reports a deep folder's whole tree; Qt's watcher reports the folder's own entries.");
+#endif
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    watcher.setFolder(deep);
+
+    // Build the tree first and let the notifications for it settle, so the only
+    // change left is one a non-recursive watch cannot see.
+    const QString nested = QDir(deep).filePath(QStringLiteral("sub/nested/deeper"));
+    QVERIFY(QDir().mkpath(nested));
+    settle(changed);
+    changed.clear();
+
+    // A file written three folders below the watched one.
+    QVERIFY(writeFile(QDir(nested).filePath(QStringLiteral("inside.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+
+    // A subfolder renamed below the watched one, after watching started.
+    settle(changed);
+    changed.clear();
+    const QString renamed = QDir(deep).filePath(QStringLiteral("sub/nested/renamed"));
+    QVERIFY2(QDir().rename(nested, renamed), qPrintable(nested));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+}
+
+void TestFolderWatcher::reportsABurstInADeepFolderAndKeepsWatching()
+{
+#if !defined(Q_OS_WIN)
+    QSKIP("The change-notification buffer a burst can overflow is the Windows one.");
+#endif
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    watcher.setFolder(deep);
+
+    // 900 records of about 200 bytes each: more than the notification buffer
+    // holds, so the read completes with an overflow instead of names.
+    const QString wideName(100, QLatin1Char('n'));
+    bool created = true;
+    for (int i = 0; i < 900 && created; ++i) {
+        created = writeFile(QDir(deep).filePath(QStringLiteral("%1-%2").arg(wideName).arg(i)));
+    }
+    QVERIFY(created);
+
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 30000);
+
+    // A watch that gave up when the buffer overflowed would stay silent here.
+    settle(changed);
+    changed.clear();
+    QVERIFY(writeFile(QDir(deep).filePath(QStringLiteral("after-burst.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+}
+
+void TestFolderWatcher::reportsTheWatchedDeepFolderBeingRenamed()
+{
+#if !defined(Q_OS_WIN)
+    QSKIP("Only the Windows watcher follows a deep folder and reports its loss.");
+#endif
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    QSignalSpy lost(&watcher, &FolderWatcher::watchLost);
+    watcher.setFolder(deep);
+    QVERIFY(writeFile(QDir(deep).filePath(QStringLiteral("before.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+    changed.clear();
+
+    // Renaming the folder leaves the old path with nothing behind it, so the
+    // caller must be told rather than left waiting for changes that never come.
+    const QString moved = deep + QStringLiteral(" moved");
+    QVERIFY2(QDir().rename(deep, moved), qPrintable(deep));
+    QTRY_VERIFY_WITH_TIMEOUT(lost.count() >= 1, 15000);
+    QCOMPARE(lost.first().first().toString(), deep);
+
+    // The handle is closed: the name is free again at once.
+    QVERIFY2(QDir().mkpath(deep), qPrintable(deep));
+    QVERIFY(QFileInfo(deep).isDir());
+}
+
+void TestFolderWatcher::reportsTheWatchedDeepFolderBeingDeleted()
+{
+#if !defined(Q_OS_WIN)
+    QSKIP("Only the Windows watcher follows a deep folder and reports its loss.");
+#endif
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+
+    FolderWatcher watcher;
+    QSignalSpy lost(&watcher, &FolderWatcher::watchLost);
+    watcher.setFolder(deep);
+
+    QVERIFY2(QDir(deep).removeRecursively(), qPrintable(deep));
+    QVERIFY(!QFileInfo::exists(deep));
+    QTRY_VERIFY_WITH_TIMEOUT(lost.count() >= 1, 15000);
+    QCOMPARE(lost.first().first().toString(), deep);
+
+    // A folder held open with a pending delete cannot be made again, so this
+    // proves the watcher let go of it.
+    QVERIFY2(QDir().mkpath(deep), qPrintable(deep));
+    QVERIFY(QFileInfo(deep).isDir());
+}
+
+void TestFolderWatcher::resumesWatchingADeepFolderAfterItComesBack()
+{
+#if !defined(Q_OS_WIN)
+    QSKIP("Only the Windows watcher follows a deep folder and reports its loss.");
+#endif
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString deep = makeDeepFolder(tmp.path());
+    QVERIFY(!deep.isEmpty());
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    QSignalSpy lost(&watcher, &FolderWatcher::watchLost);
+    watcher.setFolder(deep);
+    QVERIFY(QDir(deep).removeRecursively());
+    QTRY_VERIFY_WITH_TIMEOUT(lost.count() >= 1, 15000);
+
+    // The folder is made again, as a mount or a restored backup would, and the
+    // same path is watched again: the watch must live, not stay dead.
+    QVERIFY(QDir().mkpath(deep));
+    changed.clear();
+    watcher.setFolder(deep);
+    QCOMPARE(watcher.folder(), deep);
+
+    QVERIFY(writeFile(QDir(deep).filePath(QStringLiteral("back.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+    QCOMPARE(changed.first().first().toString(), deep);
 }
 
 QTEST_GUILESS_MAIN(TestFolderWatcher)

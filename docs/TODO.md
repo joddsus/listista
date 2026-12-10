@@ -2,6 +2,31 @@
 
 Last updated: 2026-12-10.
 
+## Deep Windows paths for every operation (10 December 2026)
+
+- [x] **Operations reach a folder deeper than MAX_PATH.** Qt's file engine
+  already builds the extended-length form for its own opens, stats, renames and
+  deletes, and the new test proves it for create, copy in, rename, copy, move
+  and recursive delete. The gaps were the calls this program makes itself: the
+  names pass (fixed earlier today) and the folder watcher.
+- [x] **The watcher follows a deep folder.** Qt's Windows watcher calls
+  `FindFirstChangeNotification` with the plain path, which stops at MAX_PATH,
+  so a deep folder reported nothing at all. `FolderWatcher` now opens the
+  folder with `CreateFileW("\\\\?\\...")` and asks
+  `ReadDirectoryChangesW` to signal an event; the event loop waits on it
+  through `QWinEventNotifier`. Ordinary folders keep Qt's watcher.
+- [x] **The helper handles every shape.** `WinPath::extended()` leaves a
+  device path and an already extended path alone, turns `\\server\share` into
+  `\\?\UNC\server\share`, resolves a drive-relative `C:folder` against that
+  drive before prefixing, and leaves a relative path as it is.
+- [x] **Errors are reported.** The deep-path test also renames onto a taken
+  name and deletes a missing entry, and checks that each call fails with a
+  message instead of failing quietly.
+- [x] **Covered by `test_listingedge`** (20 cases):
+  `deepPathOperationsTakeEffect` builds a tree past MAX_PATH and runs create,
+  copy in, rename, copy, move, recursive delete and a watcher event, checking
+  the disk after each step. It runs on Linux, macOS, FreeBSD and Windows.
+
 ## Windows names pass hardened (10 December 2026)
 
 - [x] **The names of a big folder are right on Windows too.** The pass read a

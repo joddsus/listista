@@ -12,6 +12,8 @@
 #include <QUrl>
 
 #include "dirmodel.h"
+#include "fileops.h"
+#include "folderwatcher.h"
 #include "sortstate.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -69,6 +71,7 @@ private slots:
     void nonBmpNamesMatchTheFirstRows();
     void longPathNamesMatchTheFirstRows();
     void hiddenAndSystemNamesMatchTheFirstRows();
+    void deepPathOperationsTakeEffect();
     void smallFolderDoesNotSendProvisionalRows();
     void switchingFolderDuringProvisionalDropsTheOldNames();
     void refreshAfterDeleteDropsTheRemovedRow();
@@ -703,6 +706,93 @@ void TestListingEdge::hiddenAndSystemNamesMatchTheFirstRows()
 #if defined(Q_OS_WIN)
     QCOMPARE(shown.settled.contains(systemName), shown.firstRows.contains(systemName));
 #endif
+}
+
+void TestListingEdge::deepPathOperationsTakeEffect()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString deep = makeDeepFolder(root.path());
+    QVERIFY(!deep.isEmpty());
+    // Past MAX_PATH, which is where the ordinary Win32 path form stops.
+    QVERIFY2(deep.size() > 259, qPrintable(QString::number(deep.size())));
+
+    LocalBackend backend;
+    VfsUri folderUri;
+    folderUri.scheme = QStringLiteral("file");
+    folderUri.path = deep;
+
+    QString error;
+
+    // Create a folder in the deep folder.
+    QVERIFY2(backend.mkdir(folderUri, QStringLiteral("created"), &error), qPrintable(error));
+    const QString createdPath = QDir(deep).filePath(QStringLiteral("created"));
+    QVERIFY2(QFileInfo(createdPath).isDir(), qPrintable(createdPath));
+
+    // Copy a file in, then rename it.
+    const QString source = QDir(root.path()).filePath(QStringLiteral("source.txt"));
+    QVERIFY(writeOne(source));
+    VfsUri createdUri = folderUri;
+    createdUri.path = createdPath;
+    QVERIFY2(backend.put(createdUri, QStringLiteral("inside.txt"), source, &error),
+             qPrintable(error));
+    const QString insidePath = QDir(createdPath).filePath(QStringLiteral("inside.txt"));
+    QVERIFY(QFile::exists(insidePath));
+
+    VfsUri insideUri = folderUri;
+    insideUri.path = insidePath;
+    QVERIFY(writeOne(QDir(createdPath).filePath(QStringLiteral("taken.txt"))));
+    QString renamedUri;
+    QVERIFY2(backend.rename(insideUri, QStringLiteral("renamed.txt"), &renamedUri, &error),
+             qPrintable(error));
+    const QString renamedPath = QDir(createdPath).filePath(QStringLiteral("renamed.txt"));
+    QVERIFY(!QFile::exists(insidePath));
+    QVERIFY(QFile::exists(renamedPath));
+
+    // A rename onto a name that is taken must fail, and say why.
+    VfsUri renamedUriObject = folderUri;
+    renamedUriObject.path = renamedPath;
+    QString refusedUri;
+    error.clear();
+    QVERIFY(!backend.rename(renamedUriObject, QStringLiteral("taken.txt"), &refusedUri, &error));
+    QVERIFY2(error.contains(QStringLiteral("already exists")), qPrintable(error));
+
+    // The application's own copy, then its move, both into the deep tree.
+    error.clear();
+    QStringList failed = FileOps::copyAll({source}, deep, false, &error);
+    QVERIFY2(failed.isEmpty(), qPrintable(error));
+    const QString copiedPath = QDir(deep).filePath(QStringLiteral("source.txt"));
+    QVERIFY(QFile::exists(copiedPath));
+
+    error.clear();
+    failed = FileOps::copyAll({copiedPath}, createdPath, true, &error);
+    QVERIFY2(failed.isEmpty(), qPrintable(error));
+    QVERIFY(!QFile::exists(copiedPath));
+    QVERIFY(QFile::exists(QDir(createdPath).filePath(QStringLiteral("source.txt"))));
+
+    // A delete that cannot work must say why, not fail quietly.
+    VfsUri absentUri = folderUri;
+    absentUri.path = QDir(deep).filePath(QStringLiteral("not there"));
+    error.clear();
+    QVERIFY(!backend.remove(absentUri, false, &error));
+    QVERIFY2(!error.isEmpty(), "a failing delete on a deep path must say why");
+
+    // Delete the whole folder, its contents included.
+    error.clear();
+    QVERIFY2(backend.remove(createdUri, true, &error), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(createdPath));
+
+    // The watcher must report a change made in the deep folder.
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    watcher.setFolder(deep);
+    QCOMPARE(watcher.folder(), deep);
+
+    const QString watchedPath = QDir(deep).filePath(QStringLiteral("watched.txt"));
+    QVERIFY(writeOne(watchedPath));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+    QVERIFY(QFile::exists(watchedPath));
+    QCOMPARE(changed.first().first().toString(), deep);
 }
 
 void TestListingEdge::smallFolderDoesNotSendProvisionalRows()

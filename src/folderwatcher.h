@@ -27,4 +27,8 @@ private:
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_timer = nullptr;
     QString m_folder;
+    // A deep Windows folder is watched through a directory handle opened in the
+    // extended-length form; Qt's watcher cannot reach it. Null everywhere else
+    // and for an ordinary path.
+    class QObject *m_deepWatch = nullptr;
 };

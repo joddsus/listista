@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDir>
+#include <QFileInfo>
 #include <QString>
 
 #if defined(Q_OS_WIN)
@@ -20,25 +21,54 @@
 // finished listing shows.
 namespace WinPath {
 
-// The absolute path in the extended-length form: \\?\C:\..., or
-// \\?\UNC\server\share\... for a network path. A relative path, which cannot
-// carry the prefix, is returned as it is.
+// The path in the extended-length form: \\?\C:\..., or
+// \\?\UNC\server\share\... for a network path. Shapes that must be left alone:
+//   - a path that is already extended, or a \\.\ device path;
+//   - a relative path, which cannot carry the prefix.
+// A drive-relative path ("C:folder") is resolved against that drive's current
+// folder first, because the prefixed form must be fully qualified.
 inline QString extended(const QString &path)
 {
 #if defined(Q_OS_WIN)
     static const QString prefix = QStringLiteral("\\\\?\\");
-    if (path.startsWith(prefix))
+    if (path.startsWith(prefix) || path.startsWith(QLatin1String("\\\\.\\")))
         return path;
+
     // The prefixed form does no cleanup of its own, so ".", ".." and a doubled
     // separator have to be gone before the prefix goes on.
     const QString native = QDir::toNativeSeparators(QDir::cleanPath(path));
     if (native.startsWith(QLatin1String("\\\\"))) // \\server\share
         return prefix + QStringLiteral("UNC\\") + native.mid(2);
-    if (native.size() >= 2 && native.at(0).isLetter() && native.at(1) == QLatin1Char(':'))
-        return prefix + native;
-    return path;
+
+    if (native.size() >= 2 && native.at(0).isLetter() && native.at(1) == QLatin1Char(':')) {
+        if (native.size() == 2)
+            return prefix + native + QLatin1Char('\\'); // C: -> \\?\C:\
+        if (native.at(2) == QLatin1Char('\\'))
+            return prefix + native; // C:\...
+        // "C:folder" hangs off that drive's current folder, which only the
+        // system knows; ask it, then prefix the answer.
+        const QString absolute = QDir::toNativeSeparators(QFileInfo(native).absoluteFilePath());
+        if (absolute.startsWith(QLatin1String("\\\\")))
+            return prefix + QStringLiteral("UNC\\") + absolute.mid(2);
+        return prefix + absolute;
+    }
+
+    return path; // relative: the prefix cannot be used
 #else
     return path;
+#endif
+}
+
+// True when the path is long enough that only the extended-length form reaches
+// it. A drive or network root is never "long" whatever its text says.
+inline bool needsExtended(const QString &path)
+{
+#if defined(Q_OS_WIN)
+    const QString native = QDir::toNativeSeparators(QDir::cleanPath(path));
+    return native.size() >= MAX_PATH;
+#else
+    Q_UNUSED(path)
+    return false;
 #endif
 }
 
@@ -48,17 +78,13 @@ inline QString extended(const QString &path)
 inline QString folderPattern(const QString &path)
 {
 #if defined(Q_OS_WIN)
-    QString native = QDir::toNativeSeparators(QDir::cleanPath(path));
-    if (!native.endsWith(QLatin1Char('\\')))
-        native += QLatin1Char('\\');
-    native += QLatin1Char('*');
-    if (native.startsWith(QLatin1String("\\\\?\\")))
-        return native;
-    if (native.startsWith(QLatin1String("\\\\")))
-        return QStringLiteral("\\\\?\\UNC\\") + native.mid(2);
-    if (native.size() >= 2 && native.at(0).isLetter() && native.at(1) == QLatin1Char(':'))
-        return QStringLiteral("\\\\?\\") + native;
-    return native;
+    QString pattern = extended(path);
+    if (pattern.isEmpty())
+        return pattern;
+    if (!pattern.endsWith(QLatin1Char('\\')))
+        pattern += QLatin1Char('\\');
+    pattern += QLatin1Char('*');
+    return pattern;
 #else
     return path;
 #endif

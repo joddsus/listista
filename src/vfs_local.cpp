@@ -9,6 +9,11 @@
 bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                         QString *error)
 {
+    // Paths reach Qt as they are. Qt's Windows file engine builds the
+    // extended-length form itself for every open, stat, rename and delete it
+    // makes (QFSFileEnginePrivate::longFileName), so a folder deeper than
+    // MAX_PATH needs no rewriting on this side. Only the raw Win32 calls this
+    // program makes use WinPath directly.
     const QDir dir(uri.path);
     if (!dir.exists()) {
         if (error)

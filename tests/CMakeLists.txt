@@ -325,7 +325,10 @@ set_tests_properties(Sorting PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(test_listingedge test_listingedge.cpp ../src/dirmodel.cpp
     ../src/dirworker.cpp ../src/flatscan.cpp ../src/thumbnails.cpp ../src/vfs.cpp
     ../src/vfs_local.cpp ../src/clipboardtofile.cpp ../src/folderviews.cpp
-    ../src/sortstate.cpp ../src/atomicfile.cpp)
+    ../src/sortstate.cpp ../src/atomicfile.cpp ../src/folderwatcher.cpp
+    ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
+    ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
+    ../src/treesnapshot.cpp)
 target_include_directories(test_listingedge PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_listingedge PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 add_test(NAME ListingEdge COMMAND test_listingedge)

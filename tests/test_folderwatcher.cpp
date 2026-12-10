@@ -185,15 +185,25 @@ void TestFolderWatcher::pathFormsAreNotPrefixedTwice()
     // A relative path cannot carry the prefix, so it is returned unchanged.
     QCOMPARE(WinPath::extended(QStringLiteral("folder\\sub")),
              QStringLiteral("folder\\sub"));
-    // A drive on its own names that drive's current folder.
-    QCOMPARE(WinPath::extended(QStringLiteral("C:")), QStringLiteral("\\\\?\\C:\\"));
+    // A drive on its own names that drive's current folder, and the resolved
+    // answer must be a folder that exists.
+    const QString drive = WinPath::extended(QStringLiteral("C:"));
+    QVERIFY2(drive.startsWith(QStringLiteral("\\\\?\\C:\\")), qPrintable(drive));
+    QVERIFY(QFileInfo(drive.mid(4)).isDir());
     // "C:folder" hangs off the drive's current folder, so it resolves to a full
     // path before the prefix goes on.
     const QString driveRelative = QStringLiteral("C:listista-drive-relative-case");
     const QString resolved = WinPath::extended(driveRelative);
     QVERIFY2(resolved.startsWith(QStringLiteral("\\\\?\\C:\\")), qPrintable(resolved));
-    QCOMPARE(QDir::cleanPath(resolved.mid(4)),
-             QDir::cleanPath(QFileInfo(driveRelative).absoluteFilePath()));
+    QVERIFY2(resolved.endsWith(QStringLiteral("\\listista-drive-relative-case")),
+             qPrintable(resolved));
+    // The answer is the one the system itself gives for that path, which is the
+    // only way to know what the drive's current folder is right now.
+    wchar_t expanded[32768];
+    const DWORD written = ::GetFullPathNameW(
+        reinterpret_cast<LPCWSTR>(driveRelative.utf16()), 32768, expanded, nullptr);
+    QVERIFY(written > 0 && written < 32768);
+    QCOMPARE(resolved, QStringLiteral("\\\\?\\") + QString::fromWCharArray(expanded, int(written)));
 
     // The pattern a folder read uses gets one prefix and one trailing star.
     QCOMPARE(WinPath::folderPattern(QStringLiteral("C:\\folder")),

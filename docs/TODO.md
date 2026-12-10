@@ -23,6 +23,12 @@ Last updated: 2026-12-10.
 - [x] **A failed publish leaves nothing behind.** `AtomicFile::publish()` removes
   its staged copy on every failure, and its last-resort rename moves the old
   target aside instead of deleting it, putting it back if the move fails.
+- [x] **A drive-relative path is resolved before it is prefixed.**
+  `WinPath::extended("C:folder")` used Qt's idea of an absolute path, which
+  treats `C:folder` as one and left it unresolved, so the prefixed form was
+  `\\?\C:folder` and no Win32 call could read it. The system is now asked
+  (`GetFullPathNameW`), which also gives `C:` its real meaning, that drive's
+  current folder. CI caught this in the first Windows run of the new case.
 - [x] **The helper is a no-op where it should be.** `WinPath::needsExtended()`
   no longer calls a long relative path deep, since such a path cannot carry the
   `\\?\` prefix. The new cases cover UNC, drive, drive-relative, already

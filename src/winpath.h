@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QString>
+#include <QVarLengthArray>
 
 #if defined(Q_OS_WIN)
 // windows.h defines min and max as macros, which breaks the Qt templates.
@@ -20,6 +21,28 @@
 // QFSFileEnginePrivate::longFileName), so a name read here is the name the
 // finished listing shows.
 namespace WinPath {
+
+#if defined(Q_OS_WIN)
+// What the system understands by a path that is not fully written out: a
+// drive-relative "C:folder" hangs off that drive's current folder, and only the
+// system knows which one that is. Qt reports such a path as it stands, because
+// it sees a drive letter and calls it absolute, so ask Windows instead. An empty
+// answer means the path cannot be resolved, and the caller then leaves it alone
+// rather than prefixing something it does not understand.
+inline QString fullPath(const QString &native)
+{
+    const auto text = reinterpret_cast<LPCWSTR>(native.utf16());
+    const DWORD needed = ::GetFullPathNameW(text, 0, nullptr, nullptr);
+    if (needed == 0)
+        return QString();
+    const qsizetype size = qsizetype(needed);
+    QVarLengthArray<wchar_t, 512> buffer(size);
+    const DWORD written = ::GetFullPathNameW(text, needed, buffer.data(), nullptr);
+    if (written == 0 || written >= needed)
+        return QString();
+    return QString::fromWCharArray(buffer.data(), int(written));
+}
+#endif
 
 // The path in the extended-length form: \\?\C:\..., or
 // \\?\UNC\server\share\... for a network path. Shapes that must be left alone:
@@ -41,16 +64,16 @@ inline QString extended(const QString &path)
         return prefix + QStringLiteral("UNC\\") + native.mid(2);
 
     if (native.size() >= 2 && native.at(0).isLetter() && native.at(1) == QLatin1Char(':')) {
-        if (native.size() == 2)
-            return prefix + native + QLatin1Char('\\'); // C: -> \\?\C:\
-        if (native.at(2) == QLatin1Char('\\'))
+        if (native.size() > 2 && native.at(2) == QLatin1Char('\\'))
             return prefix + native; // C:\...
-        // "C:folder" hangs off that drive's current folder, which only the
-        // system knows; ask it, then prefix the answer.
-        const QString absolute = QDir::toNativeSeparators(QFileInfo(native).absoluteFilePath());
-        if (absolute.startsWith(QLatin1String("\\\\")))
-            return prefix + QStringLiteral("UNC\\") + absolute.mid(2);
-        return prefix + absolute;
+        // "C:" and "C:folder" name the current folder of that drive, so
+        // resolve them against it first and prefix the answer.
+        const QString resolved = QDir::toNativeSeparators(fullPath(native));
+        if (resolved.isEmpty())
+            return path;
+        if (resolved.startsWith(QLatin1String("\\\\"))) // a drive mapped to a share
+            return prefix + QStringLiteral("UNC\\") + resolved.mid(2);
+        return prefix + resolved;
     }
 
     return path; // relative: the prefix cannot be used

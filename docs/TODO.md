@@ -179,12 +179,15 @@ watched folder is still reported, only a few milliseconds later for a very
 large tree.
 
 The regression test,
-`TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning`, builds 2,000
-folders, times a single recursive walk of that tree as the reference, and
-requires `setFolder()` to cost less than half of it; it then writes two levels
-down and waits for the change. On the old code it fails with `setFolder took
-119.2 ms, the walk takes 160.4 ms`; on the new code it passes with under a
-millisecond.
+`TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning`, builds 600
+folders with a subfolder each, times one recursive walk of that tree as the
+reference, and requires the *extra* time `setFolder()` spends on that tree —
+measured against a one-folder tree, so each platform's fixed watch cost
+(FSEvents on macOS is tens of milliseconds) cancels out — to be less than half
+the walk. It then writes two levels down and waits for the change. On the old
+code it fails with `setFolder added 17.2 ms for the tree, the walk takes 26.0
+ms`; on the new code the tree adds under a millisecond. (A 2,000-folder probe
+put the old cost at 119 ms of a 160 ms walk.)
 
 ### Measured, then discarded as artifacts
 

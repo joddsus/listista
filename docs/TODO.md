@@ -2,6 +2,75 @@
 
 Last updated: 2026-12-10.
 
+## Remote branch audit: no branch was lost (10 December 2026)
+
+The previous report said "the remote holds only 6 branches and the `listi/*`
+branches by other authors are gone". The first half is true and the second half
+was wrong: those branches were never in this repository. Here is the check, and
+the evidence that nothing was merged, archived or deleted.
+
+**Two remotes, two inventories.** `origin` is `joddsus/listista`, the repository
+this project pushes to. `listi` is `kambuziarendal/listi`, the upstream
+repository whose branches other authors (Kambuzi EDB, Koding) own. The earlier
+"107 unmerged branches by other authors" is the branch count of the second one;
+it was never a set of branches in `listista`.
+
+| remote | branches before the campaign | branches now | removed |
+| --- | ---: | ---: | ---: |
+| `origin` — joddsus/listista | 6 | 6 | 0 |
+| `listi` — kambuziarendal/listi | 107 | **109** | 0 |
+
+The full inventory, every ref with its commit, is in
+[`docs/branches-2026-12-10.txt`](branches-2026-12-10.txt). `origin` holds
+`main`, `fix/fileop-p0` and four `freebuff/...` branches from other sessions.
+The upstream grew by two branches; none went away.
+
+**What the host records.** Both checks agree with `git ls-remote` on the same
+day: the GitHub branches API returns 6 refs for `listista` and 109 for `listi`,
+with the same names and commits.
+
+- `GET /repos/joddsus/listista/activity` — 600 ref updates (six pages), from
+  2026-11-30 to 2026-12-10. The only refs it names are `refs/heads/main`
+  (450 updates), `refs/heads/freebuff/c3f8301d2c981b939a6aa3da-listista` (144)
+  and `refs/heads/freebuff/38a1f76cc4137ced9b9f95e7` (6). **Zero deletions**: no
+  entry has a zero `after`. The campaign ran 4–10 December, so every ref change
+  it could have made is inside this window.
+- `GET /repos/kambuziarendal/listi/activity` — 100 ref updates, all by
+  `kambuziarendal`, zero deletions.
+- `GET /repos/joddsus/listista/events` — 86 events (pushes to `main` and to the
+  `freebuff/c3f830...` branch, one branch creation); no `DeleteEvent`.
+
+**What the local repository shows.** `.git/logs` is empty, `.git/packed-refs`
+does not exist, and `git for-each-ref` has no `refs/remotes/*` at all: this
+worktree was imported on 7 December 09:04 without remote-tracking refs, so
+there is no local copy of a deleted branch to recover from and nothing local
+that contradicts the host's record. `git fsck --unreachable --no-reflogs` lists
+only objects from this chat's own history (the 7 December import and its
+resets), not the tips of foreign branches.
+
+**What this campaign pushed.** Only ever `HEAD:main` on `origin`. There is no
+command in this campaign that mentions another remote, another ref or a delete,
+and the host's activity for the campaign window shows only `main` moving
+forward. Nothing was merged either: `main` has exactly one merge commit
+(`7c43dd91`, 5 December, an earlier session merging `main` into its own
+`freebuff/f18bebeb...` branch), and no commit from a foreign branch is in its
+history.
+
+**Conclusion.** No other-author branch existed on `listista`'s remote and none
+is missing, so there is nothing to restore. The 107 upstream branches are all
+still there, two more than before. No branch was merged, archived or deleted,
+and no pull request was opened for any of them.
+
+To repeat the check:
+
+```sh
+git ls-remote --heads origin | wc -l          # 6
+git ls-remote --heads listi  | wc -l          # 109
+curl -s -H "Authorization: Bearer $GITHUB_TOKEN" \
+  'https://api.github.com/repos/joddsus/listista/activity?per_page=100&page=6'
+# no entry with an all-zero "after" field
+```
+
 ## Measured against ranger and lf, and the type sort (10 December 2026)
 
 A same-machine comparison with two open-source file managers that install without

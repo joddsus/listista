@@ -1,0 +1,128 @@
+# Remote branch inventory, 10 December 2026
+
+Produced with `git ls-remote --heads origin` (joddsus/listista, the repository
+this project pushes to) and `git ls-remote --heads listi`
+(kambuziarendal/listi, the upstream repository whose branches other authors own).
+Both lists were cross-checked against the GitHub branches API on the same day:
+6 and 109 refs, same names, same commits.
+
+## origin: joddsus/listista (6 branches)
+
+bc539f48f47ec3ecc18152b69ae4e3af0d4c47ca  refs/heads/fix/fileop-p0
+480fd78682aa0f1ece161261b6ec6a2a2aa86850  refs/heads/freebuff/0c0562e1e4a1d6db33162836
+c482c1f2617337ecd751a372c4e4b3f2177a09b8  refs/heads/freebuff/38a1f76cc4137ced9b9f95e7
+ed3c6f85f11286b9d0a8f9fdc1e24fc4ea5a13ad  refs/heads/freebuff/c3f8301d2c981b939a6aa3da-listista
+0b121be30f1e8fe128513004f2e8ec633fb6fa60  refs/heads/freebuff/f18bebeb8237db4ca4b991af
+04cfc9ce94b925e5c8e27916d0845bdd651c5b88  refs/heads/main
+
+## listi: kambuziarendal/listi (109 branches, other authors)
+
+3051e4385d75a0de51201c0eb44c071fae5ce393  refs/heads/audit/4282-r10
+50a8bbfa9485a83f727441a233f8da6721cde302  refs/heads/audit/g38-g40-28893
+b2cfd9f4d0e8fe892cb5e84d39c06a718e4427ce  refs/heads/audit/integrity-28759
+cc4740fea2624eb7f0f504872b1384fc1f9dad18  refs/heads/audit/interactive-transfers-28769
+646725551aa396f42278eaecafcfe6590ce4560d  refs/heads/audit/listi-4622
+559576356710ca9e839b3e69f1a96276f5572156  refs/heads/audit/no-clobber-28809
+53ec758015d1fa370dd1e3ea57f799a334aca480  refs/heads/audit/replacement-integrity-28797
+86cbf9bbf2431e7bda50d4fecf7743573cf8ee33  refs/heads/candidate/replace-with-backup-6398
+639ba0ee9c1a28318eae844d4ae4d71e257d9891  refs/heads/candidate/small-file-copy-6398
+80dfd2edc138a486cf0e82416e487fda2e3d6dcd  refs/heads/candidate/test-4515
+4f65358b333f52674888e3d8d19a1b1aa851fbe9  refs/heads/docs/current-public-alpha-51-5551
+7d5ebb4da8638301e32356f33e5e8d4df43c67f3  refs/heads/docs/fat-double-click-field-note
+fee33871bc2a3c9f17cb3d21d62579b43406b2ef  refs/heads/docs/field-operations-9173
+234520874e55f7526c049ee93fadbcddbe46bf3d  refs/heads/docs/field-test-t420
+74c1fd9bc505765b46ae3fb59c4e1bbc2c4780ef  refs/heads/docs/listi-37-alpha
+de7f7a56e4176167cd515f40ef5022bdf064fc22  refs/heads/docs/listi-workflows
+8c15b21576ae275eb99180cc5b3a0e2850ec8479  refs/heads/docs/media-history-29001
+d6aebc279ed20beea8885b932fa1a15fe1bda5f1  refs/heads/docs/nightly-field-testing-28846
+21fb4cf8e69cebb5a42cdda314a0ba9ff45c5aff  refs/heads/docs/physical-field-tests-dec-8
+71fa44644f84a54e09572b89f6b3a9dae446c507  refs/heads/docs/physical-haiku-test-9171
+860d2a3acbcacb19e1a2eeef2663fa386086318b  refs/heads/docs/public-alpha-49-5026
+dd9f106a2897c6cf265e5a4dfbca77978a6bf65c  refs/heads/docs/readme-development-track-5100
+518d92b2cffa309938ef70015f3ab0cc351319dc  refs/heads/docs/reviewed-roadmap-5415
+9fd4ed4c24eab012518fedb9b7f2052517ed5675  refs/heads/docs/smidja-workbench-28908
+27bd5ec32f0a6123e557ae1a94b40a63c19effef  refs/heads/docs/update-workflow-and-package-guides
+b37601a507574a78e67235e47606fb1b8dff2b6e  refs/heads/docs/usb-verification-20261130
+c75895136e403e2bc0e85efbf5829263346fbc90  refs/heads/docs/workflow-screenshots-28788
+74aacb2146d47c0a57905ea64e82b5c962e47d3a  refs/heads/feature/accepted-music-attributes
+cd98a448a7d2919c6c0b1be35b25b66dfd2213ff  refs/heads/feature/album-edition-5342
+b401f8a101aea61dd6675fb14c0e115f3498702a  refs/heads/feature/album-peek-5342
+a8603fe0dc996be2faf0aeffe4659b19350a0242  refs/heads/feature/album-playlist-5342
+d6aaeb62882f44105b4566a884d7d7e25e2fd7d6  refs/heads/feature/board-status-details-5506
+2929c14bf3534830c9275155c1cac760a1b477f2  refs/heads/feature/bulk-rename-5224
+ee74e62a9f06aafe2aa69c118159ca11d5f93563  refs/heads/feature/copy-check-a1
+39b21ace37d35b319b6f1c2777cade1235dd2ad2  refs/heads/feature/copy-destination-speed-5506
+4f2fc70a130f95dbad42b15187d43ea2a65ac37a  refs/heads/feature/copy-outcomes-a2
+8df02f4e896811f90e3ae1bfcb0e9bb9263cd17d  refs/heads/feature/file-board-5342
+a49f390c9cb1df668e9ca956ba0768181f6f9c49  refs/heads/feature/folder-handler-5259
+acb7b4589da229102d365424710d9935fcb55b5c  refs/heads/feature/interrupted-copy-receipts-5506
+eb1887f22c80025bd69788ef6ab88fa22d9ee069  refs/heads/feature/l10n-wrap-batch1
+c61c1b4971d019675e5c3587fa33355151852c82  refs/heads/feature/listi-c-4515
+983c7e18cf09ab030b582700c3fb06139f11df9d  refs/heads/feature/listi-navigation-b
+5cddcb9df511b710c47b9360dee4fd0b326c7bdb  refs/heads/feature/local-album-health-5342
+7147539686c9fa5a0ac53396511dac6f1c0befa4  refs/heads/feature/music-match-5342
+461525e889d417ea362a81c401c6c69122427087  refs/heads/feature/music-recognition-5286
+7de6df5ea0302065fe94a39bb49e795424d72c26  refs/heads/feature/p3-layout-toolbars
+180ca6abbcabb6833114ee3c024f6b4158f69e56  refs/heads/feature/p3-user-action
+f03faef10d98ed2616278b5f34aaf681062f26eb  refs/heads/feature/pane-server-links-5418
+0dd2612d713c45f35f2439efb17ee9546bf82251  refs/heads/feature/photo-calendar-5342
+d0406dc6405b966a20d08de46dc60b7ff382b904  refs/heads/feature/plugin-archive-extra
+0d9c5664332a640928e1981e9dbc04a87269db66  refs/heads/feature/plugin-inspect
+3be7289021db8498ef4bce30f1c14831269952a5  refs/heads/feature/remote-uploads-5291
+23b42d12ded4147a4cab0136b6f8be4977e12dfe  refs/heads/feature/rename-from-tags-5342
+d2c8b8685ff2857c5ba25c09415e5437633bd313  refs/heads/feature/review-wave-0-1
+c9b450b6b0634adee788e529eab3135121eb66c5  refs/heads/feature/selection-quick-view-5506
+f8263026d8de111b010800a43da70adce322db3c  refs/heads/fix/listi-28434
+5647ed1b27473479efe1f3e3c0139b8bc771a450  refs/heads/fix/listi-28440
+202b97021eba1bcff56b4e7de15efa57284ad745  refs/heads/fix/listi-28457
+e59d4e6ec842fe106e9557f0bb6984cf403a68b3  refs/heads/fix/listi-28473
+b79a62d3421d4552283fbe63542cd1836f682461  refs/heads/fix/listi-28479
+e2fe3ff51791121e95c1f4c70fd95074343f0c9d  refs/heads/fix/listi-28598
+42aadcec459851a2c551bef7585ad7201c226b68  refs/heads/fix/listi-28606
+308ca60e66ab1b6bbc3198576431b7e1d87f7e2d  refs/heads/fix/listi-48-audit
+e664671ad22097bfb8fd0dbda42f5f177ac0ec1e  refs/heads/fix/listi-audit-28622
+18d1c135d99f7dd5a7fb067a26476ad7c4f71735  refs/heads/fix/listi-audit-28638
+2950d89703f52d19cb91b20c947708f071841a42  refs/heads/fix/listi-audit-28647
+ea46134943d9020afdef4adfb80f56d3a904de53  refs/heads/fix/listi-audit-28681
+c17bb906e955aebd51a9a7789e3d20c8985939ba  refs/heads/fix/listi-audit-28692
+aaaec91c1c215cf231ad32d8face6688646fadcd  refs/heads/fix/listi-audit-28698
+ebf70cbd782d7e53b6ad8d86c7d95f0c728ec98f  refs/heads/fix/listi-audit-28703
+198eb696b7d7022970f20ac719041bcec794a7f0  refs/heads/fix/listi-audit-28715
+440fd73ab56d89b9e4197549e87e826c66d5a792  refs/heads/fix/listi-audit-28718
+ce20fd20715c8c7d45bf5e51edc135c65b79768d  refs/heads/fix/listi-audit-28723
+a8ff0632a70f587956ad8c25af681c832ab671da  refs/heads/fix/listi-audit-28728
+ada74ccb370fadbfc55fda6c62e0dcb18f561af7  refs/heads/fix/listi-audit-28734
+8b4a30e334eed4bba3860b591a22f77671ae5b0a  refs/heads/fix/listi-sftp-28657
+be5ad669f3fd7a86f0934aab8011983a369bf4d9  refs/heads/fix/listi-sftp-28670
+c7e0cdb486ee652243aac5f771a12c6a37a9f2f2  refs/heads/fix/no-function-key-actions
+89af1eb6bf6431eac17065cfd3a9c48336f1805c  refs/heads/fix/plugin-review-followup
+56a13747aac1de51ea37cb1f0cc92f37c6bcc227  refs/heads/fix/remove-unused-rename-shortcut
+a85d258040e8d4e185c03cdf85b4465fcffed0fb  refs/heads/followup/pane-progress-refresh
+28024a47640d8cd278113aaea8d10ee2ffd931dd  refs/heads/haiku-native
+ac35c32b1874c83e8b3f0225165333e84f85167c  refs/heads/integration/audio-and-commander-5474
+4179ebf569963953a18ef22c29a21a760e6dddaa  refs/heads/integration/merge-all-branches-dec-8
+f28e82a46c400c7a37e948fb2946e49cc603853f  refs/heads/integration/roadmap-5506
+43717b4f2c0d444b6b363230000338d6cfd8c980  refs/heads/preview/playtest-5269
+49a649bf877292346ad88c6e3e159305a629202b  refs/heads/product/5684-through-6092
+08aafe754c94112539cbaaa61cbf8d2d3a4f8872  refs/heads/product/5684-through-6398
+b4ab3e6b47fb5368bcb03de5ebbfd57a48f0aea9  refs/heads/qa/listi-28250
+e82aed7334012f3326204c54956935ceaa3939ff  refs/heads/qa/listi-28421
+c12241df99a4797a209fadfa8f0b9ed9cafdb4c7  refs/heads/qa/listi-5684
+6195186d4b1c57ff8460fd3971372fd3e645e841  refs/heads/release/alpha-0.38.0-22
+80a884bd74be129e7137fec05487be13c499c575  refs/heads/release/public-alpha-0.38.1-5541
+ea6a870b415e3e68e353748554a9b78ebc615ea4  refs/heads/release/public-alpha-50-5026
+88128030a202127f4e38a976b0d856091b839334  refs/heads/release/publish-qualified-alpha-51-5541
+9d3b66b31514a3b3bf6b9c0a9892d6fbc3a9282d  refs/heads/research/usb-driver-sources-20261130
+bfacc2b956aac64b00091b3e3222b5aa21449571  refs/heads/research/usb-filesystem-interop-20261130
+afabbba46af8558b1f4a6a9ab70c3da194ab3b64  refs/heads/research/usb-lab-9050-20261130
+876905cb8f3e50018efebced358d884a19cfffae  refs/heads/research/usb-lab-9051-20261130
+4555c9a6fb422ccb733e694d26ca76f7f0c71a95  refs/heads/review/file-workflow-patches-6398
+31f45dc74f8e38ddff9ea56b563cc31728fc1e27  refs/heads/roadmap/selection-dates-4880
+cddfae3ff997334d880aff2c762a3c980b6932cd  refs/heads/test/haiku-x86_64-6731
+5175c7b1a13df05775abf6d4440531d7aa3e53a9  refs/heads/test/integrated-2026-12-07
+18dc20981d0094f8d79018953c65313dfc38f9f1  refs/heads/ui/compact-operations-5402
+17f18ad685c4a5a339b3daaab180934e0ed68653  refs/heads/ui/folder-properties-and-queue-5375
+164744af8791d59f94763e5d26466dfb9d0e29cb  refs/heads/ui/shelf-save-5299
+99b180863ef9dd9ba8cb2d1c0763787cc4695ef6  refs/heads/work/daily-file-manager
+86ab992f5b72bf469ad32f7887c6dc180aeb6a80  refs/heads/work/format-review-20261118
+a6bb0e248c9f58867ff16dc325342aa419a7147c  refs/heads/work/stability-fixes-20261115

@@ -144,18 +144,25 @@ names now publishes the names from one readdir pass first, and the full listing
 replaces them when the metadata is ready. The order, sizes and kinds of the
 settled listing are unchanged: the provisional rows are only an early paint.
 
-Measured on this machine (Release build, tmpfs folder,
-`LISTISTA_LOG_LOAD_MS=1 LISTISTA_LOG_PAINT=1 listista --path <folder>
---screenshot out.png`, three paired runs, first row painted, ms from process
-start):
+Measured on this machine, Release build, tmpfs folder, three runs. Two
+figures:
 
-| Entries | before | after | full listing (before → after) |
-| --- | --- | --- | --- |
-| 100,000 | 1999 (1725-2408) | 110 (105-114) | 1942 (1688-2337) → 1961 (1688-2123) |
-| 500,000 | 7921 (7677-9368) | 362 (358-419) | 7615 (7615-9296) → 8537 (8537-9490) |
+- **First frame.** Process start to the first row on screen, with a temporary
+  paint timer in both builds (removed afterwards). This is the number a person
+  sees.
+- **First rows.** What the shipped code prints with `LISTISTA_LOG_LOAD_MS=1`
+  ("first rows for <folder>: N rows in M ms"). It measures from the start of
+  the scan, so it is lower than the first frame; it is the number you can
+  reproduce.
 
-The extra readdir pass costs a few hundred milliseconds before the settled
-listing at 500,000 entries; the first row arrives about 20 times sooner.
+| Entries | First frame, before | First frame, after | First rows, after (3 runs) | Settled listing (before → after) |
+| --- | --- | --- | --- | --- |
+| 100,000 | 1999 (1725-2408) | 110 (105-114) | 51, 52, 57 | 1942 (1688-2337) → 1961 (1688-2123) |
+| 500,000 | 7921 (7677-9368) | 362 (358-419) | 252, 273, 289 | 7615 (7615-9296) → 6903 (6691-7699) |
+
+The settled listing at 500,000 entries stays in the same range as before; the
+extra readdir pass is inside the run-to-run spread here, so it is not a cost
+you can measure on this machine. The first row arrives about 20 times sooner.
 There is no provisional pass for a folder under 2,000 entries, so ordinary
 folders paint exactly as before.
 

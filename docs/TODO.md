@@ -14,13 +14,15 @@ Last updated: 2026-12-09.
   as files, and the settled listing has exactly the old order, sizes, kinds,
   filtering and type sort. Remote and archive folders are unchanged.
 
-- [x] **Measured.** Release build, tmpfs folders, three paired runs of
-  `LISTISTA_LOG_LOAD_MS=1 LISTISTA_LOG_PAINT=1 listista --path <folder>
-  --screenshot out.png`, first row painted, ms from process start: 100,000
-  entries 1999 (1725-2408) → 110 (105-114); 500,000 entries 7921 (7677-9368)
-  → 362 (358-419). The settled listing at 500,000 is a few hundred
-  milliseconds slower because of the extra readdir pass; at 100,000 it is
-  unchanged within noise.
+- [x] **Measured.** Release build, tmpfs folders, three runs. First frame
+  (process start to the first row on screen, temporary paint timer in both
+  builds): 100,000 entries 1999 (1725-2408) → 110 (105-114); 500,000 entries
+  7921 (7677-9368) → 362 (358-419). With the shipped binary,
+  `LISTISTA_LOG_LOAD_MS=1 listista --path <folder> --screenshot out.png`
+  reports first rows in 51, 52 and 57 ms at 100,000 entries and 252, 273 and
+  289 ms at 500,000. The settled listing is unchanged at both sizes within
+  the run-to-run spread (at 500,000 the extra readdir pass costs less than the
+  spread here).
 
 - [x] **Hardened while touching it.** `navigateInto()` asks the filesystem
   whether a local entry is a folder instead of trusting a row whose kind is not

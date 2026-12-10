@@ -22,6 +22,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMimeDatabase>
 #include <QPixmap>
 #include <QStandardPaths>
@@ -856,10 +857,9 @@ void Panel::updateStatus()
     // Saying how many names are on screen is true; counting them as files, or
     // as the previous folder's rows, would not be.
     if (visible && visible->isProvisional()) {
-        m_status->setText(tr("Listing %1 names…  ·  %2")
-                              .arg(itemCount(counts.total),
-                                   SortState::indicator(
-                                       {m_model->sortColumn(), m_model->sortOrder()})));
+        // The sort indicator would claim an order these rows do not have yet.
+        m_status->setText(tr("Listing %1 names…")
+                              .arg(QLocale().toString(visible->rowCount())));
         return;
     }
 

@@ -252,11 +252,12 @@ metadata of their own) and that one `stat` per name would be cheaper:
 `entryList`, then one `lstat` per entry (one `stat` more only for a symbolic
 link, to reach its target).
 
-The shipped loop never paid the probe's price. `QDir::entryInfoList` fills each
-`QFileInfo` from the directory read, and the later `isDir`, `size`,
-`lastModified` and `exists` calls read that cached metadata instead of asking
-the kernel again. The 547 ms came from five fresh `QFileInfo` objects per
-entry, which the real code does not create.
+The shipped loop never paid the probe's price. It makes one metadata call per
+entry: the first `isDir` or `size` question fills a `QFileInfo` from
+`entryInfoList`, and the later `lastModified`, `isSymLink` and `exists` calls
+read that cached answer instead of asking the kernel again. The 547 ms came
+from five fresh `QFileInfo` objects per entry, which the real code never
+creates.
 
 So both loops were compiled against the same source and run on the same folder,
 back to back, swapping the order every round so neither side inherits the

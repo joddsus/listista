@@ -239,12 +239,18 @@ jobs:
         run: ctest --test-dir build --output-on-failure --timeout 120
       # See the Linux job: the measured listing times for this platform. The
       # binary is named bench_listing, not test_*, so the diagnose loop above
-      # neither runs nor times it.
+      # neither runs nor times it. A Qt binary on Windows has no console, so its
+      # qInfo lines are lost when it is run directly; QTest's own log file is
+      # written line by line and is then printed here, as the diagnose step does
+      # for a failing test.
       - name: Record the listing benchmark
         env:
           QT_QPA_PLATFORM: offscreen
         timeout-minutes: 10
-        run: ./build/tests/bench_listing.exe
+        run: |
+          cd build/tests
+          ./bench_listing.exe -o bench_listing.txt,txt > /dev/null 2>&1
+          cat bench_listing.txt
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts

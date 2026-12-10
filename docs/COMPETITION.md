@@ -232,15 +232,15 @@ times between runs, and the isolated probe below agrees with the low end. Read
 these as order-of-magnitude, and compare a platform against itself rather than
 against another platform's job.
 
-### What the benchmark exposed: the metadata read
+### The metadata read: measured and reverted (10 December 2026)
 
 Inside the worker, a 20,000-entry listing spends 0.3–0.5 s in the readdir pass,
-0.05–0.1 s sorting, and the rest reading metadata one entry at a time. Qt's
-`QFileInfo` costs three to five directory calls per entry (`isDir`, `size`,
-`lastModified`, `isSymLink`, `exists` each fill metadata of their own). A
-standalone probe on the same folder measured:
+0.05–0.1 s sorting, and the rest reading metadata one entry at a time. A
+per-call probe suggested Qt's `QFileInfo` costs three to five directory calls
+per entry (`isDir`, `size`, `lastModified`, `isSymLink`, `exists` each fill
+metadata of their own) and that one `stat` per name would be cheaper:
 
-| 20,000 entries | time |
+| 20,000 entries | probe time |
 | --- | --- |
 | `entryInfoList` alone | 46 ms |
 | `isDir` + `size` + `lastModified` | 411 ms |
@@ -248,24 +248,45 @@ standalone probe on the same folder measured:
 | … + `exists` | 547 ms |
 | one `stat` per name | 270 ms |
 
-`LocalBackend::list` on Unix now takes the names from one `entryList` and reads
-each entry with one `lstat` (one `stat` more only for a symbolic link, to reach
-its target). The rows, the unreadable flag and the dates are unchanged; Windows
-keeps Qt's own listing, which already gets the name and the attributes from the
-same `FindFirstFile` call per entry.
+`LocalBackend::list` on Unix was changed to do exactly that: names from one
+`entryList`, then one `lstat` per entry (one `stat` more only for a symbolic
+link, to reach its target).
 
-End to end, on this shared VM, alternating the two binaries five times each:
+The shipped loop never paid the probe's price. `QDir::entryInfoList` fills each
+`QFileInfo` from the directory read, and the later `isDir`, `size`,
+`lastModified` and `exists` calls read that cached metadata instead of asking
+the kernel again. The 547 ms came from five fresh `QFileInfo` objects per
+entry, which the real code does not create.
 
-| 20,000 entries | before (median) | after (median) |
-| --- | --- | --- |
-| cold, full listing | 3860 ms | 3571 ms |
-| second open, full listing | 3036 ms | 3090 ms |
-| cold, first row | 161 ms | 167 ms |
+So both loops were compiled against the same source and run on the same folder,
+back to back, swapping the order every round so neither side inherits the
+machine's drift. 20,000 empty files, warm, 21 and 41 rounds on tmpfs and 11 and
+21 on the host-backed mount. The rows were identical in every run (same names,
+kinds, link flags, sizes, dates and unreadable flags, checked by fingerprint):
 
-That is a wash: the difference is smaller than the run-to-run spread, so no
-end-to-end speedup is claimed. The metadata work itself is what got cheaper
-(547 → 270 ms in the isolated probe). On a disk where a `stat` is a real round
-trip instead of a cached inode, fewer calls per entry is the part that travels.
+| Filesystem | rounds | new `lstat` median | old `QFileInfo` median | paired median | new faster in |
+| --- | --- | --- | --- | --- | --- |
+| tmpfs (`/dev/shm`) | 21 | 246.5 ms | 250.6 ms | −6.2% | 13 of 21 |
+| tmpfs (`/dev/shm`) | 41 | 258.4 ms | 246.4 ms | +5.0% | 18 of 41 |
+| 9p host mount (`/tmp`) | 11 | 406.8 ms | 422.1 ms | −2.4% | 7 of 11 |
+| 9p host mount (`/tmp`) | 21 | 612.2 ms | 585.9 ms | +1.9% | 8 of 21 |
+
+The paired median changes sign between runs of the same pair, and none of these
+counts is a result on its own. There is no win outside the noise on either
+filesystem, so the change is gone: `LocalBackend::list` is the `entryInfoList`
+loop on every platform again, and the benchmark stays.
+
+There is no real disk here to test on: this container has no block device.
+`/dev/shm` is tmpfs, and `/` and `/workspace` are 9p mounts of a host directory
+(a loop-mounted ext4 image is not permitted), so the second filesystem has a
+real round trip per metadata call but no seek or rotation. It shows the largest
+spread and, like tmpfs, no difference. The same probe on an ordinary laptop SSD
+is still worth running; the result on this machine does not predict it.
+
+An earlier end-to-end A/B of the two complete binaries, five alternating runs
+each, had already said the same: 3860 vs 3571 ms cold, 3036 vs 3090 ms warm,
+161 vs 167 ms to the first row. That was inside the spread, and it is why no
+end-to-end speedup was ever claimed for this change.
 
 ## What to measure next
 

@@ -123,29 +123,31 @@ void TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning()
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString root = QDir(tmp.path()).absolutePath();
-    // 200 folders at the top, four below each: 1,000 folders to walk, under the
-    // smallest per-platform watch cap (1,024 on macOS and FreeBSD), and a top
-    // listing small enough that reading it cannot be mistaken for the walk.
+    // 200 folders at the top, 25 below each: one small listing at the top and
+    // 5,200 folders to walk, so the call and the walk differ by a wide margin
+    // even on a fast machine. The deep target sits under dir_0000, which every
+    // platform's watch cap reaches first.
     const int folders = 200;
-    const QStringList leaves = {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c"),
-                                QStringLiteral("d")};
     for (int i = 0; i < folders; ++i) {
         const QString folder = QDir(root).filePath(
             QStringLiteral("dir_%1").arg(i, 4, 10, QLatin1Char('0')));
         QVERIFY(QDir().mkpath(folder));
-        for (const QString &leaf : leaves)
-            QVERIFY(QDir().mkpath(QDir(folder).filePath(leaf)));
+        for (int leaf = 0; leaf < 25; ++leaf)
+            QVERIFY(QDir().mkpath(
+                QDir(folder).filePath(QStringLiteral("leaf%1").arg(leaf, 2, 10, QLatin1Char('0')))));
     }
 
     // The reference cost: walking the same tree in one go, which is what
-    // setFolder() used to do before it returned.
-    qint64 walkNs = 0;
+    // setFolder() used to do before it returned. The fastest of three rounds is
+    // the least noisy reading.
+    qint64 walkNs = -1;
     int visited = 0;
-    {
+    for (int round = 0; round < 3; ++round) {
         QElapsedTimer clock;
         clock.start();
+        int seen = 0;
         std::function<void(const QString &)> walk = [&](const QString &path) {
-            ++visited;
+            ++seen;
             const QFileInfoList children = QDir(path).entryInfoList(
                 QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden
                 | QDir::System);
@@ -153,31 +155,39 @@ void TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning()
                 walk(child.filePath());
         };
         walk(root);
-        walkNs = clock.nsecsElapsed();
+        const qint64 elapsed = clock.nsecsElapsed();
+        visited = seen;
+        if (walkNs < 0 || elapsed < walkNs)
+            walkNs = elapsed;
     }
-    QVERIFY(visited > folders);
-    QVERIFY(walkNs > 1000 * 1000);
+    QVERIFY(visited > folders * 20);
+    QVERIFY(walkNs > 5 * 1000 * 1000);
 
-    // Each platform pays its own fixed cost for the first watch (FSEvents on
-    // macOS is tens of milliseconds), so the tree's share is the difference
-    // between watching a one-folder tree and this one.
+    // Each platform pays its own fixed cost for the first watch, so the tree's
+    // share is the difference between watching a one-folder tree and this one,
+    // taken as the fastest of three rounds.
     QTemporaryDir smallTmp;
     QVERIFY(smallTmp.isValid());
     FolderWatcher watcher;
-    QElapsedTimer clock;
-    clock.start();
-    watcher.setFolder(QDir(smallTmp.path()).absolutePath());
-    const qint64 smallNs = clock.nsecsElapsed();
-    clock.restart();
-    watcher.setFolder(root);
-    const qint64 bigNs = clock.nsecsElapsed();
-    const qint64 treeNs = qMax<qint64>(0, bigNs - smallNs);
+    qint64 treeNs = -1;
+    for (int round = 0; round < 3; ++round) {
+        QElapsedTimer clock;
+        clock.start();
+        watcher.setFolder(QDir(smallTmp.path()).absolutePath());
+        const qint64 smallNs = clock.nsecsElapsed();
+        clock.restart();
+        watcher.setFolder(root);
+        const qint64 bigNs = clock.nsecsElapsed();
+        const qint64 delta = qMax<qint64>(0, bigNs - smallNs);
+        if (treeNs < 0 || delta < treeNs)
+            treeNs = delta;
+    }
 
 #if defined(Q_OS_MACOS)
     // FSEvents watches the subtree itself and its fixed setup cost dominates
-    // the walk here (18 ms against 31 ms, with only a few of them the tree), so
-    // this ratio cannot separate the two on macOS. The deferred walk is still
-    // what the code does, and the change below is what has to keep working.
+    // the walk here, so this ratio cannot separate the two on macOS. The
+    // deferred walk is still what the code does, and the change below is what
+    // has to keep working.
     Q_UNUSED(treeNs);
 #else
     // Registering the folder must cost a slice, not the walk. Otherwise the
@@ -191,10 +201,9 @@ void TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning()
     QCOMPARE(watcher.folder(), root);
 
     // The folders below it are picked up by the slices, so a file written two
-    // levels down is still reported. dir_0000 is reached early, inside every
-    // platform's watch cap.
+    // levels down is still reported.
     QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
-    const QString late = QDir(root).filePath(QStringLiteral("dir_0000/a/late.txt"));
+    const QString late = QDir(root).filePath(QStringLiteral("dir_0000/leaf00/late.txt"));
     bool reported = false;
     for (int attempt = 0; attempt < 20 && !reported; ++attempt) {
         QVERIFY(writeFile(late));

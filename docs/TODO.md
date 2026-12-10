@@ -251,16 +251,15 @@ large tree.
 
 The regression test,
 `TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning`, builds 200
-folders with four below each (1,000 folders, under the 1,024 cap every platform
-has), times one recursive walk of that tree as the reference, and requires the
-*extra* time `setFolder()` spends on that tree — measured against a one-folder
-tree, so each platform's fixed watch cost cancels out — to be less than half
-the walk. It then writes three levels down and waits for the change. On the old
-code it fails with `setFolder added 22.7 ms for the tree, the walk takes 39.5
-ms`; on the new code the tree adds under a millisecond. (A 2,000-folder probe
-put the old cost at 119 ms of a 160 ms walk.) macOS is exempt from the timing
-check only: FSEvents' fixed setup cost (60–80 ms) swamps a walk that adds about
-15 ms there, so the ratio cannot separate the two on that platform, while its
+folders with 25 below each (5,200 folders), times one recursive walk of that
+tree as the reference, and requires the *extra* time `setFolder()` spends on
+that tree — measured against a one-folder tree, so each platform's fixed watch
+cost cancels out — to be less than half the walk. Both sides are the fastest of
+three rounds, which keeps a slow CI moment from deciding the result: on the old
+code it fails with `setFolder added 400.8 ms for the tree, the walk takes 541.8
+ms`, and on the new code the tree adds 0.07 ms. It then writes two levels down
+and waits for the change. macOS is exempt from the timing check only (FSEvents'
+fixed setup cost swamps a walk that adds about 15 ms there), while its
 deep-change check still has to pass.
 
 ### Measured, then discarded as artifacts

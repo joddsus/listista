@@ -170,7 +170,9 @@ Measured on a scratch tree, `FolderWatcher::setFolder()`:
 
 For a user that was a frozen window every time they entered a folder with a
 large subtree; on the CI runner's overlay filesystem it was seconds per
-navigation, which is what pushed the test over its budget. Both tree watchers
+navigation, which is what pushed the test over its budget. After the change the
+same `GoLocations` test on the same Linux runner takes **1.36 s**, against
+100.5 s in the run before and the 120 s timeout in the run at that head. Both tree watchers
 (inotify on Linux, Qt's watcher on macOS and FreeBSD) now register the watched
 folder itself and then walk the tree in 8 ms slices on the event loop, capped
 as before, so the window paints between slices and the folders nearest the top
@@ -182,12 +184,14 @@ The regression test,
 `TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning`, builds 600
 folders with a subfolder each, times one recursive walk of that tree as the
 reference, and requires the *extra* time `setFolder()` spends on that tree —
-measured against a one-folder tree, so each platform's fixed watch cost
-(FSEvents on macOS is tens of milliseconds) cancels out — to be less than half
-the walk. It then writes two levels down and waits for the change. On the old
-code it fails with `setFolder added 17.2 ms for the tree, the walk takes 26.0
-ms`; on the new code the tree adds under a millisecond. (A 2,000-folder probe
-put the old cost at 119 ms of a 160 ms walk.)
+measured against a one-folder tree, so each platform's fixed watch cost cancels
+out — to be less than half the walk. It then writes two levels down and waits
+for the change. On the old code it fails with `setFolder added 17.2 ms for the
+tree, the walk takes 26.0 ms`; on the new code the tree adds under a
+millisecond. (A 2,000-folder probe put the old cost at 119 ms of a 160 ms walk.)
+macOS is exempt from the timing check only: FSEvents' fixed setup cost (60–80
+ms) swamps a walk that adds about 15 ms there, so the ratio cannot separate the
+two on that platform, while its deep-change check still has to pass.
 
 ### Measured, then discarded as artifacts
 

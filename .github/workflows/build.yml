@@ -35,6 +35,11 @@ jobs:
       # per-test timeout turns a wedged process into a "Timeout" result.
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 120
+      # ctest prints nothing for a test that passes, and the watcher cases are
+      # the evidence that a folder reports its whole tree. Run the binary itself
+      # so its case-by-case lines are in the log.
+      - name: Record the watcher cases
+        run: ./build/tests/test_folderwatcher
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -72,6 +77,9 @@ jobs:
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 120
+      # See the Linux job: the passing cases have to be in the log to count.
+      - name: Record the watcher cases
+        run: ./build/tests/test_folderwatcher
       - name: Package
         run: cmake --build build --target package
       - name: Upload artifacts
@@ -110,7 +118,7 @@ jobs:
             # A case that asked to be skipped must not pass for a check, so the
             # two suites whose verdict matters for BSD — extended attributes on
             # a copy, and the permission refusals — are listed case by case.
-            for suite in FileOps SettingsSafety; do
+            for suite in FileOps SettingsSafety FolderWatcher; do
               env QT_QPA_PLATFORM=offscreen ctest --test-dir build -R "^$suite$" -V
             done
             cmake --build build --target package

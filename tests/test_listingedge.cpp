@@ -218,6 +218,9 @@ void TestListingEdge::missingFolderIsReported()
 
 void TestListingEdge::folderThatCannotBeReadIsReported()
 {
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows does not let a test remove every permission bit from a folder");
+#endif
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     const QString locked = folder.path() + QStringLiteral("/locked");

@@ -2,6 +2,40 @@
 
 Last updated: 2026-12-10.
 
+## A watched folder reports its whole tree on every platform (10 December 2026)
+
+- [x] **Linux watches the tree itself.** Qt's Linux watcher asks a single
+  folder for its entry changes, so nothing below it was ever reported and a
+  file written in place was not reported either. `FolderWatcher` now keeps one
+  inotify watch per folder in the tree, on one descriptor, with a mask that
+  includes `IN_MODIFY` and `IN_CLOSE_WRITE`. A folder made or moved in is
+  watched the moment it appears; a folder moved out is dropped. Overflow
+  (`IN_Q_OVERFLOW`) re-reads the tree and reports, so a burst cannot end the
+  watch.
+- [x] **macOS and FreeBSD watch the tree through Qt.** One watched folder per
+  folder in the tree, added when the watch starts and when a folder appears.
+  FreeBSD's kqueue reports a folder's entries, not the content of a file inside
+  it, so a file written in place is not reported there.
+- [x] **A renamed or deleted watched folder is named, not silent** on every
+  platform: the inotify and kqueue backends both report it, and a one-second
+  check of the path is the backstop. `watchLost` is sent, and asking for the
+  same path again starts a fresh watch.
+- [x] **The cost is bounded and named.** One watch per folder: a few hundred
+  bytes of kernel memory on Linux, one descriptor on kqueue, one stream on
+  FSEvents. A change costs one event read plus one directory listing of the
+  folder that changed, and the app reloads once per 250 ms at most. The tree is
+  capped (4096 folders on Linux, 1024 on macOS and FreeBSD), so a huge tree
+  keeps the folders nearest the top instead of opening a descriptor for every
+  folder in it.
+- [x] **Covered by `test_folderwatcher`** (14 cases, 0 skips on Linux): the
+  subfolder cases, the burst, the rename and delete of the watched folder and
+  the re-watch now run on every platform.
+- [ ] **A short Windows folder still reports its own entries only.** The tree
+  watcher there is the handle form, opened for a deep folder because Qt's
+  watcher cannot reach one past MAX_PATH. Pointing it at every short folder
+  too would make Windows match Linux and macOS; it was left alone because this
+  pass was scoped to Linux, macOS and FreeBSD.
+
 ## The deep-path code hardened (10 December 2026)
 
 - [x] **A change below a watched deep folder is reported.** The Windows handle

@@ -6,9 +6,13 @@
 class QFileSystemWatcher;
 class QTimer;
 
-// Watches one local folder and reports when its contents may have changed.
-// Notifications are coalesced into a single signal so a copy or extraction
-// that creates many entries causes one reload, not one per file.
+// Watches one local folder and reports when its contents may have changed,
+// including a change anywhere below it: a file made, written, renamed or
+// removed in a subfolder several levels down counts, and so does a subfolder
+// made or renamed after watching started.
+//
+// Notifications are coalesced into a single signal so a copy or extraction that
+// creates many entries causes one reload, not one per file.
 class FolderWatcher : public QObject
 {
     Q_OBJECT
@@ -32,13 +36,14 @@ signals:
 
 private:
     void removeWatch();
+    void notifyLoss();
 
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_timer = nullptr;
     QString m_folder;
-    // A deep Windows folder is watched through a directory handle opened in the
-    // extended-length form; Qt's watcher cannot reach it. Null everywhere else
-    // and for an ordinary path.
-    class QObject *m_deepWatch = nullptr;
+    // The watcher of the whole tree below the folder: the handle form on
+    // Windows for a deep folder, inotify on Linux, a watched folder per folder
+    // on macOS and FreeBSD. Null when Qt's own watcher is in use.
+    class QObject *m_platformWatch = nullptr;
     bool m_watchLost = false;
 };

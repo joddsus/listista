@@ -1,17 +1,36 @@
 #include "folderwatcher.h"
 
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
+#include <QHash>
+#include <QSet>
 #include <QTimer>
+
+#include <functional>
 
 #if defined(Q_OS_WIN)
 #include <QByteArray>
 #include <QWinEventNotifier>
 
-#include <functional>
-
 #include "winpath.h"
+#elif defined(Q_OS_LINUX) && defined(__has_include)
+#if __has_include(<sys/inotify.h>)
+#define LISTISTA_INOTIFY 1
+#endif
+#endif
 
+#if defined(LISTISTA_INOTIFY)
+#include <QSocketNotifier>
+
+#include <sys/inotify.h>
+#include <unistd.h>
+
+#include <cerrno>
+#endif
+
+#if defined(Q_OS_WIN)
 namespace {
 
 // A folder watched through a handle opened in the extended-length form. Qt's
@@ -204,6 +223,405 @@ private:
 };
 
 } // namespace
+
+#elif defined(LISTISTA_INOTIFY)
+
+namespace {
+
+// A folder watched with inotify: one watch per folder in the tree, one
+// descriptor, one socket notifier. Qt's Linux watcher watches a single folder
+// and asks only for its entry changes, so a change below it is never seen and a
+// file written in place is not reported either; this one asks for both, for
+// every folder under the watched one.
+//
+// The cost: one inotify watch per folder (a few hundred bytes in the kernel,
+// one for each folder in the tree, capped below), one event read when something
+// changes, and, only for a folder that changed, one directory listing to pick
+// up folders made since the last look. Watching a folder costs one stat a
+// second, so a deleted or renamed folder is still noticed when no event comes.
+class InotifyFolderWatch : public QObject
+{
+public:
+    explicit InotifyFolderWatch(QObject *parent) : QObject(parent)
+    {
+        m_check = new QTimer(this);
+        m_check->setInterval(1000);
+        QObject::connect(m_check, &QTimer::timeout, this, [this]() { confirmPath(); });
+    }
+
+    ~InotifyFolderWatch() override { stop(); }
+
+    std::function<void()> onChange;
+    std::function<void()> onLost;
+
+    bool start(const QString &folder)
+    {
+        stop();
+        m_folder = folder;
+        m_lost = false;
+        m_lossPosted = false;
+
+        m_fd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (m_fd < 0)
+            return false;
+        m_buffer.resize(64 * 1024);
+        m_notifier = new QSocketNotifier(qintptr(m_fd), QSocketNotifier::Read, this);
+        QObject::connect(m_notifier, &QSocketNotifier::activated, this,
+                         [this]() { readEvents(); });
+
+        addTree(m_folder);
+        if (!m_byPath.contains(m_folder)) {
+            stop();
+            return false;
+        }
+        m_check->start();
+        return true;
+    }
+
+    void stop()
+    {
+        m_check->stop();
+        if (m_notifier) {
+            m_notifier->setEnabled(false);
+            delete m_notifier;
+            m_notifier = nullptr;
+        }
+        // Closing the descriptor drops every watch with it.
+        m_byWatch.clear();
+        m_byPath.clear();
+        if (m_fd >= 0) {
+            ::close(m_fd);
+            m_fd = -1;
+        }
+    }
+
+private:
+    // One watch per folder. A tree with more folders than this keeps the folders
+    // nearest the top; the rest are not reported rather than spending a
+    // descriptor and a kernel entry on every one of them.
+    static constexpr int kMaxWatches = 4096;
+
+    static quint32 watchMask()
+    {
+        return IN_ATTRIB | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO
+            | IN_MODIFY | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR;
+    }
+
+    void addWatch(const QString &path)
+    {
+        if (path.isEmpty() || m_fd < 0)
+            return;
+        if (m_byPath.contains(path) || m_byPath.size() >= kMaxWatches)
+            return;
+        const QByteArray native = QFile::encodeName(path);
+        const int wd = ::inotify_add_watch(m_fd, native.constData(), watchMask());
+        if (wd < 0)
+            return;
+        // The same folder can be added under a new name after a move, and the
+        // kernel hands back the same descriptor: the old name goes with it.
+        if (m_byWatch.contains(wd))
+            m_byPath.remove(m_byWatch.value(wd));
+        m_byWatch.insert(wd, path);
+        m_byPath.insert(path, wd);
+    }
+
+    void addTree(const QString &path)
+    {
+        addWatch(path);
+        // Symbolic links are left out: a link back up the tree would be walked
+        // again and again, and a change inside a linked folder is not a change
+        // in this folder's own listing.
+        const QFileInfoList children = QDir(path).entryInfoList(
+            QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden | QDir::System);
+        for (const QFileInfo &child : children)
+            addTree(child.filePath());
+    }
+
+    void dropWatch(int wd)
+    {
+        const auto it = m_byWatch.find(wd);
+        if (it == m_byWatch.end())
+            return;
+        if (m_fd >= 0)
+            ::inotify_rm_watch(m_fd, wd);
+        m_byPath.remove(it.value());
+        m_byWatch.erase(it);
+    }
+
+    void dropFolder(const QString &path)
+    {
+        const auto it = m_byPath.constFind(path);
+        if (it == m_byPath.constEnd())
+            return;
+        dropWatch(it.value());
+    }
+
+    QString childPath(const inotify_event *event) const
+    {
+        const QString parent = m_byWatch.value(int(event->wd));
+        if (parent.isEmpty() || event->len == 0)
+            return QString();
+        // The name is padded with zeros to the end of the record.
+        int length = int(event->len);
+        while (length > 0 && event->name[length - 1] == '\0')
+            --length;
+        if (length == 0)
+            return QString();
+        return QDir(parent).filePath(QString::fromLocal8Bit(event->name, length));
+    }
+
+    void readEvents()
+    {
+        bool changed = false;
+        for (;;) {
+            const ssize_t got = ::read(m_fd, m_buffer.data(), size_t(m_buffer.size()));
+            if (got < 0) {
+                if (errno == EINTR)
+                    continue;
+                break;
+            }
+            if (got == 0)
+                break;
+
+            int offset = 0;
+            while (offset + int(sizeof(inotify_event)) <= int(got)) {
+                const auto *event =
+                    reinterpret_cast<const inotify_event *>(m_buffer.constData() + offset);
+                offset += int(sizeof(inotify_event)) + int(event->len);
+
+                if (event->mask & IN_Q_OVERFLOW) {
+                    // The queue could not hold the burst: some events are lost,
+                    // and a folder made during the surge may be unwatched, so
+                    // look again and report.
+                    addTree(m_folder);
+                    changed = true;
+                    continue;
+                }
+
+                const QString path = m_byWatch.value(int(event->wd));
+                if (event->mask & IN_IGNORED) {
+                    // The kernel ended this watch: the folder is gone or was
+                    // moved out of the tree.
+                    m_byPath.remove(path);
+                    m_byWatch.remove(int(event->wd));
+                    changed = true;
+                    continue;
+                }
+                if (path.isEmpty())
+                    continue;
+
+                if (event->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
+                    if (path == m_folder) {
+                        reportLoss();
+                        return;
+                    }
+                    dropWatch(int(event->wd));
+                    changed = true;
+                    continue;
+                }
+
+                if (event->mask & IN_ISDIR) {
+                    const QString child = childPath(event);
+                    if (event->mask & (IN_CREATE | IN_MOVED_TO))
+                        addTree(child);
+                    else if (event->mask & (IN_DELETE | IN_MOVED_FROM))
+                        dropFolder(child);
+                }
+                changed = true;
+            }
+        }
+
+        if (changed && !m_lossPosted) {
+            if (onChange)
+                onChange();
+            confirmPath();
+        }
+    }
+
+    void confirmPath()
+    {
+        if (m_lost || m_lossPosted || m_folder.isEmpty())
+            return;
+        if (QFileInfo(m_folder).isDir())
+            return;
+        reportLoss();
+    }
+
+    void reportLoss()
+    {
+        if (m_lost || m_lossPosted)
+            return;
+        m_lossPosted = true;
+        m_check->stop();
+        // Deferred: the loss is found while events are being read, and the
+        // notifier that woke us must not be deleted from inside that handler.
+        QMetaObject::invokeMethod(
+            this,
+            [this]() {
+                if (m_lost)
+                    return;
+                m_lost = true;
+                stop();
+                if (onLost)
+                    onLost();
+            },
+            Qt::QueuedConnection);
+    }
+
+    int m_fd = -1;
+    QSocketNotifier *m_notifier = nullptr;
+    QTimer *m_check = nullptr;
+    QHash<int, QString> m_byWatch;
+    QHash<QString, int> m_byPath;
+    QByteArray m_buffer;
+    QString m_folder;
+    bool m_lost = false;
+    bool m_lossPosted = false;
+};
+
+} // namespace
+
+#endif
+
+// Portable Qt, so it is compiled on every platform: on macOS and FreeBSD it is
+// the watcher, and on Linux and Windows this keeps it building.
+namespace {
+
+// The same tree, built on Qt's watcher: one watched folder per folder in the
+// tree, each one asked for separately. Qt's backends here watch a single
+// folder, so this walks the tree once when the watch starts and adds a folder
+// the moment it appears.
+//
+// The cost: one watched folder per folder in the tree (an open descriptor on
+// kqueue, a stream on FSEvents), a directory listing only for the folder that
+// reported a change, and one stat a second so a deleted or renamed folder is
+// noticed even when no event comes.
+class QtTreeWatch : public QObject
+{
+public:
+    explicit QtTreeWatch(QObject *parent) : QObject(parent)
+    {
+        m_watcher = new QFileSystemWatcher(this);
+        QObject::connect(m_watcher, &QFileSystemWatcher::directoryChanged, this,
+                         [this](const QString &path) { handleChange(path); });
+        m_check = new QTimer(this);
+        m_check->setInterval(1000);
+        QObject::connect(m_check, &QTimer::timeout, this, [this]() { confirmPath(); });
+    }
+
+    ~QtTreeWatch() override { stop(); }
+
+    std::function<void()> onChange;
+    std::function<void()> onLost;
+
+    bool start(const QString &folder)
+    {
+        stop();
+        m_folder = folder;
+        m_lost = false;
+        m_lossPosted = false;
+        addTree(folder);
+        if (!m_paths.contains(folder)) {
+            stop();
+            return false;
+        }
+        m_check->start();
+        return true;
+    }
+
+    void stop()
+    {
+        m_check->stop();
+        if (!m_paths.isEmpty()) {
+            m_watcher->removePaths(QStringList(m_paths.cbegin(), m_paths.cend()));
+            m_paths.clear();
+        }
+    }
+
+private:
+    // One watched folder per folder in the tree. A tree with more folders than
+    // this keeps the folders nearest the top; the rest are not watched rather
+    // than opening a descriptor for every folder of a huge tree.
+    static constexpr int kMaxFolders = 1024;
+
+    void addTree(const QString &path)
+    {
+        if (path.isEmpty() || m_paths.size() >= kMaxFolders)
+            return;
+        if (!m_paths.contains(path)) {
+            if (!m_watcher->addPath(path))
+                return;
+            m_paths.insert(path);
+        }
+        const QFileInfoList children = QDir(path).entryInfoList(
+            QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden | QDir::System);
+        for (const QFileInfo &child : children)
+            addTree(child.filePath());
+    }
+
+    void handleChange(const QString &path)
+    {
+        if (m_lost || m_lossPosted)
+            return;
+        if (m_paths.contains(path)) {
+            // A folder made or moved in since the last look needs its own watch.
+            const QFileInfoList children = QDir(path).entryInfoList(
+                QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden
+                | QDir::System);
+            for (const QFileInfo &child : children) {
+                if (!m_paths.contains(child.filePath()))
+                    addTree(child.filePath());
+            }
+        }
+        if (onChange)
+            onChange();
+        confirmPath();
+    }
+
+    void confirmPath()
+    {
+        if (m_lost || m_lossPosted || m_folder.isEmpty())
+            return;
+        if (QFileInfo(m_folder).isDir())
+            return;
+        reportLoss();
+    }
+
+    void reportLoss()
+    {
+        if (m_lost || m_lossPosted)
+            return;
+        m_lossPosted = true;
+        m_check->stop();
+        // Deferred: a loss is found inside the watcher's own signal, and the
+        // paths must not be removed while that signal is being delivered.
+        QMetaObject::invokeMethod(
+            this,
+            [this]() {
+                if (m_lost)
+                    return;
+                m_lost = true;
+                stop();
+                if (onLost)
+                    onLost();
+            },
+            Qt::QueuedConnection);
+    }
+
+    QFileSystemWatcher *m_watcher = nullptr;
+    QTimer *m_check = nullptr;
+    QSet<QString> m_paths;
+    QString m_folder;
+    bool m_lost = false;
+    bool m_lossPosted = false;
+};
+
+} // namespace
+
+#if defined(LISTISTA_INOTIFY)
+using PlatformFolderWatch = InotifyFolderWatch;
+#elif !defined(Q_OS_WIN)
+using PlatformFolderWatch = QtTreeWatch;
 #endif
 
 FolderWatcher::FolderWatcher(QObject *parent)
@@ -240,38 +658,52 @@ void FolderWatcher::setFolder(const QString &folder)
         return;
 
 #if defined(Q_OS_WIN)
-    // A deep folder needs the handle form above; an ordinary one keeps Qt's
+    // A deep folder needs the handle form below; an ordinary one keeps Qt's
     // watcher, which is cheaper and already tested.
     if (WinPath::needsExtended(m_folder)) {
         auto *watch = new DeepFolderWatch(this);
         watch->onChange = [this]() { m_timer->start(); };
-        watch->onLost = [this]() {
-            if (m_folder.isEmpty())
-                return;
-            m_watchLost = true;
-            // One reload lets a view that still shows the old path show that it
-            // is gone, and the loss names itself so a caller can follow the
-            // folder to its new name or drop it.
-            emit folderChanged(m_folder);
-            emit watchLost(m_folder);
-        };
+        watch->onLost = [this]() { notifyLoss(); };
         if (watch->start(m_folder)) {
-            m_deepWatch = watch;
+            m_platformWatch = watch;
             return;
         }
         delete watch;
     }
-#endif
-
     m_watcher->addPath(m_folder);
+#else
+    // Every folder in the tree is watched, so a change several levels down is
+    // reported as one in the folder itself would be.
+    auto *watch = new PlatformFolderWatch(this);
+    watch->onChange = [this]() { m_timer->start(); };
+    watch->onLost = [this]() { notifyLoss(); };
+    if (watch->start(m_folder)) {
+        m_platformWatch = watch;
+        return;
+    }
+    delete watch;
+    // The tree could not be watched; Qt's own watcher at least reports the
+    // folder's own entries.
+    m_watcher->addPath(m_folder);
+#endif
 }
 
 void FolderWatcher::removeWatch()
 {
     if (!m_folder.isEmpty())
         m_watcher->removePath(m_folder);
-#if defined(Q_OS_WIN)
-    delete m_deepWatch;
-    m_deepWatch = nullptr;
-#endif
+    delete m_platformWatch;
+    m_platformWatch = nullptr;
+}
+
+void FolderWatcher::notifyLoss()
+{
+    if (m_folder.isEmpty())
+        return;
+    m_watchLost = true;
+    // One reload lets a view that still shows the old path show that it is
+    // gone, and the loss names itself so a caller can follow the folder to its
+    // new name or drop it.
+    emit folderChanged(m_folder);
+    emit watchLost(m_folder);
 }

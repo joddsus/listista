@@ -69,8 +69,9 @@ private slots:
     // and the identity every other platform must keep.
     void pathFormsAreNotPrefixedTwice();
 
-    // Deep folders: a change at the top runs everywhere, the rest needs the
-    // Windows handle watcher.
+    void reportsAChangeInASubfolderOfAnOrdinaryFolder();
+
+    // Deep folders: the same tree, watched through the extended-length path.
     void reportsAChangeInADeepFolder();
     void reportsAChangeInADeepSubfolder();
     void reportsABurstInADeepFolderAndKeepsWatching();
@@ -257,11 +258,35 @@ void TestFolderWatcher::reportsAChangeInADeepFolder()
     QCOMPARE(changed.first().first().toString(), deep);
 }
 
+void TestFolderWatcher::reportsAChangeInASubfolderOfAnOrdinaryFolder()
+{
+#if defined(Q_OS_WIN)
+    // A Windows folder shorter than MAX_PATH keeps Qt's own watcher, which
+    // reports the folder's own entries and nothing below them; only a deep
+    // folder gets the tree watcher, and the deep cases below cover it.
+    QSKIP("A short Windows folder keeps Qt's watcher by design; the deep cases cover the tree watcher.");
+#endif
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString folder = QDir(tmp.path()).absolutePath();
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    watcher.setFolder(folder);
+
+    const QString nested = QDir(folder).filePath(QStringLiteral("one/two/three"));
+    QVERIFY(QDir().mkpath(nested));
+    settle(changed);
+    changed.clear();
+
+    // Three folders below the watched one: a watcher of the folder alone sees
+    // nothing here.
+    QVERIFY(writeFile(QDir(nested).filePath(QStringLiteral("inside.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+}
+
 void TestFolderWatcher::reportsAChangeInADeepSubfolder()
 {
-#if !defined(Q_OS_WIN)
-    QSKIP("Only the Windows watcher reports a deep folder's whole tree; Qt's watcher reports the folder's own entries.");
-#endif
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString deep = makeDeepFolder(tmp.path());
@@ -282,6 +307,17 @@ void TestFolderWatcher::reportsAChangeInADeepSubfolder()
     QVERIFY(writeFile(QDir(nested).filePath(QStringLiteral("inside.txt"))));
     QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
 
+    // A file written in place, not created: Windows asks for the last write and
+    // the Linux watch asks for IN_MODIFY, so both report it. FreeBSD's kqueue
+    // reports a folder's entries, not the content of a file inside it, so that
+    // platform is not asserted here.
+#if !defined(Q_OS_FREEBSD)
+    settle(changed);
+    changed.clear();
+    QVERIFY(writeFile(QDir(nested).filePath(QStringLiteral("inside.txt")), "more"));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 15000);
+#endif
+
     // A subfolder renamed below the watched one, after watching started.
     settle(changed);
     changed.clear();
@@ -292,9 +328,6 @@ void TestFolderWatcher::reportsAChangeInADeepSubfolder()
 
 void TestFolderWatcher::reportsABurstInADeepFolderAndKeepsWatching()
 {
-#if !defined(Q_OS_WIN)
-    QSKIP("The change-notification buffer a burst can overflow is the Windows one.");
-#endif
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString deep = makeDeepFolder(tmp.path());
@@ -324,9 +357,6 @@ void TestFolderWatcher::reportsABurstInADeepFolderAndKeepsWatching()
 
 void TestFolderWatcher::reportsTheWatchedDeepFolderBeingRenamed()
 {
-#if !defined(Q_OS_WIN)
-    QSKIP("Only the Windows watcher follows a deep folder and reports its loss.");
-#endif
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString deep = makeDeepFolder(tmp.path());
@@ -354,9 +384,6 @@ void TestFolderWatcher::reportsTheWatchedDeepFolderBeingRenamed()
 
 void TestFolderWatcher::reportsTheWatchedDeepFolderBeingDeleted()
 {
-#if !defined(Q_OS_WIN)
-    QSKIP("Only the Windows watcher follows a deep folder and reports its loss.");
-#endif
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString deep = makeDeepFolder(tmp.path());
@@ -379,9 +406,6 @@ void TestFolderWatcher::reportsTheWatchedDeepFolderBeingDeleted()
 
 void TestFolderWatcher::resumesWatchingADeepFolderAfterItComesBack()
 {
-#if !defined(Q_OS_WIN)
-    QSKIP("Only the Windows watcher follows a deep folder and reports its loss.");
-#endif
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString deep = makeDeepFolder(tmp.path());

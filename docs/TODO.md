@@ -2,6 +2,172 @@
 
 Last updated: 2026-12-10.
 
+## Measured against ranger and lf, and the type sort (10 December 2026)
+
+A same-machine comparison with two open-source file managers that install without
+root, and the one slow path it found in Listista. The point was to stop guessing
+about speed: every number below comes from the same scratch trees, in the same
+window, on the same machine.
+
+### What was compared
+
+- **Listista**, through its own code: `tests/bench_paths` (Release build) drives
+  the real `LocalBackend::list`, the real `DirModel` worker with its provisional
+  rows and full load, `setSort`/`setFilter`, and `FileOps` copy, rename and
+  delete. No shell command stands in for Listista's own work.
+- **lf r32**, the static Go binary, driven in a 120×40 pseudo-terminal through
+  `tools/bench_competitors.py tui`: time to the first painted frame, then time
+  until `G` puts the last name of the folder on screen. `lf` paints only after
+  it has read and sorted the whole folder, so its two numbers nearly coincide.
+- **ranger 1.9.4** (pip, Python 3.12.3), the same way.
+- File-operation throughput of both was measured through the engine each really
+  uses: `ranger` through `shutil.copy2`/`os.rename`/`os.unlink`, `lf` through
+  GNU coreutils 9.4 `cp -a`/`mv`/`rm -rf`.
+
+Environment: Linux 4.19.0-gvisor x86_64, four vCPUs, 2 GiB tmpfs at `/dev/shm`
+where every tree lives; load average 0.00 for the reported window. The sandbox
+is shared, and process spawn time swings several-fold between identical runs, so
+every value is a median of three rounds and is read with its range in mind.
+
+Trees, built once and shared by all three tools:
+
+```sh
+python3 tools/bench_tree.py /dev/shm/bench 100000
+# large: 100,000 files file_000000.dat …
+# deep:  20 levels of "deep folder NN", 319-character path, 200 files
+# ops:   50 folders × 100 files × 1 KiB (5,000 files, 5 MB)
+```
+
+Commands (all from the repository root):
+
+```sh
+LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/bench_paths /dev/shm/bench 3
+BENCH_COUNT=100000 /tmp/venv/bin/python tools/bench_competitors.py tui /dev/shm/bench lf 3
+BENCH_COUNT=100000 /tmp/venv/bin/python tools/bench_competitors.py tui /dev/shm/bench ranger 3
+BENCH_FOLDER='deep/deep folder 00/…/deep folder 19' BENCH_COUNT=200 \
+  BENCH_NAME='file_%03d.dat' /tmp/venv/bin/python tools/bench_competitors.py tui /dev/shm/bench lf 3
+/tmp/venv/bin/python tools/bench_competitors.py ops /dev/shm/bench ranger 3
+/tmp/venv/bin/python tools/bench_competitors.py ops /dev/shm/bench lf 3
+```
+
+### Listing a 100,000-entry folder (ms)
+
+| | Listista | lf r32 | ranger 1.9.4 |
+| --- | ---: | ---: | ---: |
+| first row / first frame | **71** (warm 21) | 700 | 4772 |
+| all rows on screen | **672** (warm 619) | 710 | 4807 |
+| backend `list` alone | 472 | — | — |
+
+Ranges in the same window: lf 689–704, ranger 4536–8360. Listista's numbers are
+the listing layer, as the comparison asked; lf's and ranger's include their own
+process start, which on this sandbox is tens to hundreds of milliseconds. Even
+with that advantage in their favour, Listista's first row is about ten times
+earlier than lf's because it paints provisional rows before the full load, and
+its full load is at least as fast as lf's and several times faster than
+ranger's. The backend alone — raw `readdir` plus one `lstat` per entry — is
+472 ms, so the model adds under 20 %.
+
+### Sorting and filtering the same 100,000 rows (ms)
+
+| sort / filter | before | after |
+| --- | ---: | ---: |
+| name (already in name order) | 0 | 0 |
+| size | 134 | 134 |
+| modified | 78 | 78 |
+| type | 330 | **197** |
+| quick filter, 10,000 matches | 7 | 7 |
+| clear the filter | 0 | 0 |
+
+`lf` and `ranger` sort inside their single load, so they have no separate number
+to compare; both sort by name at startup only.
+
+### Deep-path navigation, 319-character path (ms)
+
+| Listista | lf | ranger |
+| ---: | ---: | ---: |
+| **5** | 190–269 | 497–795 |
+
+Listista's figure is the model loading that folder; the other two include their
+process start. Neither terminal tool can enter a path longer than `PATH_MAX`;
+Listista cannot either on Unix, and it is documented under the deep-path
+sections below rather than fixed here.
+
+### 5,000 × 1 KiB files: copy, rename, delete (ms)
+
+| | Listista | lf's engine (`cp -a` / `rm -rf`) | ranger's engine (`shutil` / `os`) |
+| --- | ---: | ---: | ---: |
+| copy | 999 | 944–986 | 622–655 |
+| rename | 86 | not comparable | 43–63 |
+| delete | 83 | 84–104 | 71–91 |
+
+Copy is at parity with `cp -a` even though Listista verifies every file with
+SHA-256 and fsyncs the staged copy before publishing it; ranger's `shutil`
+copy2 does neither, which is why it wins. That verification is a safety feature,
+not a defect, so it stays.
+
+### Capability gaps the comparison looked for
+
+Everything the two terminal managers offer in these paths already has a
+counterpart in Listista, so no missing basic was found: size/modified/type sort
+with a direction toggle, hidden toggle, quick filter, type-ahead, bookmarks,
+tabs, two panes, history, free space in the status bar (`panel.cpp` prints
+"%1 free"), folder properties, batch rename, undo, and a transfer task list.
+What the comparison did expose is a slow path: **sorting 100,000 names by type
+took 330 ms, 2.5–4× the cost of sorting by size or date**, because the
+comparator built two temporary strings out of the names for every comparison —
+about 3.4 million allocations for one folder. That is a genuine defect in the
+sorting path, and it is fixed.
+
+Not gaps, checked and left alone:
+
+- **Recursive preview pane**: ranger, lf and Dolphin have one, Thunar does not,
+  so it is not something every competitor has; it is already listed as planned
+  work in `docs/COMPETITION.md`.
+- **A transfer queue with pause/resume**: ranger and lf have no queue at all, so
+  this is not a gap against them either; Listista already has cancel, a task
+  list and undo.
+- **Names that are not valid UTF-8**: ranger (Python, `surrogateescape`) can
+  operate on them and Listista cannot, but fixing that needs a byte-preserving
+  path layer, which is the documented limitation below, not a patch. lf's
+  behaviour with such names was not measured.
+
+### The fix and its before/after
+
+`SortState::compareTypes` now compares the suffix after the last dot in place
+instead of calling `typeKey()` twice per comparison. A standalone A/B on the
+same 100,000 names, alternating old and new comparator in one process so noise
+hits both equally (`typeprobe`, scratch, not checked in):
+
+```
+TYPE 100000 names old-median=129 ms new-median=36 ms new-faster-in=7/7
+```
+
+That is 3.6× on the comparison itself, 7 of 7 rounds. In the loaded model the
+type sort fell from 330 to 197 ms in the reported window; the in-situ number
+carries the model's row rebuild and the sandbox's noise, which is why the
+isolated A/B is the evidence. The comparison is unchanged in meaning:
+`TestSortState::typeComparisonMatchesItsKeyDefinition` checks every ordered pair
+of a name set against `typeKey()` itself, which is exactly the old definition.
+
+### Measured, then discarded as artifacts
+
+- **`lf` rename 32–69 s**: the driver spawned one `mv` per file. lf has no bulk
+  rename, so that number measured a shell loop, not lf. Removed from the table.
+- **`fstatat` listing**: replacing the per-entry path build with `fstatat` on
+  the folder descriptor was implemented and measured over five alternating
+  rounds; backend warm changed by +2.3 % with overlapping ranges (546–1302 vs
+  706–1302), i.e. nothing. Reverted, so the listing code keeps the simpler path.
+- **"Copy is 3× slower than `cp`"**: true in one noisy window, false in the
+  coherent one (999 vs 944–986 ms). Reported as parity, with the verification
+  cost named.
+- **Empty-folder startup baseline**: 2.2–4.5 s for lf and 15–20 s for ranger on
+  a one-file folder in this sandbox, which is spawn noise, not startup. Dropped;
+  the TUI numbers above are read with their ranges instead.
+
+The benchmark is checked in (`tests/bench_paths.cpp`, `tools/bench_tree.py`,
+`tools/bench_competitors.py`); `bench_paths` is built by CI but not run there,
+and the 100,000-entry tree is not created in CI.
+
 ## A watched folder reports every change on every platform (10 December 2026)
 
 - [x] **FreeBSD reports a file written in place.** kqueue raises

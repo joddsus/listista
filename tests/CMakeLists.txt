@@ -346,6 +346,19 @@ add_executable(bench_listing bench_listing.cpp ../src/dirmodel.cpp
 target_include_directories(bench_listing PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_listing PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 
+# The competitor comparison: listing, sort, filter, deep path and file
+# operations through the same classes the window uses. Like bench_listing it is
+# a measurement, not a ctest test, so a slow machine records slow numbers.
+add_executable(bench_paths bench_paths.cpp ../src/dirmodel.cpp
+    ../src/dirworker.cpp ../src/flatscan.cpp ../src/thumbnails.cpp ../src/vfs.cpp
+    ../src/vfs_local.cpp ../src/clipboardtofile.cpp ../src/folderviews.cpp
+    ../src/sortstate.cpp ../src/atomicfile.cpp ../src/folderwatcher.cpp
+    ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
+    ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
+    ../src/treesnapshot.cpp)
+target_include_directories(bench_paths PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(bench_paths PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+
 # The real window, so the sort commands are exercised through the command ids
 # the View menu and palette use rather than only through Panel's API.
 add_executable(test_sortcommands test_sortcommands.cpp

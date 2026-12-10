@@ -4,10 +4,11 @@ Last updated: 2026-12-10.
 
 This is the competitive survey behind the capability work: what the file
 managers people actually use in 2026 offer, what Listista already does, and
-what it still does not. It is a survey of *documented, user-visible features*
-and of our own measurements — not a benchmark of other products, because no
-same-hardware comparison exists and vendor "fast" claims are not comparable
-numbers.
+what it still does not. It is a survey of *documented, user-visible features*;
+vendor "fast" claims are not comparable numbers. For speed, there is now a
+same-machine measurement against two of these tools: ranger and lf, driven on
+the same scratch trees, in `docs/TODO.md` under "Measured against ranger and
+lf".
 
 Where this file says Listista has something, it means the code and the test
 suite have it (see `docs/ROADMAP.md` for what is verified on which platform).

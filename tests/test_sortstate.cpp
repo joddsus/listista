@@ -21,6 +21,7 @@ private slots:
     void orderNamesRoundTrip();
     void labelsNameTheKeyAndDirection();
     void typeSortIsNamedSavedAndCompared();
+    void typeComparisonMatchesItsKeyDefinition();
 
 private:
     QTemporaryDir m_config;
@@ -159,6 +160,37 @@ void TestSortState::typeSortIsNamedSavedAndCompared()
     QVERIFY(SortState::compareTypes(QStringLiteral("a.txt"), QStringLiteral("b.png")) > 0);
     QCOMPARE(SortState::compareTypes(QStringLiteral("a.txt"), QStringLiteral("b.TXT")), 0);
     QVERIFY(SortState::compareTypes(QStringLiteral("a"), QStringLiteral("b.txt")) < 0);
+}
+
+void TestSortState::typeComparisonMatchesItsKeyDefinition()
+{
+    // The type order is defined by typeKey(): the suffix after the last dot,
+    // case-folded, empty for a name with no usable suffix. compareTypes()
+    // compares the suffixes in place instead of building those keys, and this
+    // pins the faster comparison to the definition it replaced.
+    const QStringList names = {
+        QStringLiteral("README"),      QStringLiteral("a.txt"),
+        QStringLiteral("A.TXT"),       QStringLiteral("b.Txt"),
+        QStringLiteral("c.tar.gz"),    QStringLiteral("d.gz"),
+        QStringLiteral(".hidden"),     QStringLiteral("trailing."),
+        QStringLiteral("x"),           QStringLiteral("no.ext.pdf"),
+        QStringLiteral("01.dat"),      QStringLiteral("photo.JPG"),
+    };
+
+    for (const QString &a : names) {
+        for (const QString &b : names) {
+            const int expected = QString::compare(SortState::typeKey(a), SortState::typeKey(b),
+                                                  Qt::CaseSensitive);
+            const int actual = SortState::compareTypes(a, b);
+            const int expectedSign = expected < 0 ? -1 : (expected > 0 ? 1 : 0);
+            QCOMPARE(actual, expectedSign);
+        }
+    }
+
+    // Names without a type come first, which is what an empty key compares as.
+    QVERIFY(SortState::compareTypes(QStringLiteral("README"), QStringLiteral("a.txt")) < 0);
+    QVERIFY(SortState::compareTypes(QStringLiteral("c.tar.gz"), QStringLiteral("d.bz2")) > 0);
+    QCOMPARE(SortState::compareTypes(QStringLiteral("a.txt"), QStringLiteral("A.TXT")), 0);
 }
 
 QTEST_MAIN(TestSortState)

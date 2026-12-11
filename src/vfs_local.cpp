@@ -1,5 +1,6 @@
 #include "vfs_local.h"
 #include "atomicfile.h"
+#include "rawname.h"
 #include "winpath.h"
 
 #include <QDateTime>
@@ -145,6 +146,13 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
 
         Entry entry;
         entry.name = QFile::decodeName(raw);
+        // A name the locale cannot decode has no QString form: it is shown as
+        // escapes and kept, byte for byte, so rename and delete can still act
+        // on the file the row stands for.
+        if (RawName::isLossy(QByteArray(raw), entry.name)) {
+            entry.rawName = QByteArray(raw);
+            entry.name = RawName::display(entry.rawName);
+        }
 
         struct stat link;
         const bool linkKnown = ::lstat(full.constData(), &link) == 0;

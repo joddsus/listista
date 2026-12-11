@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QMetaType>
 #include <QString>
@@ -9,6 +10,11 @@
 struct Entry
 {
     QString name;
+    // The exact bytes of a local name that has no lossless QString form. Empty
+    // for every ordinary name and for every backend that has no byte names.
+    // `name` carries the escaped display form in that case; only a rename or a
+    // delete can act on the entry, and only through these bytes.
+    QByteArray rawName;
     qint64 size = 0;
     // True when the backend knows the exact byte size, so a zero size can be
     // told apart from "this server did not report one" before a move deletes

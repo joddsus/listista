@@ -15,6 +15,7 @@
 #include "fileops.h"
 #include "folderwatcher.h"
 #include "listingfixtures.h"
+#include "rawname.h"
 #include "sortstate.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -102,6 +103,7 @@ private slots:
     void veryLongNameIsListed();
     void refreshIntoAnUnreadableFolderClearsTheRows();
     void namesThatAreNotUtf8StillAppear();
+    void undecodableNameCanBecomeAnOrdinaryName();
     void caseOnlyRenameIsNotACollision();
     void pathLongerThanTheSystemLimitIsReported();
 
@@ -1004,15 +1006,82 @@ void TestListingEdge::namesThatAreNotUtf8StillAppear()
             ++created;
     }
     if (created > 0) {
-        const QString shown = QFile::decodeName("not-utf8-\xff.txt");
-        QVERIFY2(shown.contains(QChar::ReplacementCharacter), qPrintable(shown));
-        QCOMPARE(names(model).count(shown), created);
+        // The two names differ only in bytes no UTF-8 decoder accepts. A lossy
+        // display would show one row twice; each row now has its own escaped
+        // name, and the exact bytes behind it.
+        const QStringList listed = names(model);
+        QCOMPARE(listed.count(QStringLiteral("not-utf8-\\xFF.txt")),
+                 ::access(first.constData(), F_OK) == 0 ? 1 : 0);
+        QCOMPARE(listed.count(QStringLiteral("not-utf8-\\xFE.txt")),
+                 ::access(second.constData(), F_OK) == 0 ? 1 : 0);
+        QVERIFY(!listed.contains(QFile::decodeName("not-utf8-\xff.txt")));
+
+        for (const QByteArray &raw : {first, second}) {
+            if (::access(raw.constData(), F_OK) != 0)
+                continue;
+            const QByteArray leaf = raw.mid(raw.lastIndexOf('/') + 1);
+            bool found = false;
+            for (int row = 0; row < model.rowCount(); ++row) {
+                const Entry entry = model.entriesForRows({row}).value(0);
+                if (entry.rawName != leaf)
+                    continue;
+                found = true;
+                QCOMPARE(entry.name, RawName::display(leaf));
+                const QByteArray reachable
+                    = RawName::path(QFile::encodeName(folder.path()), entry.rawName);
+                QVERIFY(::access(reachable.constData(), F_OK) == 0);
+            }
+            QVERIFY(found);
+        }
     }
 
     // Qt cannot name these files, so it cannot remove them either; take them
     // out by their raw bytes or the temporary folder is left behind.
     for (const QByteArray &raw : {first, second})
         ::unlink(raw.constData());
+#endif
+}
+
+// A name with no QString form can still be given one. After the byte-exact
+// rename the listing holds an ordinary entry, so copy, preview and the trash
+// can reach the file again; before it, they could not.
+void TestListingEdge::undecodableNameCanBecomeAnOrdinaryName()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QByteArray target = QFile::encodeName(folder.path()) + "/old-\xff.txt";
+    const int fd = ::open(target.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::write(fd, "x", 1), 1);
+    ::close(fd);
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 1, 10000);
+
+    const Entry before = model.entriesForRows({0}).value(0);
+    QVERIFY(!before.rawName.isEmpty());
+    QCOMPARE(before.name, QStringLiteral("old-\\xFF.txt"));
+
+    QByteArray renamed;
+    QString error;
+    QVERIFY2(RawName::rename(RawName::path(QFile::encodeName(folder.path()), before.rawName),
+                             QStringLiteral("usable.txt"), &renamed, &error),
+             qPrintable(error));
+
+    QSignalSpy loaded(&model, &DirModel::loaded);
+    model.refresh();
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(model.index(0, 0).data(Qt::DisplayRole).toString(), QStringLiteral("usable.txt"));
+    QVERIFY(model.entriesForRows({0}).value(0).rawName.isEmpty());
+    QVERIFY(QFileInfo(folder.path() + QStringLiteral("/usable.txt")).isFile());
+    QVERIFY(!QFileInfo::exists(QString::fromLocal8Bit(target)));
 #endif
 }
 

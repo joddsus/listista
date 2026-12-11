@@ -22,6 +22,11 @@ target_include_directories(test_renamebatch PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_renamebatch PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME RenameBatch COMMAND test_renamebatch)
 
+add_executable(test_rawname test_rawname.cpp)
+target_include_directories(test_rawname PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_rawname PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME RawName COMMAND test_rawname)
+
 add_executable(test_sessionstore test_sessionstore.cpp ../src/sessionstore.cpp)
 target_include_directories(test_sessionstore PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_sessionstore PRIVATE Qt6::Core Qt6::Test)

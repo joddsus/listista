@@ -20,9 +20,16 @@
 #include "listerview.h"
 #include "mainwindow.h"
 #include "panel.h"
+#include "rawname.h"
 #include "testplatform.h"
 #include "vfs.h"
 #include "vfs_local.h"
+
+#if defined(Q_OS_UNIX)
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -91,6 +98,7 @@ private slots:
     void thePanePaintsInTheWindowAndDoesNotEatTheListing();
     void largeFolderUnicodeNamesAndEmptyFolder();
     void aFolderDeletedWhilePreviewedStopsShowingItsContents();
+    void undecodableNamesAreShownApartAndExplained();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -141,6 +149,21 @@ void TestPreviewWindow::cleanup()
             else
                 QFile::remove(path);
         }
+
+#if defined(Q_OS_UNIX)
+        // Qt cannot name a file whose name is not valid UTF-8, so the folder
+        // cleanup above walks past it; take those out by their bytes.
+        const QByteArray rawRoot = QFile::encodeName(root);
+        if (DIR *handle = ::opendir(rawRoot.constData())) {
+            while (const dirent *item = ::readdir(handle)) {
+                const QByteArray leaf(item->d_name);
+                if (leaf == "." || leaf == ".." || !RawName::isLossy(leaf))
+                    continue;
+                ::unlink(RawName::path(rawRoot, leaf).constData());
+            }
+            ::closedir(handle);
+        }
+#endif
     }
 }
 
@@ -418,6 +441,51 @@ void TestPreviewWindow::aFolderDeletedWhilePreviewedStopsShowingItsContents()
     QVERIFY2(!previewText(panel).contains(QStringLiteral("inside.txt")),
              qPrintable(previewText(panel)));
     window.close();
+}
+
+// Two names that differ only in a byte no UTF-8 decoder accepts used to show
+// as one text, and the pane described a file that could not be read. Both are
+// now distinct rows, each with its own bytes and an honest preview.
+void TestPreviewWindow::undecodableNamesAreShownApartAndExplained()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray first = QFile::encodeName(sourcePath()) + "/raw-\xff.txt";
+    const QByteArray second = QFile::encodeName(sourcePath()) + "/raw-\xfe.txt";
+    for (int i = 0; i < 2; ++i) {
+        const int fd = ::open((i == 0 ? first : second).constData(),
+                              O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd < 0 && i == 0)
+            QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+        QVERIFY(fd >= 0);
+        QVERIFY(::write(fd, "hello", 5) == 5);
+        ::close(fd);
+    }
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+
+    const int firstRow = rowOf(panel, QStringLiteral("raw-\\xFF.txt"));
+    const int secondRow = rowOf(panel, QStringLiteral("raw-\\xFE.txt"));
+    QVERIFY2(firstRow >= 0, "the 0xFF name is missing or was shown lossily");
+    QVERIFY2(secondRow >= 0, "the 0xFE name is missing or was shown lossily");
+
+    selectRow(panel, firstRow);
+    QTRY_COMPARE_WITH_TIMEOUT(panel->currentEntry().rawName, QByteArrayLiteral("raw-\xff.txt"),
+                              5000);
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("not valid UTF-8")),
+                             5000);
+
+    selectRow(panel, secondRow);
+    QTRY_COMPARE_WITH_TIMEOUT(panel->currentEntry().rawName, QByteArrayLiteral("raw-\xfe.txt"),
+                              5000);
+
+    // Selecting the rows did not drop or merge either one.
+    QCOMPARE(panel->model()->rowCount(), 2);
+    window.close();
+#endif
 }
 
 QTEST_MAIN(TestPreviewWindow)

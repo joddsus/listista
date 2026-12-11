@@ -426,9 +426,10 @@ Not gaps, checked and left alone:
   this is not a gap against them either; Listista already has cancel, a task
   list and undo.
 - **Names that are not valid UTF-8**: ranger (Python, `surrogateescape`) can
-  operate on them and Listista cannot, but fixing that needs a byte-preserving
-  path layer, which is the documented limitation below, not a patch. lf's
-  behaviour with such names was not measured.
+  operate on them. Listista now lists them as separate rows, renames them and
+  deletes them, all by their bytes; copy, open and the trash still need the
+  byte-preserving path layer whose cost is written down below. lf's behaviour
+  with such names was not measured.
 
 ### The fix and its before/after
 
@@ -1449,11 +1450,11 @@ Three more fixes came out of the same pass:
 
 Known limitations left open:
 
-- A name that is not valid UTF-8 has no `QString` form. It is listed, but two
-  such names can look identical (both decode to U+FFFD), and it cannot be
-  opened, renamed, copied or deleted from the app, because every path the app
-  builds goes back through UTF-8. Fixing that needs a byte-preserving path
-  layer, not a patch to the listing.
+- A name that is not valid UTF-8 has no `QString` form. It is listed as its own
+  row, renamed and deleted (see "Names that are not valid UTF-8" below), but it
+  cannot be opened, copied or put in the trash, because those paths all go back
+  through UTF-8. Closing the rest needs the byte-preserving path layer, and its
+  cost is written down in the same section.
 - **Flat View** still walks with `QDirIterator`, so it drops such a name. The
   same raw walk would have to be written for that mode.
 - On Unix a path longer than `PATH_MAX` cannot be opened at all; the Windows
@@ -1463,3 +1464,122 @@ Known limitations left open:
 - The 100,000-entry scratch case is not in the suite (creating the tree takes
   about a minute); the checked-in benchmark covers 20,000 entries on every CI
   platform.
+
+## Names that are not valid UTF-8: what is closed, and what the rest costs
+
+(11 December 2026)
+
+A Unix filename is a byte string. A QString can hold a name that is not valid
+UTF-8 only after replacing the bytes it cannot decode, so two files could show
+as one row (both `not-utf8-\uFFFD.txt`), and every path the app built from that
+name pointed at nothing. The listing fix made the files visible; this change
+makes them actable, without touching the copy or preview guarantees.
+
+Closed now, all by bytes:
+
+| What | Before | Now | Test |
+| --- | --- | --- | --- |
+| Display | two names decoded to U+FFFD and looked the same | the readable parts stay, each other byte becomes `\xHH` and a backslash is doubled, so the rows stay apart | `TestRawName::displayTellsUndecodableNamesApart`; `TestListingEdge::namesThatAreNotUtf8StillAppear` now asserts two distinct rows and the exact bytes behind each |
+| Address the entry | nothing held the bytes | `Entry::rawName` holds them, set only when the name does not survive decode and encode | the same listing case |
+| Rename | failed (the new name was applied to a path that does not exist) | renamed by `rename(2)` on the bytes; an existing target is refused, never replaced; the result is an ordinary name, so copy, preview and the trash reach it again | `TestRawName::renameGivesTheEntryAnOrdinaryName`, `renameRefusesAnExistingName`, `renameRefusesAnUnusableName`; `TestListingEdge::undecodableNameCanBecomeAnOrdinaryName` |
+| Delete | failed | `Delete` asks once, says it cannot be undone, then removes the entry by its bytes; a folder is walked with raw reads and a symlink is removed as a link | `TestRawName::removeDeletesOnlyTheChosenBytes`, `removeWalksAFolderWithoutFollowingLinks`, `removeReportsAMissingEntry` |
+| Preview | said "This entry is gone" for a file that was there | says the name is not valid UTF-8, so the preview cannot read it | `TestPreviewWindow::undecodableNamesAreShownApartAndExplained` (through the real `MainWindow`) |
+
+What the user loses on those two commands, and why: rename and delete of such
+an entry push no Undo record, because `UndoStack` stores QString paths and there
+is no byte form to store. The status line and the delete question say so. The
+entry is not moved to the freedesktop trash either: a `.trashinfo` file records
+the original path as text, so the trash cannot describe it.
+
+Still open, unchanged: open, copy, the trash, batch rename, properties,
+checksums, sessions, bookmarks and Flat View. Each of them builds a QString path
+from the row, so each still fails to find the file; copy and the trash refuse
+without changing anything, which is the same guarantee as before. The preview
+now names the reason instead of claiming the file is gone.
+
+### What a byte-preserving path layer would cost
+
+This is the honest estimate from the code, not a guess. The app's unit of a
+location is `VfsUri`, whose `path` and `inner` are QStrings, and 93 places in 12
+source files turn one into a local path with `localPathOf`, `childUri` or
+`toLocalPath`. `FileOps` is 3,249 lines of copy, move, verify, stage and fsync
+that all take `QString` paths and pass them to `QFile`, `QDir` and `QFileInfo`.
+A byte path has to exist at every one of those points, or a raw name reaches a
+helper that silently loses it again.
+
+The work, in the order it would have to happen:
+
+1. **A path type that keeps bytes.** `VfsUri` gains a byte form for `path` (and
+   for an archive's `inner`), with one encoding on Unix and the existing UTF-16
+   path on Windows, where an invalid-UTF-8 name cannot exist. Parse, `toString`,
+   `childUri` and `parentUri` must round-trip it. About 2 days, and every
+   backend changes with it.
+2. **FileOps on bytes.** The local copy, move, remove, verify, staged publish
+   and fsync helpers take the byte path; the archive and remote helpers keep
+   strings. This is the week-sized part, and it is where the copy guarantees
+   live: the staged sibling, the read-back verify and the fsync must apply to a
+   raw name exactly as they do now. Any mistake here weakens a guarantee that
+   took several passes to get right.
+3. **The UI boundary.** Dialogs, table models, the clipboard, the drag payload
+   (`text/uri-list`), `UndoStack`, sessions and the recovery bin all store text.
+   Each needs a display form and a byte form, and a serialised form that
+   survives a restart. About 3–4 days.
+4. **Tests.** One case per operation on a raw name, plus the existing suites.
+   About 2 days.
+
+Total: 2–3 weeks for one person, with the real risk in step 2 rather than in
+the size of the diff. That is why it is not folded into this change. What is
+here is the part that needs no rewrite: the bytes are kept at the edge, and the
+two operations that are a single system call on those bytes are done. The cost
+counts were taken on this tree:
+
+```
+rg -c 'localPathOf|childUri|toLocalPath' src   # 93 matches in 12 files
+wc -l src/fileops.cpp                          # 3249
+```
+
+The touch points were counted with the same search this document uses; nothing
+was changed outside `src/rawname.h`, `src/entry.h`, `src/vfs_local.cpp`,
+`src/panel.cpp`, `src/mainwindow.cpp` and the tests.
+
+### Verification
+
+Both suites were rebuilt from this tree and run whole:
+
+```
+cd /tmp/b3 && QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=$HOME/qt-env/lib ctest -j4
+# 100% tests passed out of 73
+cd /tmp/asan && ASAN_OPTIONS=detect_leaks=1 \
+  LSAN_OPTIONS=suppressions=<tree>/tools/lsan.supp UBSAN_OPTIONS=print_stacktrace=1 \
+  QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=$HOME/qt-env/lib ctest -j2
+# 100% tests passed out of 73, no sanitizer report
+```
+
+Seventy-three is the previous 72 plus `RawName` (10 cases). One old case was
+edited: `TestListingEdge::namesThatAreNotUtf8StillAppear` asserted the U+FFFD
+display, and now asserts that both rows are present, that they differ, and that
+each row's bytes reach the file on disk. It checks more than before, not less.
+The copy, staged publish, read-back verify and fsync code was not touched, and
+its cases still pass.
+
+Two modal paths are not driven by the suite: the rename dialog and the "delete
+them for good?" question. The work behind them is covered directly (`TestRawName`
+and the listing case that renames a raw row and sees an ordinary one), but the
+dialogs themselves are only source-reviewed, the same limit the older rename and
+delete cases already had.
+
+`bench_paths` was rerun unchanged on the same trees (`tools/bench_tree.py
+/dev/shm/bench 100000`): backend-warm 611 ms, model-warm-full 994.5 ms,
+sort-type 374 ms, copy-5000 1436 ms, copy-items-5000 3381 ms, plan-5000 939 ms,
+rename-5000 160 ms, delete-5000 118 ms. Every number is worse than the window
+recorded earlier, including paths this change cannot touch (copy-5000 was 930 ms,
+copy-items 1371 ms), so the two windows cannot be compared; the runner had also
+restarted in between. The cost this change adds to a listing was measured alone
+instead, on the same machine: one `QFile::encodeName` per entry.
+
+```
+100000 encodes ms= 5.1, 7.5, 8.2     # scratch probe, Qt 6.12.1, -O2
+```
+
+That is about 1% of the 611 ms warm listing of 100,000 entries, and it buys the
+listing the ability to tell a lost byte from a real one.

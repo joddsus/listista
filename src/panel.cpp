@@ -555,6 +555,20 @@ QVector<Entry> Panel::selectedEntries() const
     return m_model->entriesForRows(rows);
 }
 
+Entry Panel::currentEntry() const
+{
+    if (millerView() && m_miller) {
+        const QVector<Entry> entries = m_miller->selectedEntries();
+        return entries.isEmpty() ? Entry() : entries.first();
+    }
+    const QModelIndex index = m_view->currentIndex();
+    if (!index.isValid() || !m_model)
+        return Entry();
+    // entry(row) is the internal index; after a filter it is not the row shown.
+    const QVector<Entry> entries = m_model->entriesForRows({index.row()});
+    return entries.isEmpty() ? Entry() : entries.first();
+}
+
 QString Panel::statusText() const
 {
     return m_status->text();
@@ -936,6 +950,20 @@ void Panel::updatePreview()
     if (uris.isEmpty()) {
         m_preview->setPixmap(QPixmap());
         m_preview->setText(tr("Preview"));
+        return;
+    }
+
+    // A name with no QString form cannot be read by path, so say why the
+    // pane is empty instead of claiming a file that is there has gone. The
+    // first selected entry is the one the pane describes; with no selection it
+    // is the row under the cursor.
+    const QVector<Entry> chosen = selectedEntries();
+    const Entry subject = chosen.isEmpty() ? currentEntry() : chosen.first();
+    if (!subject.rawName.isEmpty()) {
+        m_preview->setPixmap(QPixmap());
+        m_preview->setText(
+            tr("%1\nThis name is not valid UTF-8, so the preview cannot read it.")
+                .arg(subject.name));
         return;
     }
 

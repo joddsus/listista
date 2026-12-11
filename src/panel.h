@@ -83,6 +83,9 @@ public:
     // The entries the selection summary describes: the selected rows of the
     // rightmost Miller column with a selection, or the flat list's selection.
     QVector<Entry> selectedEntries() const;
+    // The entry under the cursor, or a default Entry when no row is current.
+    // Its rawName is the entry's exact bytes when its name is not valid UTF-8.
+    Entry currentEntry() const;
     // The text a person sees in this panel's footer, including the split
     // folder/file/symlink/unreadable counts.
     QString statusText() const;

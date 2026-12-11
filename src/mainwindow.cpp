@@ -26,6 +26,7 @@
 #include "pathsafety.h"
 #include "archivepaths.h"
 #include "propertiesbatch.h"
+#include "rawname.h"
 #include "remoteuri.h"
 #include "sshauth.h"
 #include "vfs_curl.h"
@@ -2348,6 +2349,30 @@ void MainWindow::registerCommands()
                           return;
                       }
 
+                      // A name that is not valid UTF-8 has no QString path, so
+                      // the ordinary rename below cannot reach it. The bytes
+                      // the listing read are enough to rename it exactly, and
+                      // the new name is ordinary from then on.
+                      const Entry currentEntry = panel->currentEntry();
+                      if (Vfs::isLocal(panel->uri()) && !currentEntry.rawName.isEmpty()) {
+                          QByteArray renamed;
+                          QString rawError;
+                          const QByteArray source = RawName::path(
+                              QFile::encodeName(Vfs::localPathOf(panel->uri())),
+                              currentEntry.rawName);
+                          if (!RawName::rename(source, name.trimmed(), &renamed, &rawError)) {
+                              QMessageBox::warning(this, tr("Rename"), rawError);
+                              return;
+                          }
+                          panel->model()->refresh();
+                          panel->selectName(name.trimmed());
+                          statusBar()->showMessage(
+                              tr("Renamed %1. Its old name could not be restored by Undo.")
+                                  .arg(currentEntry.name),
+                              6000);
+                          return;
+                      }
+
                       QString error;
                       if (Vfs::isLocal(panel->uri())) {
                           QString renamed;
@@ -2571,9 +2596,69 @@ void MainWindow::registerCommands()
                           return;
                       }
 
+                      // A name that is not valid UTF-8 has no QString path, so
+                      // neither the trash nor the recovery bin can take it.
+                      // Deleting it by its bytes is the one write the app can
+                      // do without the path layer, and that cannot be undone,
+                      // so it is asked for separately and reported separately.
+                      const QVector<Entry> entries = panel->selectedEntries();
+                      QVector<Entry> rawEntries;
+                      for (const Entry &entry : entries) {
+                          if (!entry.rawName.isEmpty())
+                              rawEntries.append(entry);
+                      }
+
+                      int rawRemoved = 0;
+                      if (!rawEntries.isEmpty()) {
+                          const auto answer = QMessageBox::question(
+                              this, tr("Delete"),
+                              tr("%1 of the selected items have names that are not valid "
+                                 "UTF-8, and the trash cannot hold them.\n\nDelete them for "
+                                 "good? This cannot be undone.")
+                                  .arg(rawEntries.size()),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                          if (answer != QMessageBox::Yes)
+                              return;
+
+                          const QByteArray parent
+                              = QFile::encodeName(Vfs::localPathOf(panel->uri()));
+                          QStringList failures;
+                          for (const Entry &entry : rawEntries) {
+                              QString rawError;
+                              if (RawName::removeTree(RawName::path(parent, entry.rawName),
+                                                      &rawError))
+                                  ++rawRemoved;
+                              else
+                                  failures.append(rawError);
+                          }
+                          panel->model()->refresh();
+                          if (!failures.isEmpty()) {
+                              QMessageBox::warning(
+                                  this, tr("Delete"),
+                                  tr("%1 item(s) could not be deleted:\n%2")
+                                      .arg(failures.size())
+                                      .arg(failures.mid(0, 8).join(QLatin1Char('\n'))));
+                              return;
+                          }
+                      }
+
                       QStringList paths;
-                      for (const QString &uri : uris)
-                          paths.append(Vfs::localPathOf(uri));
+                      for (const Entry &entry : entries) {
+                          if (entry.rawName.isEmpty())
+                              paths.append(Vfs::localPathOf(
+                                  VfsUri::childUri(panel->uri(), entry.name)));
+                      }
+                      if (paths.isEmpty() && rawEntries.isEmpty()) {
+                          for (const QString &uri : uris)
+                              paths.append(Vfs::localPathOf(uri));
+                      }
+                      if (paths.isEmpty()) {
+                          statusBar()->showMessage(
+                              tr("Deleted %1 item(s) that the trash cannot hold.")
+                                  .arg(rawRemoved),
+                              5000);
+                          return;
+                      }
 
                       // Each file is reported and undone on its own: a failure
                       // on the second file must not hide that the first one

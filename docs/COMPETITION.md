@@ -285,6 +285,12 @@ raw bytes for that — and stats each one. The numbers above still say that this
 loop is no faster; it is there for correctness. See the adversarial cases in
 `docs/TODO.md`.
 
+Such a name is now shown as its own escaped row, can be renamed to an ordinary
+name and can be deleted, all by the bytes `readdir` returned, so the two
+operations ranger and lf offer on these files are covered. Copying, opening and
+putting one in the trash still need a byte-preserving path layer; what that
+would cost is written down in `docs/TODO.md`.
+
 There is no real disk here to test on: this container has no block device.
 `/dev/shm` is tmpfs, and `/` and `/workspace` are 9p mounts of a host directory
 (a loop-mounted ext4 image is not permitted), so the second filesystem has a

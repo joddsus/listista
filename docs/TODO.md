@@ -1615,21 +1615,29 @@ instead, on the same machine: one validity scan per name.
 That is under 0.3% of the 611 ms warm listing of 100,000 entries, and it buys
 the listing the ability to tell a lost byte from a real one.
 
-### What the macOS job found
+### What the macOS job found, twice
 
 The first version decided a name was lost by decoding it and encoding it back,
 which is exactly right on Linux and FreeBSD. macOS encodes every path in NFD,
 so the composed `café.txt` came back as different bytes and was shown escaped
-and sent down the byte path — for every accented name on that platform. The
-macOS job failed on `TestRawName::displayLeavesOrdinaryNamesUnchanged` on the
-first full run of this change, and the fix is the next commit. The test is the
-same definition of "lost" the code now uses: bytes that are not valid UTF-8 under a UTF-8 locale, and the round trip
-only under another locale. The check also became 3–4× cheaper than the encode
-it replaced. `TestRawName::displayLeavesOrdinaryNamesUnchanged` pins that
-definition whenever the system codec is UTF-8, which is the macOS case.
+and sent down the byte path — for every accented name on that platform. The fix
+was to ask whether the bytes are valid UTF-8 under a UTF-8 locale instead of
+comparing an encode with the raw bytes. That check is also 3–4× cheaper than the
+encode it replaced.
 
-The macOS job was cancelled by the runner queue three times, for the fix and
-for the test-only commit after it, before it ran a step, so those attempts have
-no log. Linux, FreeBSD and Windows ran the same change green. The macOS failure
-above is the one case the fix targets, and the pinned definition is the one that
-failed.
+The replacement probe had the same normalisation trap in a different place: it
+recognised the codec as UTF-8 only when `é` encoded to its composed bytes
+(`\xC3\xA9`), and macOS writes it decomposed (`e` + `\xCC\x81`). So on macOS the
+probe said "not UTF-8", the code fell back to the round trip, and an ordinary
+composed name was escaped again. The first macOS job that actually ran a step
+(commit `8ee76c4a`) failed exactly there, on
+`TestRawName::displayLeavesOrdinaryNamesUnchanged`; both spellings now count as
+UTF-8, and the pinned test asserts the decomposed name too (commit `e2f5f18e`).
+That is why the macOS job matters: neither bug is reachable on Linux, and the
+earlier queue cancellations had hidden the second one.
+
+One platform limit to record: APFS and HFS+ reject a name whose bytes are not
+valid UTF-8 (`open` returns `EILSEQ`), so a real `\xFF` file cannot exist there.
+The macOS job therefore builds every byte path and runs all the ordinary cases,
+and the on-disk raw cases report `QSKIP` with that reason. Linux and FreeBSD run
+them for real; Windows has no such names and its stubs refuse them in words.

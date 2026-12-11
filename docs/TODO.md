@@ -23,7 +23,10 @@ it was never a set of branches in `listista`.
 The full inventory, every ref with its commit, is in
 [`docs/branches-2026-12-10.txt`](branches-2026-12-10.txt). `origin` holds
 `main`, `fix/fileop-p0` and four `freebuff/...` branches from other sessions.
-The upstream grew by two branches; none went away.
+The upstream grew by two branches; none went away. It is an active repository:
+while this record was being verified it reached 111 refs, still by its own owner
+and still with no deletion, so the 109 in the table and in the inventory file is
+a dated snapshot, not a count that has to stay still.
 
 **What the host records.** Both checks agree with `git ls-remote` on the same
 day: the GitHub branches API returns 6 refs for `listista` and 109 for `listi`,

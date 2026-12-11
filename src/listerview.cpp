@@ -1,7 +1,10 @@
 #include "listerview.h"
 #include "command.h"
+#include "dirmodel.h"
+#include "entry.h"
 #include "listerdelegate.h"
 #include "listergrid.h"
+#include "rawname.h"
 
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
@@ -120,6 +123,24 @@ QString ListerView::currentName() const
 {
     const QModelIndex index = currentIndex();
     return index.isValid() ? index.data(Qt::DisplayRole).toString() : QString();
+}
+
+void ListerView::startDrag(Qt::DropActions supportedActions)
+{
+    // A drag payload is text/uri-list, and a URL cannot carry bytes that are
+    // not valid UTF-8. Starting the drag anyway would paste a different name,
+    // so it is refused here and the window says why.
+    if (selectionModel()) {
+        const QModelIndexList rows = selectionModel()->selectedIndexes();
+        for (const QModelIndex &index : rows) {
+            const Entry entry = index.data(DirModel::EntryRole).value<Entry>();
+            if (entry.rawName.isEmpty())
+                continue;
+            emit dragRefused(RawName::unsupported(entry.name, tr("dragging")));
+            return;
+        }
+    }
+    QListView::startDrag(supportedActions);
 }
 
 void ListerView::dragEnterEvent(QDragEnterEvent *event)

@@ -29,6 +29,8 @@ signals:
     void itemActivated(const QModelIndex &index);
     void contextMenuRequested(const QPoint &globalPos);
     void imageDropped(const QImage &image);
+    // A drag of a name that has no URL form is refused before it starts.
+    void dragRefused(const QString &reason);
 
 private:
     ListerDelegate *m_delegate = nullptr;
@@ -39,4 +41,5 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    void startDrag(Qt::DropActions supportedActions) override;
 };

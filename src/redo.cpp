@@ -1,5 +1,6 @@
 #include "redo.h"
 
+#include "rawname.h"
 #include "recoverybin.h"
 #include "vfs.h"
 
@@ -589,6 +590,19 @@ Status run(UndoStack::Entry *entry, QString *error, const FileOps::Progress &pro
     if (!entry) {
         if (error)
             *error = QObject::tr("Nothing to redo.");
+        return Status::Refused;
+    }
+
+    // A copy or move of a name with no QString form is recorded only by its
+    // bytes. Rebuilding it from the empty text paths would repeat nothing, so
+    // say why instead of reporting a job that did not happen.
+    if (!entry->rawDestinations.isEmpty()) {
+        const QByteArray &first = entry->rawDestinations.first();
+        if (error) {
+            *error = RawName::unsupported(
+                RawName::display(first.mid(first.lastIndexOf('/') + 1)),
+                QObject::tr("redo"));
+        }
         return Status::Refused;
     }
 

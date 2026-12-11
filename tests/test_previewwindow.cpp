@@ -1,5 +1,6 @@
 #include <QtTest/QtTest>
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -144,6 +145,10 @@ private slots:
     void trashingARawNameMovesItOutOfTheFolder();
     void rawNameRefusesChecksumsWithAReason();
     void flatViewSaysItCannotShowARawName();
+    void undoOfACopiedRawNameRemovesTheCopy();
+    void undoOfAMovedRawNamePutsTheBytesBack();
+    void clipboardRefusesARawName();
+    void trashRestorePutsTheExactBytesBack();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -593,6 +598,12 @@ void TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder()
     QCOMPARE(stored.size(), 1);
     QCOMPARE(readRawBytes(QFile::encodeName(files.filePath(stored.first()))),
              QByteArrayLiteral("throw me away"));
+
+    // Undo of that trash is a restore from the same record, so the name and
+    // the content come back byte for byte.
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) == 0, 5000);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("throw me away"));
     window.close();
 #endif
 }
@@ -637,6 +648,133 @@ void TestPreviewWindow::flatViewSaysItCannotShowARawName()
     runCommand(QStringLiteral("view.flat"));
     const QString message = window.statusBar()->currentMessage();
     QVERIFY2(message.contains(QStringLiteral("Flat View cannot show")), qPrintable(message));
+    window.close();
+#endif
+}
+
+// Undo of a copy made by the window removes exactly the copy it created, by
+// the bytes it recorded, and leaves the source alone.
+void TestPreviewWindow::undoOfACopiedRawNameRemovesTheCopy()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-undo-copy-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("copy, then undo")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-undo-copy-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.copy"));
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    // The journal entry is pushed when the job reports, so wait for the
+    // window's own end-of-job line before undoing.
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             5000);
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) != 0, 5000);
+    QVERIFY(::access(source.constData(), F_OK) == 0);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("copy, then undo"));
+    window.close();
+#endif
+}
+
+// Undo of a move puts the entry back under its original bytes, with the same
+// content, and the destination is gone.
+void TestPreviewWindow::undoOfAMovedRawNamePutsTheBytesBack()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-undo-move-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("move, then undo")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-undo-move-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.move"));
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             5000);
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) == 0, 5000);
+    QVERIFY(::access(destination.constData(), F_OK) != 0);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("move, then undo"));
+    window.close();
+#endif
+}
+
+// A URL cannot carry those bytes, so the clipboard refuses before it holds a
+// name that would paste as a different file.
+void TestPreviewWindow::clipboardRefusesARawName()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
+                                           QByteArrayLiteral("raw-clip-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("clip")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-clip-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.clipboardCopy"));
+    const QString message = window.statusBar()->currentMessage();
+    QVERIFY2(message.contains(QStringLiteral("not valid UTF-8")), qPrintable(message));
+    QVERIFY2(message.contains(QStringLiteral("clipboard")), qPrintable(message));
+    const QMimeData *clipboard = QApplication::clipboard()->mimeData();
+    QVERIFY(!clipboard || !clipboard->hasUrls());
+    window.close();
+#endif
+}
+
+// Restoring from the trash reads the recorded bytes of Path=, so the name that
+// comes back is the one that went in.
+void TestPreviewWindow::trashRestorePutsTheExactBytesBack()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
+                                           QByteArrayLiteral("raw-restore-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("from the trash")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-restore-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.trash"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 5000);
+
+    const QDir files(QDir(m_config.path()).filePath(QStringLiteral("Trash/files")));
+    const QStringList stored = files.entryList(QDir::Files | QDir::NoDotAndDotDot);
+    QCOMPARE(stored.size(), 1);
+
+    // This is the path the Restore command takes for an entry selected inside
+    // the trash folder.
+    QString error;
+    QVERIFY2(FileOps::restoreLocalPaths({files.filePath(stored.first())}, nullptr, &error),
+             qPrintable(error));
+    QVERIFY(::access(source.constData(), F_OK) == 0);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("from the trash"));
     window.close();
 #endif
 }

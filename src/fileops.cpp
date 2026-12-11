@@ -2,6 +2,7 @@
 #include "fileops.h"
 #include "atomicfile.h"
 #include "pathsafety.h"
+#include "rawname.h"
 #include "transferplan.h"
 #include "treesnapshot.h"
 #include "vfs.h"
@@ -3047,6 +3048,23 @@ bool removePermanently(const QStringList &paths, QString *error, const Progress 
 
 namespace {
 
+// Reads the original location recorded in a freedesktop .trashinfo file, as
+// the bytes the record holds. The text version below decodes them, which is
+// right only when the name they describe is valid UTF-8.
+QByteArray trashOriginalPathBytes(const QString &infoPath)
+{
+    QFile infoFile(infoPath);
+    if (!infoFile.open(QIODevice::ReadOnly))
+        return QByteArray();
+    const QByteArray content = infoFile.readAll();
+    infoFile.close();
+    for (const QByteArray &line : content.split('\n')) {
+        if (line.startsWith("Path="))
+            return QByteArray::fromPercentEncoding(line.mid(5));
+    }
+    return QByteArray();
+}
+
 // Reads the original location recorded in a freedesktop .trashinfo file.
 QString trashOriginalPath(const QString &infoPath)
 {
@@ -3072,6 +3090,25 @@ bool restoreFromTrash(const QStringList &trashNames, QString *error)
 
     for (const QString &name : trashNames) {
         const QString infoPath = QDir(infoDir).filePath(name + QStringLiteral(".trashinfo"));
+
+        // A record written for a name that is not valid UTF-8 is restored by
+        // its bytes. The text path below would decode it to replacement
+        // characters, create a second file under the wrong name, and leave the
+        // real one in the trash.
+        const QByteArray originalBytes = trashOriginalPathBytes(infoPath);
+        if (!originalBytes.isEmpty() && RawName::isLossy(originalBytes)) {
+            QString rawError;
+            if (!RawName::restoreFromTrash(QFile::encodeName(base), QFile::encodeName(name),
+                                           &rawError)) {
+                if (error)
+                    *error = rawError.isEmpty()
+                        ? QObject::tr("Could not restore %1").arg(name)
+                        : rawError;
+                return false;
+            }
+            continue;
+        }
+
         const QString originalPath = trashOriginalPath(infoPath);
         if (originalPath.isEmpty()) {
             if (error)

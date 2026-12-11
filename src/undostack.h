@@ -43,6 +43,12 @@ struct Entry
     QVector<UploadRecord::MoveOutItem> movesOut;
     QVector<UploadRecord::RemoteMoveItem> movesRemote;
     QVector<RecoveryBin::Item> removed;
+    // Copy and Move entries whose names have no QString form. The paths are
+    // absolute bytes, parallel to each other; a fingerprint is the verified
+    // SHA-256 of a single-file destination, empty for a folder or a link.
+    QVector<QByteArray> rawSources;
+    QVector<QByteArray> rawDestinations;
+    QVector<QByteArray> rawFingerprints;
     bool undoable = true;
 };
 

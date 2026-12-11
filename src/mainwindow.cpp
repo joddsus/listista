@@ -655,6 +655,10 @@ void MainWindow::wirePanel(Panel *panel)
     // says so in the status line instead of doing nothing at all.
     connect(panel->model(), &DirModel::dropRefused, this,
             [this](const QString &reason) { statusBar()->showMessage(reason, 6000); });
+
+    // The same for a drag this panel refuses to start.
+    connect(panel, &Panel::messageRequested, this,
+            [this](const QString &text) { statusBar()->showMessage(text, 6000); });
 }
 
 Panel *MainWindow::inactivePanel() const
@@ -890,6 +894,17 @@ void MainWindow::clipboardCopy(bool cut)
     const QStringList uris = panel->selectedUris();
     if (uris.isEmpty()) {
         statusBar()->showMessage(tr("Select something first."), 4000);
+        return;
+    }
+
+    // A URL cannot hold the bytes of a name that is not valid UTF-8. Copying
+    // one to the clipboard would paste a different name, so the copy is
+    // refused before anything is put on the clipboard.
+    for (const Entry &entry : panel->selectedEntries()) {
+        if (entry.rawName.isEmpty())
+            continue;
+        statusBar()->showMessage(
+            RawName::unsupported(entry.name, cut ? tr("cutting") : tr("the clipboard")), 6000);
         return;
     }
 
@@ -2628,13 +2643,27 @@ void MainWindow::registerCommands()
                           const QByteArray trashBase = QFile::encodeName(
                               QFileInfo(FileOps::trashFolderPath()).absolutePath());
                           QStringList failures;
+                          QStringList trashNames;
                           for (const Entry &entry : rawEntries) {
                               QString rawError;
+                              QByteArray storedName;
                               if (RawName::trash(RawName::path(parent, entry.rawName),
-                                                 trashBase, &rawError))
+                                                 trashBase, &rawError, &storedName)) {
                                   ++rawTrashed;
-                              else
+                                  // The stored name is plain ASCII, so this text
+                                  // is exact; the record still holds the bytes.
+                                  trashNames.append(QString::fromLatin1(storedName));
+                              } else {
                                   failures.append(rawError);
+                              }
+                          }
+                          // Undo of a trash is a restore from those records, and
+                          // the restore reads the recorded bytes.
+                          if (!trashNames.isEmpty()) {
+                              UndoStack::Entry ue;
+                              ue.type = UndoStack::OpType::Trash;
+                              ue.trashNames = trashNames;
+                              m_undoStack.push(ue);
                           }
                           panel->model()->refresh();
                           if (!failures.isEmpty()) {
@@ -4818,8 +4847,12 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
     // selection becomes two jobs rather than one half-aware job.
     if (!rawEntries.isEmpty()) {
         if (!Vfs::isLocal(to->uri())) {
+            // An archive or a server has no byte path, so the destination name
+            // cannot be represented. Say why instead of failing to find it.
             statusBar()->showMessage(
-                tr("A name that is not valid UTF-8 can only be copied to a local folder."), 6000);
+                RawName::unsupported(rawEntries.first().name,
+                                     tr("copying to a location that is not a local folder")),
+                6000);
             return;
         }
         const QByteArray sourceDir = QFile::encodeName(Vfs::localPathOf(from->uri()));
@@ -4830,8 +4863,12 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
             : tr("Copying %1 to %2").arg(itemCount(int(rawEntries.size())),
                                         Panel::displayFor(to->uri()));
 
-        startTask(title, [rawEntries, sourceDir, targetDir, moveFiles](FileOps::Progress &progress,
-                                                                       QString *error) {
+        // The journal keeps the byte paths and the verified digest of each
+        // file, so Undo can remove the copy or move it back by the same bytes.
+        auto record = std::make_shared<UndoStack::Entry>();
+        record->type = moveFiles ? UndoStack::OpType::Move : UndoStack::OpType::Copy;
+        startTask(title, [rawEntries, sourceDir, targetDir, moveFiles,
+                          record](FileOps::Progress &progress, QString *error) {
             QStringList failed;
             for (const Entry &entry : rawEntries) {
                 if (progress.current)
@@ -4839,26 +4876,31 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
                 const QByteArray source = RawName::path(sourceDir, entry.rawName);
                 const QByteArray destination = RawName::path(targetDir, entry.rawName);
                 QString rawError;
+                QByteArray digest;
                 const bool ok = moveFiles
-                    ? RawName::moveEntry(source, destination, progress, &rawError)
-                    : RawName::copyEntry(source, destination, progress, &rawError);
-                if (ok)
+                    ? RawName::moveEntry(source, destination, progress, &rawError, &digest)
+                    : RawName::copyEntry(source, destination, progress, &rawError, &digest);
+                if (ok) {
+                    record->rawSources.append(source);
+                    record->rawDestinations.append(destination);
+                    record->rawFingerprints.append(digest);
                     continue;
+                }
                 failed.append(entry.name);
                 if (error)
                     *error = rawError;
             }
             return failed;
-        }, QString(), [this, rawEntries, moveFiles](const TaskOutcome &outcome) {
+        }, QString(), [this, record, moveFiles](const TaskOutcome &outcome) {
             if (outcome.cancelled || !outcome.failed.isEmpty() || !outcome.error.isEmpty())
                 return;
+            if (!record->rawDestinations.isEmpty())
+                m_undoStack.push(*record);
             statusBar()->showMessage(
                 moveFiles
-                    ? tr("Moved %1 item(s); Undo cannot restore a name that is not valid UTF-8.")
-                          .arg(itemCount(int(rawEntries.size())))
-                    : tr("Copied %1 item(s); Undo cannot remove a copy of a name that is not "
-                         "valid UTF-8.")
-                          .arg(itemCount(int(rawEntries.size()))),
+                    ? tr("Moved %1 item(s).").arg(itemCount(int(record->rawDestinations.size())))
+                    : tr("Copied %1 item(s).")
+                          .arg(itemCount(int(record->rawDestinations.size()))),
                 6000);
             refreshBoth();
         });
@@ -5157,6 +5199,30 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
                 }
             }
         }
+
+        // Copies of a name with no QString form are removed by their bytes.
+        // The recorded digest proves the target is still the copy this job
+        // wrote, so Undo never deletes a file the user changed afterwards.
+        for (int i = 0; i < entry.rawDestinations.size(); ++i) {
+            const QByteArray dest = entry.rawDestinations.at(i);
+            if (!RawName::exists(dest))
+                continue;
+            const QByteArray expected
+                = i < entry.rawFingerprints.size() ? entry.rawFingerprints.at(i) : QByteArray();
+            if (!expected.isEmpty() && RawName::fileDigest(dest) != expected) {
+                if (error)
+                    *error = tr("%1 has changed since it was copied; it was not removed.")
+                                 .arg(RawName::display(dest.mid(dest.lastIndexOf('/') + 1)));
+                return false;
+            }
+            QString removeError;
+            if (!RawName::removeTree(dest, &removeError)) {
+                if (error)
+                    *error = removeError.isEmpty() ? tr("Could not remove the copy.")
+                                                   : removeError;
+                return false;
+            }
+        }
         return true;
     }
     case UndoStack::OpType::Move: {
@@ -5188,6 +5254,34 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
             } else {
                 if (error)
                     *error = tr("Undo of remote move is not supported.");
+                return false;
+            }
+        }
+
+        // The byte paths go back the way they came, with the same verified
+        // copy the move used. A destination that changed is left alone.
+        for (int i = 0; i < entry.rawDestinations.size() && i < entry.rawSources.size(); ++i) {
+            const QByteArray from = entry.rawDestinations.at(i);
+            const QByteArray to = entry.rawSources.at(i);
+            if (!RawName::exists(from)) {
+                if (error)
+                    *error = tr("%1 is no longer there.")
+                                 .arg(RawName::display(from.mid(from.lastIndexOf('/') + 1)));
+                return false;
+            }
+            const QByteArray expected
+                = i < entry.rawFingerprints.size() ? entry.rawFingerprints.at(i) : QByteArray();
+            if (!expected.isEmpty() && RawName::fileDigest(from) != expected) {
+                if (error)
+                    *error = tr("%1 has changed since it was moved; it was not moved back.")
+                                 .arg(RawName::display(from.mid(from.lastIndexOf('/') + 1)));
+                return false;
+            }
+            QString moveError;
+            if (!RawName::moveEntry(from, to, FileOps::Progress(), &moveError)) {
+                if (error)
+                    *error = moveError.isEmpty() ? tr("Could not move the entry back.")
+                                                 : moveError;
                 return false;
             }
         }

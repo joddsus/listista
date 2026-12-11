@@ -154,6 +154,7 @@ Panel::Panel(QWidget *parent)
         emit commandRequested(QStringLiteral("lister.open"));
     });
     connect(m_view, &ListerView::contextMenuRequested, this, &Panel::contextMenuRequested);
+    connect(m_view, &ListerView::dragRefused, this, &Panel::messageRequested);
     connect(m_view, &ListerView::imageDropped, this, [this](const QImage &image) {
         const QString targetDir = Vfs::isLocal(uri()) ? Vfs::localPathOf(uri()) : QString();
         if (targetDir.isEmpty() || !Vfs::writableLocation(uri()))

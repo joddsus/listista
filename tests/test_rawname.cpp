@@ -147,6 +147,9 @@ private slots:
     void copyLeavesNothingBehindWhenItCannotFinish();
     void moveRemovesTheSourceOnlyAfterTheCopy();
     void trashMovesTheEntryAndRecordsWhereItCameFrom();
+    void restorePutsTheExactBytesBack();
+    void restoreNeverOverwritesAnExistingName();
+    void copyReportsTheDigestItVerified();
     void unsupportedSaysWhatIsWrong();
 };
 
@@ -572,6 +575,119 @@ void TestRawName::trashMovesTheEntryAndRecordsWhereItCameFrom()
     const QByteArray recorded
         = record.mid(pathAt, record.indexOf('\n', pathAt) - pathAt);
     QCOMPARE(percentDecode(recorded), source);
+#endif
+}
+
+void TestRawName::restorePutsTheExactBytesBack()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QTemporaryDir base;
+    QVERIFY(folder.isValid());
+    QVERIFY(base.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    const QByteArray source = join(folder.path(), QByteArrayLiteral("restore-\xff.txt"));
+    QVERIFY(createRaw(source, QByteArrayLiteral("put me back")));
+
+    QString error;
+    QByteArray stored;
+    QVERIFY2(RawName::trash(source, QFile::encodeName(base.path()), &error, &stored),
+             qPrintable(error));
+    QVERIFY(!stored.isEmpty());
+
+    QByteArray restored;
+    QVERIFY2(RawName::restoreFromTrash(QFile::encodeName(base.path()), stored, &error, &restored),
+             qPrintable(error));
+
+    // The record's bytes are the name that came back, not a lossy decode.
+    QCOMPARE(restored, source);
+    QVERIFY(existsRaw(source));
+    QCOMPARE(readRaw(source), QByteArrayLiteral("put me back"));
+
+    // Nothing is left behind in the trash.
+    QCOMPARE(QDir(base.path() + QStringLiteral("/files"))
+                 .entryList(QDir::Files | QDir::NoDotAndDotDot)
+                 .size(),
+             0);
+    QCOMPARE(QDir(base.path() + QStringLiteral("/info"))
+                 .entryList(QDir::Files | QDir::NoDotAndDotDot)
+                 .size(),
+             0);
+
+    ::unlink(source.constData());
+#endif
+}
+
+void TestRawName::restoreNeverOverwritesAnExistingName()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QTemporaryDir base;
+    QVERIFY(folder.isValid());
+    QVERIFY(base.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    const QByteArray source = join(folder.path(), QByteArrayLiteral("again-\xff.txt"));
+    QVERIFY(createRaw(source, QByteArrayLiteral("from the trash")));
+
+    QString error;
+    QByteArray stored;
+    QVERIFY2(RawName::trash(source, QFile::encodeName(base.path()), &error, &stored),
+             qPrintable(error));
+
+    // Something new now sits under the old name; the restore must not replace
+    // it, and must still keep every byte of the restored name.
+    QVERIFY(createRaw(source, QByteArrayLiteral("something else")));
+
+    QByteArray restored;
+    QVERIFY2(RawName::restoreFromTrash(QFile::encodeName(base.path()), stored, &error, &restored),
+             qPrintable(error));
+    QVERIFY(restored != source);
+    QVERIFY(restored.startsWith(join(folder.path(), QByteArrayLiteral("again-\xff (2)"))));
+    QCOMPARE(readRaw(source), QByteArrayLiteral("something else"));
+    QCOMPARE(readRaw(restored), QByteArrayLiteral("from the trash"));
+
+    ::unlink(source.constData());
+    ::unlink(restored.constData());
+#endif
+}
+
+void TestRawName::copyReportsTheDigestItVerified()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(QDir(folder.path()).mkpath(QStringLiteral("dest")));
+
+    const QByteArray content = QByteArrayLiteral("the bytes Undo checks before it acts");
+    const QByteArray source = join(folder.path(), QByteArrayLiteral("digest-\xff.txt"));
+    const QByteArray destination = join(folder.path() + QStringLiteral("/dest"),
+                                        QByteArrayLiteral("digest-\xff.txt"));
+    QVERIFY(createRaw(source, content));
+
+    QString error;
+    QByteArray digest;
+    QVERIFY2(RawName::copyEntry(source, destination, FileOps::Progress(), &error, &digest),
+             qPrintable(error));
+
+    // The digest is the plan the copy made and verified, and the destination
+    // still hashes to it, which is what Undo compares before removing it.
+    QCOMPARE(digest, QCryptographicHash::hash(content, QCryptographicHash::Sha256));
+    QCOMPARE(RawName::fileDigest(destination), digest);
+
+    ::unlink(destination.constData());
+    ::unlink(source.constData());
 #endif
 }
 

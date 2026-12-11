@@ -116,6 +116,9 @@ signals:
     void activationRequested();
     void uriChanged(const QString &uri);
     void contextMenuRequested(const QPoint &globalPos);
+    // A refusal that happens inside the panel itself, such as a drag it will
+    // not start, so the window can say why in its status line.
+    void messageRequested(const QString &text);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;

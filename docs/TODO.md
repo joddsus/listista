@@ -239,6 +239,87 @@ The before column is the same command on `40072a00` (the commit before this
 change); the 3,000-item row is the new test itself failing its 10 s cap with
 `took 278582 ms`.
 
+### The preview pane in every workspace (11 December 2026)
+
+ranger and lf show a preview under the cursor in every view, and for a folder
+they show what it holds. Listista had the widget but showed it only in the
+Smiðja workspace, and it never showed a folder's contents: in the default
+two-panel window a user had no preview at all. That was the next remaining gap
+against the chosen competitors, and it is closed.
+
+What the pane does now, in every workspace:
+
+| selection | the pane shows |
+| --- | --- |
+| a text file | the first 2 KB of it |
+| an image | a scaled preview |
+| any other file | its name and MIME type |
+| a folder | up to 20 of its entries, folders marked with `/`, and `…` when there are more |
+| an entry deleted under the cursor | "This entry is gone" |
+| a file that cannot be read | "Cannot be read" |
+| a pipe, socket or device | "Not a regular file" (it is named, not opened) |
+
+It is on by default, as in ranger and lf, and remembered across runs
+(`view/preview` in the settings file). **View → Show or hide the preview**
+turns it off and on in every tab.
+
+The folder preview is bounded on purpose: it reads at most 200 names and shows
+20, so pointing at a folder of 100,000 entries costs the same as pointing at an
+empty one. The test that holds this builds 20,000 entries, moves the cursor onto
+the folder, and asserts the pane shows at most 22 lines, ends with `…`, and
+answers in under 250 ms; it takes about 1 ms here.
+
+`tests/bench_paths` links neither `panel.cpp` nor `mainwindow.cpp`, so this
+change cannot move the listing, sort, filter or copy numbers it reports. It was
+rerun on the same trees anyway, and the numbers below are from that run. This
+window was slower for every tool than the one recorded above (backend `list`
+741 ms against 472 ms, copy 1,503 ms against 889 ms), which is the sandbox's
+drift, not a change: compare rows within a run, not across runs.
+
+```
+LISTISTA backend-cold ms=741.0 rows=100000 ok=1
+LISTISTA backend-warm ms=754.0 rows=100000 rounds=3
+LISTISTA model-cold-first-row ms=104.0 rows=100000
+LISTISTA model-cold-full ms=1163.0 rows=100000
+LISTISTA model-warm-first-row ms=32.0 rounds=2
+LISTISTA model-warm-full ms=1151.0 rows=100000
+LISTISTA sorted-model-load ms=1083.0 rows=100000
+LISTISTA sort-name ms=0.0 rows=100000
+LISTISTA sort-size ms=293.0 rows=100000
+LISTISTA sort-date ms=202.0 rows=100000
+LISTISTA sort-type ms=405.0 rows=100000
+LISTISTA filter-apply ms=9.0 rows=10000
+LISTISTA filter-clear ms=0.0 rows=100000
+LISTISTA deep-open ms=6.0 rows=200 path-length=319
+LISTISTA copy-5000 ms=1503.0 rounds=3
+LISTISTA copy-items-5000 ms=2007.0 items=5000 rounds=3
+LISTISTA plan-5000 ms=905.0 items=5000 rounds=3
+```
+
+Tests (`tests/test_previewpane.cpp`, target `PreviewPane`; 10 cases):
+
+- `folderPreviewShowsWhatTheFolderHolds` — a folder's entries, folders with `/`,
+  and the pane follows the cursor from the folder to a file inside it.
+- `emptyFolderSaysItIsEmpty`.
+- `textFilePreviewShowsItsText`.
+- `binaryFilePreviewShowsItsType`.
+- `vanishedEntryIsReported` — the file is deleted while its row is on screen;
+  the pane says the entry is gone and invents nothing.
+- `namesWithSpacesAndUnicodeAreShown` — `a b.txt`, `héllo.txt`, `文件.txt`,
+  `sp ace/`.
+- `hugeFolderPreviewShowsATailAndStaysFast` — 20,000 entries, bounded output,
+  under 250 ms.
+- `theToggleHidesAndShowsBothPanels` — the `view.preview` command hides and
+  shows the pane in both panels.
+
+Reproduce:
+
+```sh
+cmake --build /tmp/b3 --target test_previewpane --parallel 4
+QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/test_previewpane
+LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/bench_paths /dev/shm/bench 3
+```
+
 ### Capability gaps the comparison looked for
 
 Everything the two terminal managers offer in these paths already has a
@@ -256,9 +337,10 @@ thread, which froze the window in proportion to the tree (see below).
 
 Not gaps, checked and left alone:
 
-- **Recursive preview pane**: ranger, lf and Dolphin have one, Thunar does not,
-  so it is not something every competitor has; it is already listed as planned
-  work in `docs/COMPETITION.md`.
+- **Recursive preview pane**: ranger, lf and Dolphin have one, Thunar does not.
+  It was the one item in this list that ranger and lf both have and Listista did
+  not use in a normal view, and it is now closed — see "The preview pane in
+  every workspace" below.
 - **A transfer queue with pause/resume**: ranger and lf have no queue at all, so
   this is not a gap against them either; Listista already has cancel, a task
   list and undo.

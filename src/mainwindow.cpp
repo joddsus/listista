@@ -759,9 +759,8 @@ void MainWindow::newTab(const QString &sourceUri)
         dest->setUri(m_dest->uri());
     }
 
-    const bool preview = m_workspace == Workspace::Smidja;
-    source->setPreviewVisible(preview);
-    dest->setPreviewVisible(preview);
+    source->setPreviewVisible(m_previewVisible);
+    dest->setPreviewVisible(m_previewVisible);
 
     const int index = m_tabWidget->addTab(page, tr("Tab %1").arg(m_tabs.size()));
     m_tabWidget->setCurrentIndex(index);
@@ -4207,6 +4206,9 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("view.togglePlaces"), tr("Show or hide places"), tr("View"),
                   [this](CommandContext &) { togglePlaces(); }});
 
+    registry.add({QStringLiteral("view.preview"), tr("Show or hide the preview"), tr("View"),
+                  [this](CommandContext &) { togglePreview(); }});
+
     registry.add({QStringLiteral("file.collectToShelf"), tr("Send to Shelf"), tr("Files"),
                   [this](CommandContext &context) {
                       Panel *panel = activePanel();
@@ -5840,9 +5842,9 @@ void MainWindow::applyWorkspace(Workspace workspace)
     if (m_placesBox)
         m_placesBox->setVisible(places);
 
-    // Smiðja is the workbench with a preview under each panel. The other
-    // workspaces keep the file lists tall, as Directory Opus does.
-    const bool preview = workspace == Workspace::Smidja;
+    // The preview sits under each panel in every workspace, as ranger and lf
+    // show one; the user can still turn it off.
+    const bool preview = m_previewVisible;
     for (const Tab &tab : m_tabs) {
         if (tab.source)
             tab.source->setPreviewVisible(preview);
@@ -5954,6 +5956,20 @@ void MainWindow::togglePlaces()
     const bool show = m_placesBox->isHidden();
     m_placesBox->setVisible(show);
     persistViewToggle(QStringLiteral("view/places"), show);
+}
+
+void MainWindow::togglePreview()
+{
+    m_previewVisible = !m_previewVisible;
+    for (const Tab &tab : m_tabs) {
+        if (tab.source)
+            tab.source->setPreviewVisible(m_previewVisible);
+        if (tab.dest)
+            tab.dest->setPreviewVisible(m_previewVisible);
+    }
+    persistViewToggle(QStringLiteral("view/preview"), m_previewVisible);
+    statusBar()->showMessage(m_previewVisible ? tr("Preview shown.") : tr("Preview hidden."),
+                             2500);
 }
 
 void MainWindow::restoreViewToggles()

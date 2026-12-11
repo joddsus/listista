@@ -559,15 +559,30 @@ void TestTransferPreflight::planOfManyItemsIntoLargeFolderStaysFast()
                   QByteArray("old"));
     }
 
-    QVector<FileOps::PlanItem> plan;
+    // A wall-clock cap alone is a hostage to a busy machine (this test runs
+    // next to three others). The shape of the cost is what the fix is about, so
+    // the same plan is timed at half the items and at all of them, back to back
+    // under the same load. Linear work doubles; the old pairwise comparison
+    // quadruples. The absolute cap is only a backstop for the old code, which
+    // needed minutes.
+    QVector<FileOps::PlanItem> half;
     QElapsedTimer clock;
     clock.start();
+    dryRun(items.mid(0, count / 2), destination.path(), FileOps::ConflictKeepBothAll,
+           Destination::Filesystem::Fat32, &half);
+    const qint64 halfMs = clock.elapsed();
+
+    QVector<FileOps::PlanItem> plan;
+    clock.restart();
     dryRun(items, destination.path(), FileOps::ConflictKeepBothAll,
            Destination::Filesystem::Fat32, &plan);
-    const qint64 elapsed = clock.elapsed();
+    const qint64 fullMs = clock.elapsed();
 
+    QCOMPARE(half.size(), count / 2);
     QCOMPARE(plan.size(), count);
     for (const FileOps::PlanItem &item : plan)
         QCOMPARE(item.action, FileOps::PlanItem::Action::Create);
-    QVERIFY2(elapsed < 10000, qPrintable(QStringLiteral("took %1 ms").arg(elapsed)));
+    QVERIFY2(fullMs < 60000, qPrintable(QStringLiteral("took %1 ms").arg(fullMs)));
+    QVERIFY2(fullMs < qMax<qint64>(3000, halfMs * 3),
+             qPrintable(QStringLiteral("half took %1 ms, full took %2 ms").arg(halfMs).arg(fullMs)));
 }

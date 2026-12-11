@@ -37,6 +37,7 @@ public:
     bool isActive() const { return m_active; }
 
     void setPreviewVisible(bool visible);
+    bool previewVisible() const { return m_previewVisible; }
 
     // The panel's view as one value, so the window can remember it, compare it
     // and restore it without knowing how Miller columns and the icon grid are
@@ -140,6 +141,7 @@ private:
 
     QLabel *m_empty = nullptr;
     QLabel *m_preview = nullptr;
+    bool m_previewVisible = false;
 
     QFrame *m_frame = nullptr;
     QLineEdit *m_pathBar = nullptr;

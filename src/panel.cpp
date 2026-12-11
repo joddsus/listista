@@ -15,6 +15,7 @@
 
 #include <QAbstractItemView>
 #include <QDir>
+#include <QDirIterator>
 #include <QEvent>
 #include <QFileInfo>
 #include <QFrame>
@@ -74,7 +75,9 @@ Panel::Panel(QWidget *parent)
     m_status->setMinimumWidth(0);
 
     m_preview = new QLabel(m_frame);
+    m_preview->setObjectName(QStringLiteral("previewPane"));
     m_preview->setAlignment(Qt::AlignCenter);
+    m_preview->setWordWrap(true);
     m_preview->setMinimumHeight(96);
     m_preview->setMaximumHeight(140);
     m_preview->setStyleSheet(QStringLiteral("QLabel { background: palette(base); border-top: 1px solid palette(mid); }"));
@@ -424,8 +427,14 @@ void Panel::setFilterText(const QString &text)
 
 void Panel::setPreviewVisible(bool visible)
 {
-    if (m_preview)
-        m_preview->setVisible(visible);
+    m_previewVisible = visible;
+    if (!m_preview)
+        return;
+    m_preview->setVisible(visible);
+    // The pane is kept up to date while it is hidden only by its own selection
+    // signal, so opening it again must not show a stale entry.
+    if (visible)
+        updatePreview();
 }
 
 void Panel::applyActiveStyle()
@@ -923,6 +932,50 @@ void Panel::updatePreview()
     // A pipe, socket or device in a local folder would block the preview while
     // the MIME database sniffs it, so it is named instead of opened.
     const QFileInfo localInfo(localPath);
+
+    if (!localInfo.exists() && !localInfo.isSymLink()) {
+        m_preview->setPixmap(QPixmap());
+        m_preview->setText(tr("%1\nThis entry is gone").arg(name));
+        return;
+    }
+
+    // ranger and lf show what a folder holds under the cursor. Only a bounded
+    // number of names is read, so pointing at a folder of 100,000 entries is
+    // as cheap as pointing at an empty one; the folder is not walked whole.
+    if (localInfo.isDir()) {
+        constexpr int kShown = 20;
+        constexpr int kRead = 200;
+        QStringList names;
+        QDirIterator it(localPath, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                                        | QDir::System,
+                        QDirIterator::NoIteratorFlags);
+        bool more = false;
+        while (it.hasNext()) {
+            if (names.size() >= kRead) {
+                more = true;
+                break;
+            }
+            it.next();
+            const QFileInfo entry = it.fileInfo();
+            names.append(entry.isDir() && !entry.isSymLink()
+                             ? entry.fileName() + QLatin1Char('/')
+                             : entry.fileName());
+        }
+        if (names.isEmpty()) {
+            m_preview->setPixmap(QPixmap());
+            m_preview->setText(tr("%1\nEmpty folder").arg(name));
+            return;
+        }
+        names.sort(Qt::CaseInsensitive);
+        const QStringList shown = names.mid(0, kShown);
+        QString text = tr("%1\n%2").arg(name, shown.join(QLatin1Char('\n')));
+        if (more || names.size() > kShown)
+            text += QStringLiteral("\n\u2026");
+        m_preview->setPixmap(QPixmap());
+        m_preview->setText(text);
+        return;
+    }
+
     if (localInfo.exists() && !localInfo.isFile() && !localInfo.isDir()
         && !localInfo.isSymLink()) {
         m_preview->setPixmap(QPixmap());
@@ -952,6 +1005,12 @@ void Panel::updatePreview()
             m_preview->setText(text.trimmed().isEmpty() ? tr("Empty file") : text);
             return;
         }
+    }
+
+    if (!localInfo.isReadable() && localInfo.exists()) {
+        m_preview->setPixmap(QPixmap());
+        m_preview->setText(tr("%1\nCannot be read").arg(name));
+        return;
     }
 
     m_preview->setPixmap(QPixmap());

@@ -76,6 +76,7 @@ private:
     void showWelcome();
     void showAbout();
     void togglePlaces();
+    void togglePreview();
     void refreshShelfView();
     void refreshOperationsView();
     void syncShellToActivePanel();
@@ -164,6 +165,9 @@ private:
     Panel *m_active = nullptr;
     QToolBar *m_toolbar = nullptr;
     QWidget *m_placesBox = nullptr;
+    // The preview under each panel, in every workspace. ranger and lf show
+    // one by default; this is remembered across runs.
+    bool m_previewVisible = true;
     QListWidget *m_places = nullptr;
     QDockWidget *m_folderTreeDock = nullptr;
     QTreeView *m_folderTree = nullptr;

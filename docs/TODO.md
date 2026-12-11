@@ -320,6 +320,87 @@ QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/test_pr
 LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/bench_paths /dev/shm/bench 3
 ```
 
+### The preview pane, driven through the real window (11 December 2026)
+
+The previous change proved the pane with `tests/test_previewpane.cpp`, which
+builds a `Panel` on its own. That is not the shipping window: the panel is
+created, wired and shown by `MainWindow`. `tests/test_previewwindow.cpp`
+(target `PreviewWindow`) now drives the real `MainWindow` offscreen, with a real
+folder, through the same commands the menus and keys run, and one case grabs the
+window and looks at the pane's pixels.
+
+Four defects came out of it, all fixed in the app:
+
+| what the window did | what the pane did | cause and fix |
+| --- | --- | --- |
+| opened a folder (`lister.open`) or went back | kept showing the entry from the folder it had left | the pane refreshed only on a selection signal, which a reload does not always send; `Panel` now refreshes it on `DirModel::loaded`, `loadFailed` and `uriChanged` |
+| renamed the entry under the cursor | went blank while the cursor still sat on the renamed row | the pane read the selection only; a rename leaves the row current and unselected, so it now falls back to the row under the cursor (`Panel::cursorUri`, which does not fall back to the folder itself) |
+| **View → Show or hide the preview**, then a new window | the preview came back on | `restoreViewToggles` never read `view/preview` (the earlier edit did not land); it does now |
+| the same, inside one process | the setting was written to the file but the window read the old cached value | `SettingsSafety` writes the file itself, so `MainWindow::persistViewToggle` now also updates the `QSettings` cache |
+
+Tests, and what each one proves:
+
+- `selectingAnotherEntryRefreshesThePane` — two files, the cursor moves between
+  them, and the second text replaces the first (the first must not remain).
+- `navigatingIntoAndBackRefreshesThePane` — `lister.open` into a folder, the
+  parent's entry disappears from the pane, the folder's own file shows its text,
+  and `lister.historyBack` stops showing it.
+- `renamingTheSelectedEntryRefreshesThePane` — a `.bin` file renamed through
+  `FileOps::rename` plus the refresh and `selectName` the rename command runs;
+  the pane names the new file and not the old one.
+- `deletingTheSelectedEntryLeavesNoStalePreview` — the entry vanishes while its
+  row is on screen; the pane says "This entry is gone", not the deleted text,
+  and the window survives the reload (row count checked).
+- `aFolderDeletedWhilePreviewedStopsShowingItsContents` — a previewed folder is
+  removed under the cursor, then the model reloads; the old contents never
+  reappear and the row goes away.
+- `theToggleHidesThePaneAndSurvivesAReconstructedWindow` — the `view.preview`
+  command hides it, a new `MainWindow` starts with it hidden, and the command
+  brings it back.
+- `thePanePaintsInTheWindowAndDoesNotEatTheListing` — the window is shown at
+  900×600, the pane is over 30 px tall and at most 140 px, shorter than the
+  listing, and an offscreen `window.grab()` of the pane's rectangle has more
+  than 50 pixels that differ from its background, so it really paints its text.
+- `largeFolderUnicodeNamesAndEmptyFolder` — `a b.txt`, `héllo 文件`, an empty
+  folder, and a 20,000-entry folder through the window: at most 22 lines, ends
+  with `…`, under 250 ms.
+
+The read bound (200 names read, 20 shown) and the staged-copy, verify, fsync,
+`samePath` and case-collision guarantees are unchanged.
+
+`bench_paths` was rerun unchanged; it links neither `panel.cpp` nor
+`mainwindow.cpp`, so these fixes cannot move its numbers. Same trees, same
+harness (`tests/bench_paths`, `tools/bench_tree.py`), ranger 1.9.4 and lf r32:
+
+```
+LISTISTA backend-warm ms=460.0 rows=100000 rounds=3
+LISTISTA model-warm-first-row ms=24.0 rounds=2
+LISTISTA model-warm-full ms=715.5 rounds=2
+LISTISTA sort-size ms=132.0 rows=100000
+LISTISTA sort-date ms=87.0 rows=100000
+LISTISTA sort-type ms=202.0 rows=100000
+LISTISTA filter-apply ms=8.0 rows=10000
+LISTISTA deep-open ms=6.0 rows=200 path-length=319
+LISTISTA copy-5000 ms=930.0 rounds=3
+LISTISTA copy-items-5000 ms=1371.0 items=5000 rounds=3
+LISTISTA plan-5000 ms=576.0 items=5000 rounds=3
+LISTISTA rename-5000 ms=119.0 rounds=3
+LISTISTA delete-5000 ms=104.0 rounds=3
+```
+
+Reproduce:
+
+```sh
+cmake --build /tmp/b3 --target test_previewwindow --parallel 4
+QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/test_previewwindow
+LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/bench_paths /dev/shm/bench 3
+```
+
+Not covered: a permission-denied file or folder preview. The suites run as
+root, where every entry is readable, so that branch can only be checked by
+reading it; the "gone" branch covers the unreadable-by-absence case. Nobody has
+looked at the pane on a real screen: every run here is offscreen.
+
 ### Capability gaps the comparison looked for
 
 Everything the two terminal managers offer in these paths already has a

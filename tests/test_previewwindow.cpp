@@ -1,0 +1,424 @@
+#include <QtTest/QtTest>
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QLabel>
+#include <QPixmap>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QUrl>
+
+#include <memory>
+
+#include "command.h"
+#include "dirmodel.h"
+#include "fileops.h"
+#include "listerview.h"
+#include "mainwindow.h"
+#include "panel.h"
+#include "testplatform.h"
+#include "vfs.h"
+#include "vfs_local.h"
+
+namespace {
+
+bool writeFile(const QString &path, const QByteArray &data)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    const bool written = file.write(data) == data.size();
+    file.close();
+    return written;
+}
+
+QLabel *previewOf(Panel *panel)
+{
+    return panel ? panel->findChild<QLabel *>(QStringLiteral("previewPane")) : nullptr;
+}
+
+QString previewText(Panel *panel)
+{
+    QLabel *pane = previewOf(panel);
+    return pane ? pane->text() : QString();
+}
+
+int rowOf(Panel *panel, const QString &name)
+{
+    for (int row = 0; row < panel->model()->rowCount(); ++row) {
+        if (panel->model()->index(row, 0).data(Qt::DisplayRole).toString() == name)
+            return row;
+    }
+    return -1;
+}
+
+void selectRow(Panel *panel, int row)
+{
+    QVERIFY(row >= 0);
+    panel->view()->selectionModel()->select(panel->model()->index(row, 0),
+                                            QItemSelectionModel::ClearAndSelect);
+    panel->view()->setCurrentIndex(panel->model()->index(row, 0));
+}
+
+void runCommand(const QString &id)
+{
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(id, context));
+}
+
+} // namespace
+
+// The preview under each panel, driven through the real window: selection
+// moves, navigation, rename and delete go through the same paths the window
+// uses, and one case grabs the window offscreen to prove the pane paints.
+class TestPreviewWindow : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void init();
+    void cleanup();
+    void selectingAnotherEntryRefreshesThePane();
+    void navigatingIntoAndBackRefreshesThePane();
+    void renamingTheSelectedEntryRefreshesThePane();
+    void deletingTheSelectedEntryLeavesNoStalePreview();
+    void theToggleHidesThePaneAndSurvivesAReconstructedWindow();
+    void thePanePaintsInTheWindowAndDoesNotEatTheListing();
+    void largeFolderUnicodeNamesAndEmptyFolder();
+    void aFolderDeletedWhilePreviewedStopsShowingItsContents();
+
+private:
+    QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
+    QString destPath() const { return QDir(m_root.path()).filePath(QStringLiteral("dest")); }
+
+    QTemporaryDir m_config;
+    QTemporaryDir m_root;
+    QString m_sourceUri;
+    QString m_destUri;
+};
+
+void TestPreviewWindow::initTestCase()
+{
+    QVERIFY(m_config.isValid());
+    QVERIFY(m_root.isValid());
+    QCoreApplication::setOrganizationName(QStringLiteral("LististaTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("PreviewWindowTest"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_config.path());
+    Vfs::instance().addBackend(std::make_shared<LocalBackend>());
+
+    QVERIFY(QDir(m_root.path()).mkpath(QStringLiteral("source")));
+    QVERIFY(QDir(m_root.path()).mkpath(QStringLiteral("dest")));
+    m_sourceUri = QUrl::fromLocalFile(sourcePath()).toString();
+    m_destUri = QUrl::fromLocalFile(destPath()).toString();
+}
+
+void TestPreviewWindow::init()
+{
+    QSettings settings;
+    settings.clear();
+    settings.setValue(QStringLiteral("startup/source"), m_sourceUri);
+    settings.setValue(QStringLiteral("startup/dest"), m_destUri);
+    settings.setValue(QStringLiteral("view/showHidden"), true);
+    settings.setValue(QStringLiteral("ui/welcomeShown"), true);
+    settings.sync();
+}
+
+void TestPreviewWindow::cleanup()
+{
+    for (const QString &root : {sourcePath(), destPath()}) {
+        const QStringList names
+            = QDir(root).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+        for (const QString &name : names) {
+            const QString path = QDir(root).filePath(name);
+            if (QFileInfo(path).isDir() && !QFileInfo(path).isSymLink())
+                QDir(path).removeRecursively();
+            else
+                QFile::remove(path);
+        }
+    }
+}
+
+void TestPreviewWindow::selectingAnotherEntryRefreshesThePane()
+{
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("alpha.txt")),
+                      QByteArray("content of alpha\n")));
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("beta.txt")),
+                      QByteArray("content of beta\n")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+
+    selectRow(panel, rowOf(panel, QStringLiteral("alpha.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("content of alpha")), 5000);
+
+    selectRow(panel, rowOf(panel, QStringLiteral("beta.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("content of beta")), 5000);
+    // The old entry's text must be gone, not merely joined by the new one.
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("content of alpha")),
+             qPrintable(previewText(panel)));
+    window.close();
+}
+
+void TestPreviewWindow::navigatingIntoAndBackRefreshesThePane()
+{
+    QVERIFY(QDir(sourcePath()).mkpath(QStringLiteral("inner")));
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("outer.txt")),
+                      QByteArray("outer content\n")));
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("inner/deep.txt")),
+                      QByteArray("deep content\n")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+
+    selectRow(panel, rowOf(panel, QStringLiteral("inner")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("deep.txt")), 5000);
+
+    // Open the folder the way the Return key does.
+    runCommand(QStringLiteral("lister.open"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(Vfs::localPathOf(panel->uri())).fileName()
+                                 == QStringLiteral("inner"),
+                             5000);
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    QTest::qWait(300);
+    // The pane no longer describes the outer folder's "inner" entry.
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("deep.txt")),
+             qPrintable(previewText(panel)));
+
+    // Moving the cursor onto the only row gives that file's text.
+    selectRow(panel, rowOf(panel, QStringLiteral("deep.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("deep content")), 5000);
+
+    // Back out: the pane must describe the outer folder again, not the inner one.
+    runCommand(QStringLiteral("lister.historyBack"));
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+    QTest::qWait(300);
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("deep content")),
+             qPrintable(previewText(panel)));
+    window.close();
+}
+
+void TestPreviewWindow::renamingTheSelectedEntryRefreshesThePane()
+{
+    // A file with an unknown type, so the pane shows its name as well as its
+    // kind: that is what proves the pane followed the rename.
+    QByteArray bytes;
+    bytes.resize(256);
+    for (int i = 0; i < bytes.size(); ++i)
+        bytes[i] = char(i * 3 + 1);
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("before.bin")), bytes));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("before.bin")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("before.bin")), 5000);
+
+    // The rename command asks for the new name in a modal box, so the test
+    // performs the three calls that command makes after the answer: rename,
+    // refresh the model, put the cursor on the new name.
+    QString renamed;
+    QString error;
+    QVERIFY2(FileOps::rename(QDir(sourcePath()).filePath(QStringLiteral("before.bin")),
+                             QStringLiteral("after.bin"), &renamed, &error),
+             qPrintable(error));
+    panel->model()->refresh();
+    panel->selectName(QFileInfo(renamed).fileName());
+
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    QTest::qWait(300);
+    QVERIFY2(previewText(panel).contains(QStringLiteral("after.bin")), qPrintable(previewText(panel)));
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("before.bin")),
+             qPrintable(previewText(panel)));
+    window.close();
+}
+
+void TestPreviewWindow::deletingTheSelectedEntryLeavesNoStalePreview()
+{
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("doomed.txt")),
+                      QByteArray("secret content\n")));
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("keeper.txt")),
+                      QByteArray("kept content\n")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("doomed.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("secret content")), 5000);
+
+    // The entry disappears while its row is still on screen: the pane must
+    // say so rather than keep showing the deleted file's text.
+    QString error;
+    QVERIFY2(FileOps::removePermanently({QDir(sourcePath()).filePath(QStringLiteral("doomed.txt"))},
+                                        &error),
+             qPrintable(error));
+    selectRow(panel, rowOf(panel, QStringLiteral("keeper.txt")));
+    selectRow(panel, rowOf(panel, QStringLiteral("doomed.txt")));
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("secret content")),
+             qPrintable(previewText(panel)));
+    QVERIFY2(previewText(panel).contains(QStringLiteral("gone")), qPrintable(previewText(panel)));
+
+    // And the window survives the reload that follows a real delete.
+    panel->model()->refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(panel->model()->rowCount() == 1
+                                 || panel->model()->rowCount() == 2,
+                             5000);
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("secret content")),
+             qPrintable(previewText(panel)));
+    window.close();
+}
+
+void TestPreviewWindow::theToggleHidesThePaneAndSurvivesAReconstructedWindow()
+{
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("shown.txt")),
+                      QByteArray("visible content\n")));
+
+    {
+        MainWindow window{QString()};
+        Panel *panel = window.sourcePanel();
+        QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+        QVERIFY(panel->previewVisible());
+        QVERIFY(!previewOf(panel)->isHidden());
+
+        runCommand(QStringLiteral("view.preview"));
+        QVERIFY(!panel->previewVisible());
+        QVERIFY(previewOf(panel)->isHidden());
+        window.close();
+    }
+
+    // A new window reads the setting back, so the choice survives a restart.
+    MainWindow rebuilt{QString()};
+    Panel *panel = rebuilt.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    QVERIFY2(!panel->previewVisible(), "the preview came back on after the window was rebuilt");
+    QVERIFY(previewOf(panel)->isHidden());
+
+    runCommand(QStringLiteral("view.preview"));
+    QVERIFY(panel->previewVisible());
+    QVERIFY(!previewOf(panel)->isHidden());
+    rebuilt.close();
+}
+
+void TestPreviewWindow::thePanePaintsInTheWindowAndDoesNotEatTheListing()
+{
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("paint.txt")),
+                      QByteArray("PAINT ME PLEASE\n")));
+
+    MainWindow window{QString()};
+    window.resize(900, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("paint.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("PAINT ME")), 5000);
+
+    QLabel *pane = previewOf(panel);
+    QVERIFY(pane);
+    QVERIFY2(pane->height() > 30 && pane->width() > 100,
+             qPrintable(QStringLiteral("%1x%2").arg(pane->width()).arg(pane->height())));
+    // The read bound and the layout cap keep it a strip, not a second listing.
+    QVERIFY2(pane->height() <= 140, qPrintable(QString::number(pane->height())));
+    QVERIFY2(pane->height() < panel->view()->height(),
+             qPrintable(QStringLiteral("pane %1, listing %2")
+                            .arg(pane->height())
+                            .arg(panel->view()->height())));
+
+    // Grab the window and look at the pane's pixels: the label's background and
+    // at least some glyph pixels of a different colour.
+    const QPixmap shot = window.grab();
+    QVERIFY(!shot.isNull());
+    const QImage image = shot.toImage();
+    const QPoint corner = pane->mapTo(&window, QPoint(0, 0));
+    QVERIFY(image.rect().contains(corner));
+    const QRect region(corner, pane->size());
+    const QRgb background = image.pixel(region.left() + 2, region.top() + 2);
+    int painted = 0;
+    for (int y = region.top(); y < region.bottom(); ++y) {
+        for (int x = region.left(); x < region.right(); ++x) {
+            if (image.pixel(x, y) != background)
+                ++painted;
+        }
+    }
+    QVERIFY2(painted > 50, qPrintable(QStringLiteral("only %1 painted pixels").arg(painted)));
+    window.close();
+}
+
+void TestPreviewWindow::largeFolderUnicodeNamesAndEmptyFolder()
+{
+    // Unicode and spaces first, then a folder far larger than one screen.
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("a b.txt")),
+                      QByteArray("space name\n")));
+    QVERIFY(QDir(sourcePath()).mkpath(QStringLiteral("héllo 文件")));
+    QVERIFY(QDir(sourcePath()).mkpath(QStringLiteral("empty")));
+    QVERIFY(QDir(sourcePath()).mkpath(QStringLiteral("many")));
+    const QString many = QDir(sourcePath()).filePath(QStringLiteral("many"));
+    for (int i = 0; i < 20000; ++i) {
+        if (!writeFile(QDir(many).filePath(QStringLiteral("%1.txt").arg(i, 5, 10, QLatin1Char('0'))),
+                       QByteArray()))
+            QFAIL("could not build the scratch folder");
+    }
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_VERIFY_WITH_TIMEOUT(rowOf(panel, QStringLiteral("many")) >= 0, 15000);
+
+    selectRow(panel, rowOf(panel, QStringLiteral("a b.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("space name")), 5000);
+
+    selectRow(panel, rowOf(panel, QStringLiteral("héllo 文件")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("héllo 文件")), 5000);
+
+    selectRow(panel, rowOf(panel, QStringLiteral("empty")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("Empty folder")), 5000);
+
+    QElapsedTimer clock;
+    clock.start();
+    selectRow(panel, rowOf(panel, QStringLiteral("many")));
+    const QString text = previewText(panel);
+    const qint64 elapsed = clock.elapsed();
+    QVERIFY2(text.endsWith(QStringLiteral("\u2026")), qPrintable(text));
+    QVERIFY2(text.split(QLatin1Char('\n')).size() <= 22, qPrintable(text));
+    QVERIFY2(elapsed < 250, qPrintable(QStringLiteral("took %1 ms").arg(elapsed)));
+    window.close();
+}
+
+// The previewed folder is removed by someone else while the row is on screen.
+// The pane must stop describing it and the window must survive the reload.
+void TestPreviewWindow::aFolderDeletedWhilePreviewedStopsShowingItsContents()
+{
+    QVERIFY(QDir(sourcePath()).mkpath(QStringLiteral("victim")));
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("victim/inside.txt")),
+                      QByteArray("inside content\n")));
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("other.txt")),
+                      QByteArray("other content\n")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("victim")));
+    QTRY_VERIFY_WITH_TIMEOUT(previewText(panel).contains(QStringLiteral("inside.txt")), 5000);
+
+    QVERIFY(QDir(QDir(sourcePath()).filePath(QStringLiteral("victim"))).removeRecursively());
+    selectRow(panel, rowOf(panel, QStringLiteral("other.txt")));
+    selectRow(panel, rowOf(panel, QStringLiteral("victim")));
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("inside.txt")),
+             qPrintable(previewText(panel)));
+    QVERIFY2(previewText(panel).contains(QStringLiteral("gone")), qPrintable(previewText(panel)));
+
+    panel->model()->refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(panel->model()->rowCount() == 1, 5000);
+    QVERIFY2(!previewText(panel).contains(QStringLiteral("inside.txt")),
+             qPrintable(previewText(panel)));
+    window.close();
+}
+
+QTEST_MAIN(TestPreviewWindow)
+#include "test_previewwindow.moc"

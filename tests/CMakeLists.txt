@@ -659,6 +659,81 @@ target_compile_definitions(test_previewpane PRIVATE LISTISTA_VERSION="test")
 add_test(NAME PreviewPane COMMAND test_previewpane)
 set_tests_properties(PreviewPane PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# The same preview through the real window: navigation, rename, delete and paint.
+add_executable(test_previewwindow test_previewwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/command.cpp
+    ${CMAKE_SOURCE_DIR}/src/commandpalette.cpp
+    ${CMAKE_SOURCE_DIR}/src/shortcutsheet.cpp
+    ${CMAKE_SOURCE_DIR}/src/dirworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/dirmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/clipboardtofile.cpp
+    ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
+    ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
+    ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
+    ${CMAKE_SOURCE_DIR}/src/filehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
+    ${CMAKE_SOURCE_DIR}/src/temporarycopy.cpp
+    ${CMAKE_SOURCE_DIR}/src/fileshred.cpp
+    ${CMAKE_SOURCE_DIR}/src/flatscan.cpp
+    ${CMAKE_SOURCE_DIR}/src/folderviews.cpp
+    ${CMAKE_SOURCE_DIR}/src/folderwatcher.cpp
+    ${CMAKE_SOURCE_DIR}/src/imagedrop.cpp
+    ${CMAKE_SOURCE_DIR}/src/jobreport.cpp
+    ${CMAKE_SOURCE_DIR}/src/layoutstore.cpp
+    ${CMAKE_SOURCE_DIR}/src/millercolumns.cpp
+    ${CMAKE_SOURCE_DIR}/src/millercolumnsview.cpp
+    ${CMAKE_SOURCE_DIR}/src/shelf.cpp
+    ${CMAKE_SOURCE_DIR}/src/fileops.cpp
+    ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
+    ${CMAKE_SOURCE_DIR}/src/filetask.cpp
+    ${CMAKE_SOURCE_DIR}/src/foldercompare.cpp
+    ${CMAKE_SOURCE_DIR}/src/listerdelegate.cpp
+    ${CMAKE_SOURCE_DIR}/src/listergrid.cpp
+    ${CMAKE_SOURCE_DIR}/src/listerview.cpp
+    ${CMAKE_SOURCE_DIR}/src/listerheader.cpp
+    ${CMAKE_SOURCE_DIR}/src/panel.cpp
+    ${CMAKE_SOURCE_DIR}/src/renamebatch.cpp
+    ${CMAKE_SOURCE_DIR}/src/searchscan.cpp
+    ${CMAKE_SOURCE_DIR}/src/searchtask.cpp
+    ${CMAKE_SOURCE_DIR}/src/settingsmigration.cpp
+    ${CMAKE_SOURCE_DIR}/src/settingsafety.cpp
+    ${CMAKE_SOURCE_DIR}/src/selectionstate.cpp
+    ${CMAKE_SOURCE_DIR}/src/sortstate.cpp
+    ${CMAKE_SOURCE_DIR}/src/shellsession.cpp
+    ${CMAKE_SOURCE_DIR}/src/shellwidget.cpp
+    ${CMAKE_SOURCE_DIR}/src/sshauth.cpp
+    ${CMAKE_SOURCE_DIR}/src/terminallauncher.cpp
+    ${CMAKE_SOURCE_DIR}/src/textdiff.cpp
+    ${CMAKE_SOURCE_DIR}/src/thumbnails.cpp
+    ${CMAKE_SOURCE_DIR}/src/transferplan.cpp
+    ${CMAKE_SOURCE_DIR}/src/treesnapshot.cpp
+    ${CMAKE_SOURCE_DIR}/src/undostack.cpp
+    ${CMAKE_SOURCE_DIR}/src/redo.cpp
+    ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
+    ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
+    ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
+    ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
+    ${CMAKE_SOURCE_DIR}/src/moverecheck.cpp
+    ${CMAKE_SOURCE_DIR}/src/pathsafety.cpp
+    ${CMAKE_SOURCE_DIR}/src/propertiesbatch.cpp
+    ${CMAKE_SOURCE_DIR}/src/recentfolders.cpp
+    ${CMAKE_SOURCE_DIR}/src/remoteuri.cpp
+    ${CMAKE_SOURCE_DIR}/src/operationdialog.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_local.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_archive.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_curl.cpp
+    ${CMAKE_SOURCE_DIR}/src/vfs_smb.cpp)
+target_include_directories(test_previewwindow PRIVATE ${CMAKE_SOURCE_DIR}/src
+    "${ARCHIVE_INCLUDE_DIR}" "${CURL_INCLUDE_DIR}")
+target_link_libraries(test_previewwindow PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets
+    Qt6::Concurrent Qt6::Test "${ARCHIVE_LIBRARY}" "${CURL_LIBRARY}")
+target_compile_definitions(test_previewwindow PRIVATE LISTISTA_VERSION="test")
+add_test(NAME PreviewWindow COMMAND test_previewwindow)
+set_tests_properties(PreviewWindow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Back, Forward and Up restore the cursor and selection in the real window.
 add_executable(test_navigationhistory test_navigationhistory.cpp
     ${CMAKE_SOURCE_DIR}/src/command.cpp

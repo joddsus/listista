@@ -69,6 +69,9 @@ public:
     QStringList selection() const;
     QStringList selectedUris() const;
     QString currentName() const;
+    // The row under the cursor, or empty when no row is current (currentUri()
+    // falls back to the folder itself, which is not an entry to preview).
+    QString cursorUri() const;
     QString currentUri() const;
 
     // The list the user is looking at: the single lister, or the rightmost

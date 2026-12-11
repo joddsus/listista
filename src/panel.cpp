@@ -187,9 +187,21 @@ Panel::Panel(QWidget *parent)
     m_empty->hide();
     m_view->viewport()->installEventFilter(this);
 
-    connect(m_model, &DirModel::loaded, this, [this](int) { updateEmptyState(); });
-    connect(m_model, &DirModel::loadFailed, this, [this](const QString &) { updateEmptyState(); });
-    connect(m_model, &DirModel::uriChanged, this, [this](const QString &) { updateEmptyState(); });
+    connect(m_model, &DirModel::loaded, this, [this](int) {
+        updateEmptyState();
+        // A new folder has a new selection (usually none) but the selection
+        // signal does not always fire, so the pane kept the previous folder's
+        // entry. It describes what is under the cursor now, or nothing.
+        updatePreview();
+    });
+    connect(m_model, &DirModel::loadFailed, this, [this](const QString &) {
+        updateEmptyState();
+        updatePreview();
+    });
+    connect(m_model, &DirModel::uriChanged, this, [this](const QString &) {
+        updateEmptyState();
+        updatePreview();
+    });
 
     // An automatic reload resets the model, and with it the selection and
     // the current row. Capture both by name before the scan starts; the load
@@ -446,6 +458,18 @@ void Panel::applyActiveStyle()
     QPalette barPalette = m_pathBar->palette();
     barPalette.setColor(QPalette::Base, palette().color(QPalette::Window));
     m_pathBar->setPalette(barPalette);
+}
+
+QString Panel::cursorUri() const
+{
+    if (millerView() && m_miller) {
+        const QStringList uris = m_miller->selectedUris();
+        return uris.isEmpty() ? QString() : uris.first();
+    }
+    const QModelIndex index = m_view->currentIndex();
+    if (!index.isValid())
+        return QString();
+    return index.data(DirModel::UriRole).toString();
 }
 
 QString Panel::currentName() const
@@ -903,7 +927,12 @@ void Panel::updatePreview()
     if (!m_preview)
         return;
 
-    const QStringList uris = selectedUris();
+    // The row under the cursor is what the pane describes. A reload or a
+    // rename can leave the cursor on a row with an empty selection, and the
+    // pane used to go blank while the cursor still pointed at an entry.
+    QStringList uris = selectedUris();
+    if (uris.isEmpty() && !cursorUri().isEmpty())
+        uris = QStringList{cursorUri()};
     if (uris.isEmpty()) {
         m_preview->setPixmap(QPixmap());
         m_preview->setText(tr("Preview"));

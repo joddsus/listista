@@ -5996,6 +5996,16 @@ void MainWindow::restoreViewToggles()
     if (m_shellDock)
         m_shellDock->setVisible(SessionStore::storedToggle(
             settings.value(QStringLiteral("view/shell")), !m_shellDock->isHidden()));
+
+    // The preview is on unless an earlier run turned it off.
+    m_previewVisible = SessionStore::storedToggle(
+        settings.value(QStringLiteral("view/preview")), true);
+    for (const Tab &tab : m_tabs) {
+        if (tab.source)
+            tab.source->setPreviewVisible(m_previewVisible);
+        if (tab.dest)
+            tab.dest->setPreviewVisible(m_previewVisible);
+    }
 }
 
 void MainWindow::persistViewToggle(const QString &key, bool visible)
@@ -6004,8 +6014,15 @@ void MainWindow::persistViewToggle(const QString &key, bool visible)
     QMap<QString, QVariant> updates;
     updates.insert(key, visible);
     QString error;
-    if (!SettingsSafety::updateSettings(settings.fileName(), updates, &error))
+    if (!SettingsSafety::updateSettings(settings.fileName(), updates, &error)) {
         qWarning("Listista: could not save the view layout: %s", qPrintable(error));
+        return;
+    }
+    // SettingsSafety writes the file itself, so the QSettings cache in this
+    // process still holds the old value. A window rebuilt in the same run, as
+    // the tests do and as a second window does, would read that stale value
+    // back and undo the choice.
+    settings.setValue(key, visible);
 }
 
 MainWindow::ActionRequirement MainWindow::requirementFor(const QString &commandId)

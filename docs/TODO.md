@@ -1,6 +1,6 @@
 # Listista TODO
 
-Last updated: 2026-12-10.
+Last updated: 2026-12-11.
 
 ## Remote branch audit: no branch was lost (10 December 2026)
 
@@ -176,6 +176,68 @@ Copy is at parity with `cp -a` even though Listista verifies every file with
 SHA-256 and fsyncs the staged copy before publishing it; ranger's `shutil`
 copy2 does neither, which is why it wins. That verification is a safety feature,
 not a defect, so it stays.
+
+### The gap closed: a large selection froze the transfer path (11 December 2026)
+
+The comparison above measures copying one folder. Copying a **selection** of
+many entries — drag five thousand files, or preview that transfer — is the same
+user action ranger and lf do, and it was the largest remaining gap: it did not
+finish. `TransferPlan::validate` compared every destination with every source
+through `samePath`, which asks the filesystem about symlinked parents, canonical
+paths and inodes, so a selection of N entries cost O(N²) path checks. The
+transfer preview and the real copy both run it before writing anything, so the
+window sat on a frozen dialog.
+
+Measured, same machine and trees as above:
+
+| workload | before | after |
+| --- | ---: | ---: |
+| plan 3,000 items into a folder of 3,000 (`test_transferpreflight`, `planOfManyItemsIntoLargeFolderStaysFast`) | **278,582 ms** | **~260 ms** (whole test file 1,029 ms) |
+| `bench_paths` plan-5000 | did not finish in 295 s | **523 ms** (3 rounds) |
+| `bench_paths` copy-items-5000 (the real copy of that selection) | did not finish in 295 s | **1,044 ms** (3 rounds) |
+| ranger's engine, same 5,000 files | 363–369 ms | 363–369 ms |
+
+Two fixes, both in the file-operation path:
+
+1. `TransferPlan::validate` indexes the sources by their normalised path (and
+   their canonical path) once, then looks each destination up. A hit is still
+   confirmed with the full `samePath` comparison, so hard links and symlinked
+   parents are still refused as before; a miss costs nothing.
+2. The destination-name check read the whole destination folder **once per
+   item** through `QDir::entryList`. A 5,000-item preview into a folder of
+   5,000 entries therefore did 25 million entry reads. `Destination::SiblingNames`
+   now holds the folder's names once per job, adds the names the job itself
+   creates as it goes, and answers the "differs only by case" question with a
+   hash lookup instead of a scan (`src/destinationrules.cpp`).
+
+Both fixes keep the guards they serve: a self-copy, a folder copied into
+itself, two items that would land on one name, and a case-only collision on
+FAT/exFAT are still refused, and the tests assert each one.
+
+Also in this change, the copy itself got cheaper without losing its check:
+`FileHash` of the source is now computed **while** the bytes are copied instead
+of re-reading the source, the staged file is verified and flushed through the
+same open descriptor instead of being reopened, and `AtomicFile::publish` no
+longer opens and fsyncs the file it was told is already flushed. Copy of the
+5,000 × 1 KiB tree measured 1,335 ms → 1,111 ms (median, five alternating
+rounds per binary); in a later one-round window it was 842 ms → 850 ms, which
+is inside the noise. It is not at parity with ranger's `shutil` copy, which
+does no read-back verification and no fsync; closing that needs a product
+decision about dropping those checks.
+
+Reproduce (the numbers above came from these commands, from the repository
+root):
+
+```sh
+cmake --build /tmp/b3 --target bench_paths test_transferpreflight --parallel 4
+LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/bench_paths /dev/shm/bench 3
+QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=$HOME/qt-env/lib /tmp/b3/tests/test_transferpreflight
+/tmp/venv/bin/python tools/bench_competitors.py ops /dev/shm/bench ranger 3
+```
+
+The before column is the same command on `40072a00` (the commit before this
+change); the 3,000-item row is the new test itself failing its 10 s cap with
+`took 278582 ms`.
 
 ### Capability gaps the comparison looked for
 

@@ -228,16 +228,12 @@ QVector<Problem> check(const Context &context, const QString &name)
     }
 
     if (rules.caseInsensitive) {
-        for (const QString &sibling : context.siblings) {
-            if (sibling.compare(name, Qt::CaseSensitive) == 0)
-                continue; // the same name: an ordinary conflict, not a collision
-            if (sibling.compare(name, Qt::CaseInsensitive) == 0) {
-                problems.append(
-                    {Severity::Error,
-                     QObject::tr("%1 and %2 differ only by case, and %3 treats them as one name")
-                         .arg(name, sibling, filesystem)});
-                break;
-            }
+        const QString twin = context.siblings.caseTwin(name);
+        if (!twin.isEmpty()) {
+            problems.append(
+                {Severity::Error,
+                 QObject::tr("%1 and %2 differ only by case, and %3 treats them as one name")
+                     .arg(name, twin, filesystem)});
         }
     }
 

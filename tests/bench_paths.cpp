@@ -14,9 +14,11 @@
 #include <QElapsedTimer>
 #include <QVector>
 #include <QDebug>
+#include <QFile>
 
 #include <algorithm>
 
+#include "destinationrules.h"
 #include "dirmodel.h"
 #include "fileops.h"
 #include "listingfixtures.h"
@@ -227,6 +229,79 @@ int main(int argc, char **argv)
         QDir(destination).removeRecursively();
     }
     report("copy-5000", median(copies), QStringLiteral("rounds=%1").arg(rounds));
+
+    // The transfer preview the window shows: plan 5,000 items into a folder
+    // that already holds 5,000. Each item used to read the whole destination,
+    // so this took minutes; the plan is what the dialog waits for.
+    {
+        const QString destination = QDir(root).filePath(QStringLiteral("plan-dst"));
+        QDir(destination).removeRecursively();
+        QDir().mkpath(destination);
+        for (int i = 0; i < 5000; ++i) {
+            QFile existing(QDir(destination).filePath(
+                QStringLiteral("existing_%1.txt").arg(i, 5, 10, QLatin1Char('0'))));
+            (void)existing.open(QIODevice::WriteOnly);
+        }
+        // A selection of 5,000 different files, which is what a user drags:
+        // unique names, so the plan has to look at every item instead of
+        // stopping at a duplicate destination.
+        const QString source = QDir(root).filePath(QStringLiteral("plan-src"));
+        QDir(source).removeRecursively();
+        QDir().mkpath(source);
+        QVector<FileOps::CopyItem> items;
+        items.reserve(5000);
+        for (int i = 0; i < 5000; ++i) {
+            const QString name = QStringLiteral("source_%1.txt").arg(i, 5, 10, QLatin1Char('0'));
+            QFile file(QDir(source).filePath(name));
+            if (file.open(QIODevice::WriteOnly))
+                file.write("data");
+            FileOps::CopyItem item;
+            item.uri = ListingFixtures::localUri(QDir(source).filePath(name));
+            item.isDir = false;
+            items.append(item);
+        }
+        QVector<double> plans;
+        for (int round = 0; round < rounds; ++round) {
+            QVector<FileOps::PlanItem> plan;
+            FileOps::Progress progress;
+            progress.filesystem = Destination::Filesystem::Fat32;
+            progress.planned = &plan;
+            QString planError;
+            clock.restart();
+            FileOps::copyUrisResult(items, destination, false, &planError, progress);
+            plans.append(double(clock.elapsed()));
+            if (clock.elapsed() > 60000)
+                break;
+            if (plan.size() != items.size())
+                qInfo("plan size %d of %d: %s", int(plan.size()), int(items.size()),
+                      qPrintable(planError));
+        }
+        // The same selection copied for real, through the same call the window
+        // makes when a user copies 5,000 selected entries.
+        QVector<double> itemCopies;
+        for (int round = 0; round < rounds; ++round) {
+            const QString target = QDir(root).filePath(QStringLiteral("items-copy-%1").arg(round));
+            QDir(target).removeRecursively();
+            QDir().mkpath(target);
+            FileOps::Progress progress;
+            QString copyError;
+            clock.restart();
+            const FileOps::Result copied
+                = FileOps::copyUrisResult(items, target, false, &copyError, progress);
+            itemCopies.append(double(clock.elapsed()));
+            const int landed = QDir(target).entryList(QDir::Files | QDir::NoDotAndDotDot).size();
+            qInfo("item copy landed=%d copied=%d skipped=%d failed=%d error=%s", landed,
+                  int(copied.itemsCopied), int(copied.itemsSkipped), int(copied.failed.size()),
+                  qPrintable(copyError));
+            QDir(target).removeRecursively();
+        }
+        report("copy-items-5000", median(itemCopies),
+               QStringLiteral("items=%1 rounds=%2").arg(items.size()).arg(itemCopies.size()));
+
+        report("plan-5000", median(plans),
+               QStringLiteral("items=%1 rounds=%2").arg(items.size()).arg(plans.size()));
+        QDir(destination).removeRecursively();
+    }
     report("rename-5000", median(renames), QStringLiteral("rounds=%1").arg(rounds));
     report("delete-5000", median(deletes), QStringLiteral("rounds=%1").arg(rounds));
     return 0;

@@ -12,6 +12,23 @@
 
 namespace {
 
+// One key per file object, so two names for one inode are found without
+// comparing every pair of paths.
+bool inodeKey(const QString &path, QString *key)
+{
+#ifdef Q_OS_UNIX
+    struct ::stat info;
+    if (::stat(QFile::encodeName(path).constData(), &info) != 0)
+        return false;
+    *key = QStringLiteral("%1:%2").arg(qlonglong(info.st_dev)).arg(qlonglong(info.st_ino));
+    return true;
+#else
+    Q_UNUSED(path)
+    Q_UNUSED(key)
+    return false;
+#endif
+}
+
 bool sameInode(const QString &a, const QString &b)
 {
 #ifdef Q_OS_UNIX
@@ -174,8 +191,38 @@ QStringList validate(const QStringList &sources, const QString &targetDir, bool 
 
     // The destination of one entry must never be the source of another: that
     // would overwrite a file from the same job before it had been copied.
+    //
+    // Looking every target up against every source compared paths with the
+    // filesystem for each pair, so a 5,000-item transfer did about 25 million
+    // path checks and the transfer preview stopped responding. The sources are
+    // indexed by their normalised spelling once instead; a real match is still
+    // confirmed with the same full comparison, and the index usually has no
+    // match at all.
+    QHash<QString, QStringList> sourcesByPath;
+    for (const QString &source : sources) {
+        const QString key = normalised(source);
+        if (!key.isEmpty())
+            sourcesByPath[key].append(source);
+        const QString canonical = QFileInfo(source).canonicalFilePath();
+        if (!canonical.isEmpty() && canonical != key)
+            sourcesByPath[canonical].append(source);
+        QString inode;
+        if (inodeKey(source, &inode))
+            sourcesByPath[QStringLiteral("inode:") + inode].append(source);
+    }
+
     for (const QString &target : targets) {
-        for (const QString &source : sources) {
+        const QString targetKey = normalised(target);
+        if (targetKey.isEmpty())
+            continue;
+        QStringList candidates = sourcesByPath.value(targetKey);
+        const QString targetCanonical = QFileInfo(target).canonicalFilePath();
+        if (!targetCanonical.isEmpty())
+            candidates += sourcesByPath.value(targetCanonical);
+        QString targetInode;
+        if (inodeKey(target, &targetInode))
+            candidates += sourcesByPath.value(QStringLiteral("inode:") + targetInode);
+        for (const QString &source : candidates) {
             if (samePath(target, source) && !samePath(source, destinationFor(source, targetDir)))
                 problems.append(QObject::tr("The destination \"%1\" would replace another selected item.")
                                     .arg(QFileInfo(target).fileName()));

@@ -37,7 +37,7 @@ QString stagingPath(const QString &target, const QString &tag)
                                   .arg(tag, QUuid::createUuid().toString(QUuid::WithoutBraces)));
 }
 
-bool publish(const QString &staged, const QString &target, QString *error)
+bool publish(const QString &staged, const QString &target, QString *error, bool alreadyFlushed)
 {
     if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink())
         return fail(staged, QObject::tr("The staged copy of %1 is missing").arg(target), error);
@@ -48,9 +48,12 @@ bool publish(const QString &staged, const QString &target, QString *error)
                     error);
 
     // Flush the staged file to disk before it becomes visible under the real
-    // name, so a crash right after the rename cannot leave an empty file.
+    // name, so a crash right after the rename cannot leave an empty file. A
+    // caller that flushed it while it was still open says so, and this pass is
+    // skipped: reopening the file just to sync it doubled the file handles a
+    // bulk copy needed.
 #ifdef Q_OS_UNIX
-    {
+    if (!alreadyFlushed) {
         QFile stagedFile(staged);
         if (stagedFile.open(QIODevice::ReadOnly)) {
             const int descriptor = stagedFile.handle();

@@ -4,6 +4,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
@@ -28,6 +29,8 @@ private slots:
     void moveFolderIntoItselfIsRejected();
     void siblingNamePrefixIsNotInside();
     void recursiveCopyRefusesFolderIntoItself();
+    void caseCollisionSeesNamesAddedByTheSameJob();
+    void planOfManyItemsIntoLargeFolderStaysFast();
 };
 
 static void writeFile(const QString &path, const QByteArray &data)
@@ -512,3 +515,59 @@ void TestTransferPreflight::recursiveCopyRefusesFolderIntoItself()
 
 QTEST_MAIN(TestTransferPreflight)
 #include "test_transferpreflight.moc"
+
+// The case check has to see the names this same job adds, not only the ones
+// that were on disk when it started.
+void TestTransferPreflight::caseCollisionSeesNamesAddedByTheSameJob()
+{
+    QTemporaryDir source;
+    QTemporaryDir destination;
+    QVERIFY(source.isValid() && destination.isValid());
+
+    writeFile(source.filePath(QStringLiteral("a.txt")), QByteArray("first"));
+    writeFile(source.filePath(QStringLiteral("A.TXT")), QByteArray("second"));
+
+    QVector<FileOps::PlanItem> plan;
+    dryRun({itemFor(source.filePath(QStringLiteral("a.txt"))),
+            itemFor(source.filePath(QStringLiteral("A.TXT")))},
+           destination.path(), FileOps::ConflictKeepBothAll, Destination::Filesystem::Fat32, &plan);
+
+    QCOMPARE(plan.size(), 2);
+    QCOMPARE(plan.at(0).action, FileOps::PlanItem::Action::Create);
+    QCOMPARE(plan.at(1).action, FileOps::PlanItem::Action::Reject);
+    QVERIFY(plan.at(1).reason.contains(QStringLiteral("differ only by case")));
+}
+
+// A plan of many items into a folder that already holds many names. Each item
+// used to read the whole destination folder, which is quadratic: this case is
+// the transfer preview the window shows, and it froze there. The cap is
+// generous; the old code needed minutes for this tree.
+void TestTransferPreflight::planOfManyItemsIntoLargeFolderStaysFast()
+{
+    QTemporaryDir source;
+    QTemporaryDir destination;
+    QVERIFY(source.isValid() && destination.isValid());
+
+    const int count = 3000;
+    QVector<FileOps::CopyItem> items;
+    items.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        const QString name = QStringLiteral("source_%1.txt").arg(i, 5, 10, QLatin1Char('0'));
+        writeFile(source.filePath(name), QByteArray("data"));
+        items.append(itemFor(source.filePath(name)));
+        writeFile(destination.filePath(QStringLiteral("existing_%1.txt").arg(i, 5, 10, QLatin1Char('0'))),
+                  QByteArray("old"));
+    }
+
+    QVector<FileOps::PlanItem> plan;
+    QElapsedTimer clock;
+    clock.start();
+    dryRun(items, destination.path(), FileOps::ConflictKeepBothAll,
+           Destination::Filesystem::Fat32, &plan);
+    const qint64 elapsed = clock.elapsed();
+
+    QCOMPARE(plan.size(), count);
+    for (const FileOps::PlanItem &item : plan)
+        QCOMPARE(item.action, FileOps::PlanItem::Action::Create);
+    QVERIFY2(elapsed < 10000, qPrintable(QStringLiteral("took %1 ms").arg(elapsed)));
+}

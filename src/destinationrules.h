@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QHash>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -39,6 +41,44 @@ struct Problem {
     QString detail;
 };
 
+// The names already in the destination folder, plus the names this job has
+// added. A job fills it once and adds to it as it goes, so checking a
+// 5,000-item transfer into a 5,000-entry folder does not read the folder
+// 5,000 times (that was quadratic and left the transfer preview unresponsive
+// for minutes). The two maps make one check O(1) instead of a scan of every
+// sibling; names fold with toCaseFolded(), which is what Qt's case-insensitive
+// compare folds with.
+class SiblingNames
+{
+public:
+    void add(const QString &name)
+    {
+        if (name.isEmpty())
+            return;
+        m_byFolded[name.toCaseFolded()].insert(name);
+    }
+
+    // A name in the folder that differs from `name` only by case, or an empty
+    // string when there is none. An exactly equal name is an ordinary
+    // conflict, not a collision.
+    QString caseTwin(const QString &name) const
+    {
+        const auto it = m_byFolded.constFind(name.toCaseFolded());
+        if (it == m_byFolded.constEnd())
+            return QString();
+        for (const QString &other : *it) {
+            if (other != name)
+                return other;
+        }
+        return QString();
+    }
+
+    bool isEmpty() const { return m_byFolded.isEmpty(); }
+
+private:
+    QHash<QString, QSet<QString>> m_byFolded;
+};
+
 struct Context {
     Filesystem filesystem = Filesystem::None;
     // The folder the entry is going into. Used for the full path length.
@@ -52,7 +92,7 @@ struct Context {
     bool hasTimestamp = true;
     // Names already in the destination folder. A name that differs only by
     // case is a collision on a case-insensitive filesystem.
-    QStringList siblings;
+    SiblingNames siblings;
 };
 
 // Every problem with placing `name` in the destination. An Error means the

@@ -149,7 +149,7 @@ void TestDestinationRules::trailingDotOrSpace()
 void TestDestinationRules::caseInsensitiveSiblings()
 {
     Context fat32 = contextFor(Filesystem::Fat32);
-    fat32.siblings = {QStringLiteral("Report.txt")};
+    fat32.siblings.add(QStringLiteral("Report.txt"));
     QVERIFY(Destination::hasError(
         Destination::check(fat32, QStringLiteral("report.txt"))));
 
@@ -158,12 +158,12 @@ void TestDestinationRules::caseInsensitiveSiblings()
         Destination::check(fat32, QStringLiteral("Report.txt"))));
 
     Context ext4 = contextFor(Filesystem::Ext4);
-    ext4.siblings = {QStringLiteral("Report.txt")};
+    ext4.siblings.add(QStringLiteral("Report.txt"));
     QVERIFY(!Destination::hasError(
         Destination::check(ext4, QStringLiteral("report.txt"))));
 
     Context apfs = contextFor(Filesystem::Apfs);
-    apfs.siblings = {QStringLiteral("Report.txt")};
+    apfs.siblings.add(QStringLiteral("Report.txt"));
     QVERIFY(Destination::hasError(
         Destination::check(apfs, QStringLiteral("report.txt"))));
 }

@@ -1519,10 +1519,16 @@ names the same problem. Tests: `TestRawName::unsupportedSaysWhatIsWrong`,
 `TestPreviewWindow::rawNameRefusesChecksumsWithAReason`,
 `TestPreviewWindow::flatViewSaysItCannotShowARawName`,
 `TestPreviewWindow::clipboardRefusesARawName` (also asserts the clipboard holds
-no URL afterwards). The drag refusal is a three-line guard in
-`ListerView::startDrag`, the same shape as the clipboard one; the offscreen
-suite does not start a real drag, so it is source-reviewed, and a drop of a
-payload that never exists cannot happen.
+no URL afterwards). The drag refusal is its own production decision,
+`ListerView::refuseDragForRawNames`, which `startDrag` calls before it creates
+a drag: it emits `dragRefused`, `Panel` forwards that to `messageRequested`,
+and the window shows it. Because the decision needs no window system, the real
+test calls exactly that method: `TestPreviewWindow::draggingARawNameIsRefused`
+checks that an ordinary row returns false and stays silent, that a raw row
+returns true, that the emitted sentence, the panel message and the status line
+are exactly "`<name>` has a name that is not valid UTF-8; dragging is not
+supported for it.", and that the clipboard holds no URL. The only part not
+exercised is Qt's own `QDrag::exec` after a name that is allowed to drag.
 
 Sessions were on the old list and work without a change: a session stores the
 selection and the folders by text, and the display form of a raw name is
@@ -1608,9 +1614,9 @@ job, and this note is only here so nobody reads that red mark as a code fault.
 Seventy-three ctest targets, unchanged in number: `RawName` grew from 10 cases
 to 20 (open, copy with its digest, existing destination, no partial destination,
 move, trash, restore by bytes, restore without overwriting, refusal wording),
-and the real-window suite from 11 to 19 (copy, move, undo of both, trash, undo
-of that trash, restore from the trash, clipboard refusal, checksums refusal,
-Flat View note). One old case was edited two slices back:
+and the real-window suite from 11 to 20 (copy, move, undo of both, trash, undo
+of that trash, restore from the trash, clipboard refusal, drag refusal,
+checksums refusal, Flat View note). One old case was edited two slices back:
 `TestListingEdge::namesThatAreNotUtf8StillAppear` asserted the U+FFFD display,
 and now asserts that both rows are present, that they differ, and that each
 row's bytes reach the file on disk. It checks more than before, not less. The
@@ -1621,8 +1627,10 @@ desktop, which the offscreen tests do not have. The test checks what that call
 receives (the exact encoded bytes decode to a path that `stat`s), and the call
 is a one-line `QDesktopServices::openUrl` on that URL. The rename dialog is
 still only source-reviewed, the same limit the older rename cases had. The drag
-refusal is also source-reviewed: the offscreen suite has no real drag, so the
-test covers the clipboard half, which now refuses before the payload exists.
+refusal is now driven by a test through the production decision
+(`ListerView::refuseDragForRawNames`), which needs no window system; only Qt's
+`QDrag::exec` for a name that is allowed to drag is left out, because the
+offscreen platform cannot run it.
 
 `bench_paths` was rerun unchanged on the same trees (`tools/bench_tree.py
 /dev/shm/bench 100000`): backend-warm 611 ms, model-warm-full 994.5 ms,

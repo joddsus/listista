@@ -19,6 +19,16 @@ public:
     explicit ListerView(QWidget *parent = nullptr);
 
     QString currentName() const;
+
+    // The drag-start decision, with no window system involved. A drag payload
+    // is text/uri-list, and a URL cannot carry a name whose bytes are not
+    // valid UTF-8, so such a selection must not start a drag.
+    // True when the drag was refused: `dragRefused` has already carried the
+    // sentence the window shows. False means the drag may start, which is what
+    // `startDrag` does next. The method is public so the real window can be
+    // driven by a test without a mouse or a window system.
+    bool refuseDragForRawNames();
+
     // The lister's view of a folder mode. Miller columns are the panel's
     // stacked body rather than this widget, so they are not accepted here.
     FolderViews::Mode folderViewMode() const;

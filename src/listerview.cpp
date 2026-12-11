@@ -125,21 +125,29 @@ QString ListerView::currentName() const
     return index.isValid() ? index.data(Qt::DisplayRole).toString() : QString();
 }
 
+bool ListerView::refuseDragForRawNames()
+{
+    // Starting the drag anyway would put a URL with replacement characters on
+    // the clipboard and paste a different name, so the selection is checked
+    // before a drag object exists.
+    if (!selectionModel())
+        return false;
+
+    const QModelIndexList rows = selectionModel()->selectedIndexes();
+    for (const QModelIndex &index : rows) {
+        const Entry entry = index.data(DirModel::EntryRole).value<Entry>();
+        if (entry.rawName.isEmpty())
+            continue;
+        emit dragRefused(RawName::unsupported(entry.name, tr("dragging")));
+        return true;
+    }
+    return false;
+}
+
 void ListerView::startDrag(Qt::DropActions supportedActions)
 {
-    // A drag payload is text/uri-list, and a URL cannot carry bytes that are
-    // not valid UTF-8. Starting the drag anyway would paste a different name,
-    // so it is refused here and the window says why.
-    if (selectionModel()) {
-        const QModelIndexList rows = selectionModel()->selectedIndexes();
-        for (const QModelIndex &index : rows) {
-            const Entry entry = index.data(DirModel::EntryRole).value<Entry>();
-            if (entry.rawName.isEmpty())
-                continue;
-            emit dragRefused(RawName::unsupported(entry.name, tr("dragging")));
-            return;
-        }
-    }
+    if (refuseDragForRawNames())
+        return;
     QListView::startDrag(supportedActions);
 }
 

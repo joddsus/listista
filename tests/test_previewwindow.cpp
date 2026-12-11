@@ -148,6 +148,7 @@ private slots:
     void undoOfACopiedRawNameRemovesTheCopy();
     void undoOfAMovedRawNamePutsTheBytesBack();
     void clipboardRefusesARawName();
+    void draggingARawNameIsRefused();
     void trashRestorePutsTheExactBytesBack();
 
 private:
@@ -738,6 +739,56 @@ void TestPreviewWindow::clipboardRefusesARawName()
     const QString message = window.statusBar()->currentMessage();
     QVERIFY2(message.contains(QStringLiteral("not valid UTF-8")), qPrintable(message));
     QVERIFY2(message.contains(QStringLiteral("clipboard")), qPrintable(message));
+    const QMimeData *clipboard = QApplication::clipboard()->mimeData();
+    QVERIFY(!clipboard || !clipboard->hasUrls());
+    window.close();
+#endif
+}
+
+// The drag-start decision is the production one: `startDrag` calls it and
+// returns before a drag object exists. A raw name cancels the drag and the
+// sentence reaches the window's status line through Panel::messageRequested;
+// an ordinary name still drags, and no URL is ever built for the raw one.
+void TestPreviewWindow::draggingARawNameIsRefused()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray raw = RawName::path(QFile::encodeName(sourcePath()),
+                                        QByteArrayLiteral("raw-drag-\xff.txt"));
+    if (!makeRawFile(raw, QByteArrayLiteral("drag")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("plain.txt")),
+                      QByteArrayLiteral("plain")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+
+    QSignalSpy refused(panel->view(), &ListerView::dragRefused);
+    QSignalSpy message(panel, &Panel::messageRequested);
+
+    // An ordinary name is allowed to start a drag, and says nothing.
+    selectRow(panel, rowOf(panel, QStringLiteral("plain.txt")));
+    QVERIFY(!panel->view()->refuseDragForRawNames());
+    QCOMPARE(refused.count(), 0);
+    QCOMPARE(message.count(), 0);
+
+    // The raw name cancels the drag before any payload exists.
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-drag-\\xFF.txt")));
+    QVERIFY(panel->view()->refuseDragForRawNames());
+    QCOMPARE(refused.count(), 1);
+    QCOMPARE(message.count(), 1);
+
+    // The exact sentence, out of the one place that writes it.
+    const QString expected = QStringLiteral(
+        "raw-drag-\\xFF.txt has a name that is not valid UTF-8; dragging is not "
+        "supported for it.");
+    QCOMPARE(refused.first().first().toString(), expected);
+    QCOMPARE(message.first().first().toString(), expected);
+    QCOMPARE(window.statusBar()->currentMessage(), expected);
+
+    // The decision never built a URL, so nothing reached the clipboard.
     const QMimeData *clipboard = QApplication::clipboard()->mimeData();
     QVERIFY(!clipboard || !clipboard->hasUrls());
     window.close();

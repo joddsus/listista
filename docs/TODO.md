@@ -1594,4 +1594,10 @@ macOS job failed on `TestRawName::displayLeavesOrdinaryNamesUnchanged` on the
 first full run of this change, and the fix is the next commit. The test is the
 same definition of "lost" the code now uses: bytes that are not valid UTF-8 under a UTF-8 locale, and the round trip
 only under another locale. The check also became 3–4× cheaper than the encode
-it replaced.
+it replaced. `TestRawName::displayLeavesOrdinaryNamesUnchanged` pins that
+definition whenever the system codec is UTF-8, which is the macOS case.
+
+The macOS job for the fix itself was cancelled by the runner queue, twice,
+before it ran a step, so that job has no log. Linux, FreeBSD and Windows ran
+the same change green. The macOS failure above is the one case the fix targets,
+and the pinned definition is the one that failed.

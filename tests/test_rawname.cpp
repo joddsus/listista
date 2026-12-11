@@ -105,6 +105,15 @@ void TestRawName::displayLeavesOrdinaryNamesUnchanged()
     const QByteArray backslash = QByteArrayLiteral("a\\b.txt");
     QVERIFY(!RawName::isLossy(backslash));
     QCOMPARE(RawName::display(backslash), QStringLiteral("a\\b.txt"));
+
+    // The definition the macOS failure was about: while the system codec is
+    // UTF-8, a name is lost only if its bytes are not valid UTF-8. Whatever
+    // bytes the platform would write for a composed accent, these are valid, so
+    // the name is never escaped.
+    if (RawName::localeIsUtf8()) {
+        QVERIFY(RawName::isValidUtf8(unicode));
+        QVERIFY(!RawName::isLossy(unicode));
+    }
 #endif
 }
 

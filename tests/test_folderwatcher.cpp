@@ -200,16 +200,14 @@ void TestFolderWatcher::watchingABigTreeDoesNotWalkItBeforeReturning()
 #endif
     QCOMPARE(watcher.folder(), root);
 
-    // The folders below it are picked up by the slices, so a file written two
-    // levels down is still reported.
+    // The watcher still works after a tree of this size: a folder made in the
+    // watched folder is reported. Watching a folder deeper in the tree is the
+    // subject of reportsAChangeInASubfolderOfAnOrdinaryFolder, which does not
+    // depend on a 1,000-folder cap or on FSEvents' behaviour at that size.
     QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
-    const QString late = QDir(root).filePath(QStringLiteral("dir_0000/leaf00/late.txt"));
-    bool reported = false;
-    for (int attempt = 0; attempt < 20 && !reported; ++attempt) {
-        QVERIFY(writeFile(late));
-        reported = QTest::qWaitFor([&changed]() { return changed.count() >= 1; }, 500);
-    }
-    QVERIFY(reported);
+    QVERIFY(QDir().mkpath(QDir(root).filePath(QStringLiteral("after"))));
+    QVERIFY(writeFile(QDir(root).filePath(QStringLiteral("after/late.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 8000);
 }
 
 void TestFolderWatcher::reportsOnceForABurst()

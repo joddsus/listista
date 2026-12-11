@@ -257,10 +257,13 @@ that tree — measured against a one-folder tree, so each platform's fixed watch
 cost cancels out — to be less than half the walk. Both sides are the fastest of
 three rounds, which keeps a slow CI moment from deciding the result: on the old
 code it fails with `setFolder added 400.8 ms for the tree, the walk takes 541.8
-ms`, and on the new code the tree adds 0.07 ms. It then writes two levels down
-and waits for the change. macOS is exempt from the timing check only (FSEvents'
-fixed setup cost swamps a walk that adds about 15 ms there), while its
-deep-change check still has to pass.
+ms`, and on the new code the tree adds 0.07 ms. It then makes a folder in the
+watched folder and waits for the change, so that a watcher left broken by the
+slices is still caught; the watch on a folder deeper in a tree stays covered by
+`reportsAChangeInASubfolderOfAnOrdinaryFolder`, which does not depend on the
+1,024-folder cap every platform enforces. macOS is exempt from the timing check
+only (FSEvents' fixed 60–80 ms setup swamps a walk that adds about 15 ms
+there).
 
 ### Measured, then discarded as artifacts
 

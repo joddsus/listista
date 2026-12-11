@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 
+#include "entry.h"
 #include "fileops.h"
 #include "golocations.h"
 #include "filetask.h"
@@ -136,6 +137,13 @@ private:
     void clipboardCopy(bool cut);
     void clipboardPaste();
     void copyToOtherPanel(bool moveFiles);
+    // Copies or moves entries whose names have no QString form into a local
+    // folder, on the task worker, with the byte copy and its verified digest.
+    // The copy command and the clipboard paste both call exactly this, so the
+    // two cannot drift apart. `doneText` takes the item count in `%1`.
+    void startRawTransfer(const QVector<Entry> &entries, const QByteArray &sourceDir,
+                          const QByteArray &targetDir, bool moveFiles, const QString &title,
+                          const QString &doneText);
     // True, with the reason in the status line, when the selection holds a
     // name that has no QString form and this command cannot take its bytes.
     bool refuseRawSelection(const QString &operation);

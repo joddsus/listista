@@ -897,26 +897,48 @@ void MainWindow::clipboardCopy(bool cut)
         return;
     }
 
-    // A URL cannot hold the bytes of a name that is not valid UTF-8. Copying
-    // one to the clipboard would paste a different name, so the copy is
-    // refused before anything is put on the clipboard.
+    QVector<Entry> rawEntries;
     for (const Entry &entry : panel->selectedEntries()) {
-        if (entry.rawName.isEmpty())
-            continue;
-        statusBar()->showMessage(
-            RawName::unsupported(entry.name, cut ? tr("cutting") : tr("the clipboard")), 6000);
-        return;
+        if (!entry.rawName.isEmpty())
+            rawEntries.append(entry);
     }
 
     QMimeData *mime = new QMimeData();
     QList<QUrl> urls;
     for (const QString &uri : uris) {
+        // A name with no URL form travels in the byte payload below, never as
+        // a URL with replacement characters in it.
+        bool raw = false;
+        for (const Entry &entry : rawEntries) {
+            if (entry.name == vfsLeafName(uri)) {
+                raw = true;
+                break;
+            }
+        }
+        if (raw)
+            continue;
+
         if (Vfs::isLocal(uri))
             urls.append(QUrl::fromLocalFile(Vfs::localPathOf(uri)));
         else
             urls.append(QUrl(uri));
     }
-    mime->setUrls(urls);
+    if (!urls.isEmpty())
+        mime->setUrls(urls);
+
+    // The bytes a URL cannot carry: the source folder, then one name per line,
+    // each percent-encoded. A paste decodes them and calls the same RawName
+    // copy the copy command uses, so there is one path, not two.
+    if (!rawEntries.isEmpty() && Vfs::isLocal(panel->uri())) {
+        QByteArray payload
+            = RawName::encodePath(QFile::encodeName(Vfs::localPathOf(panel->uri())));
+        payload += '\n';
+        for (const Entry &entry : rawEntries) {
+            payload += RawName::encodePath(entry.rawName);
+            payload += '\n';
+        }
+        mime->setData(QStringLiteral("application/x-listista-raw-names"), payload);
+    }
 
     // Mark a cut inside the clipboard data itself instead of in a window flag:
     // pasting something copied in another application must never become a
@@ -934,7 +956,9 @@ void MainWindow::clipboardCopy(bool cut)
 void MainWindow::clipboardPaste()
 {
     const QMimeData *mime = QApplication::clipboard()->mimeData();
-    if (!mime || !mime->hasUrls()) {
+    const bool hasRawPayload
+        = mime && mime->hasFormat(QStringLiteral("application/x-listista-raw-names"));
+    if (!mime || (!mime->hasUrls() && !hasRawPayload)) {
         statusBar()->showMessage(tr("The clipboard has no files."), 4000);
         return;
     }
@@ -942,6 +966,54 @@ void MainWindow::clipboardPaste()
     const bool cut = !m_cutToken.isEmpty()
         && mime->hasFormat(QStringLiteral("application/x-listista-cut"))
         && mime->data(QStringLiteral("application/x-listista-cut")) == m_cutToken.toUtf8();
+
+    Panel *panel = activePanel();
+
+    // The byte payload: the source folder first, then one name per line.
+    QVector<Entry> rawEntries;
+    QByteArray rawSourceDir;
+    if (hasRawPayload) {
+        const QList<QByteArray> lines
+            = mime->data(QStringLiteral("application/x-listista-raw-names")).split('\n');
+        for (const QByteArray &line : lines) {
+            if (line.isEmpty())
+                continue;
+            if (rawSourceDir.isEmpty()) {
+                rawSourceDir = RawName::decodePath(line);
+                continue;
+            }
+            Entry entry;
+            entry.rawName = RawName::decodePath(line);
+            entry.name = RawName::display(entry.rawName);
+            rawEntries.append(entry);
+        }
+        if (rawSourceDir.isEmpty() || rawEntries.isEmpty()) {
+            statusBar()->showMessage(tr("The clipboard has no files."), 4000);
+            return;
+        }
+    }
+
+    if (!rawEntries.isEmpty()) {
+        if (!Vfs::isLocal(panel->uri())) {
+            statusBar()->showMessage(
+                RawName::unsupported(
+                    rawEntries.first().name,
+                    tr("pasting into a location that is not a local folder")),
+                6000);
+            return;
+        }
+        if (!Vfs::writableLocation(panel->uri())) {
+            statusBar()->showMessage(DirModel::refusalMessage(panel->uri()), 6000);
+            return;
+        }
+
+        const QByteArray targetDir = QFile::encodeName(Vfs::localPathOf(panel->uri()));
+        const QString title = cut ? tr("Moving %1 into %2") : tr("Pasting %1 into %2");
+        startRawTransfer(rawEntries, rawSourceDir, targetDir, cut,
+                         title.arg(itemCount(int(rawEntries.size())),
+                                   Panel::displayFor(panel->uri())),
+                         cut ? tr("Moved %1 item(s).") : tr("Pasted %1 item(s)."));
+    }
 
     QVector<FileOps::CopyItem> items;
     for (const QUrl &url : mime->urls()) {
@@ -960,7 +1032,8 @@ void MainWindow::clipboardPaste()
         items.append(item);
     }
 
-    runTransfer(items, activePanel()->uri(), cut);
+    if (!items.isEmpty())
+        runTransfer(items, panel->uri(), cut);
 }
 
 void MainWindow::viewFiles(bool edit)
@@ -4862,48 +4935,8 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
                                         Panel::displayFor(to->uri()))
             : tr("Copying %1 to %2").arg(itemCount(int(rawEntries.size())),
                                         Panel::displayFor(to->uri()));
-
-        // The journal keeps the byte paths and the verified digest of each
-        // file, so Undo can remove the copy or move it back by the same bytes.
-        auto record = std::make_shared<UndoStack::Entry>();
-        record->type = moveFiles ? UndoStack::OpType::Move : UndoStack::OpType::Copy;
-        startTask(title, [rawEntries, sourceDir, targetDir, moveFiles,
-                          record](FileOps::Progress &progress, QString *error) {
-            QStringList failed;
-            for (const Entry &entry : rawEntries) {
-                if (progress.current)
-                    progress.current(entry.name);
-                const QByteArray source = RawName::path(sourceDir, entry.rawName);
-                const QByteArray destination = RawName::path(targetDir, entry.rawName);
-                QString rawError;
-                QByteArray digest;
-                const bool ok = moveFiles
-                    ? RawName::moveEntry(source, destination, progress, &rawError, &digest)
-                    : RawName::copyEntry(source, destination, progress, &rawError, &digest);
-                if (ok) {
-                    record->rawSources.append(source);
-                    record->rawDestinations.append(destination);
-                    record->rawFingerprints.append(digest);
-                    continue;
-                }
-                failed.append(entry.name);
-                if (error)
-                    *error = rawError;
-            }
-            return failed;
-        }, QString(), [this, record, moveFiles](const TaskOutcome &outcome) {
-            if (outcome.cancelled || !outcome.failed.isEmpty() || !outcome.error.isEmpty())
-                return;
-            if (!record->rawDestinations.isEmpty())
-                m_undoStack.push(*record);
-            statusBar()->showMessage(
-                moveFiles
-                    ? tr("Moved %1 item(s).").arg(itemCount(int(record->rawDestinations.size())))
-                    : tr("Copied %1 item(s).")
-                          .arg(itemCount(int(record->rawDestinations.size()))),
-                6000);
-            refreshBoth();
-        });
+        startRawTransfer(rawEntries, sourceDir, targetDir, moveFiles, title,
+                         moveFiles ? tr("Moved %1 item(s).") : tr("Copied %1 item(s)."));
 
         if (!items.isEmpty())
             runTransfer(items, to->uri(), moveFiles);
@@ -4911,6 +4944,59 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
     }
 
     runTransfer(items, to->uri(), moveFiles);
+}
+
+void MainWindow::startRawTransfer(const QVector<Entry> &entries, const QByteArray &sourceDir,
+                                  const QByteArray &targetDir, bool moveFiles,
+                                  const QString &title, const QString &doneText)
+{
+    // The journal keeps the byte paths and the verified digest of each file,
+    // so Undo can remove the copy or move it back by the same bytes.
+    auto record = std::make_shared<UndoStack::Entry>();
+    record->type = moveFiles ? UndoStack::OpType::Move : UndoStack::OpType::Copy;
+
+    startTask(title, [this, entries, sourceDir, targetDir, moveFiles,
+                      record](FileOps::Progress &progress, QString *error) {
+        QStringList failed;
+        for (const Entry &entry : entries) {
+            if (progress.current)
+                progress.current(entry.name);
+            const QByteArray source = RawName::path(sourceDir, entry.rawName);
+            const QByteArray destination = RawName::path(targetDir, entry.rawName);
+
+            // A destination that will not take the bytes is refused before any
+            // data moves, with the sentence every other refusal uses.
+            if (!RawName::destinationAcceptsName(targetDir, entry.rawName)) {
+                failed.append(entry.name);
+                if (error)
+                    *error = RawName::unsupported(entry.name, tr("copying to this folder"));
+                continue;
+            }
+
+            QString rawError;
+            QByteArray digest;
+            const bool ok = moveFiles
+                ? RawName::moveEntry(source, destination, progress, &rawError, &digest)
+                : RawName::copyEntry(source, destination, progress, &rawError, &digest);
+            if (ok) {
+                record->rawSources.append(source);
+                record->rawDestinations.append(destination);
+                record->rawFingerprints.append(digest);
+                continue;
+            }
+            failed.append(entry.name);
+            if (error)
+                *error = rawError;
+        }
+        return failed;
+    }, QString(), [this, record, doneText](const TaskOutcome &outcome) {
+        if (outcome.cancelled || !outcome.failed.isEmpty() || !outcome.error.isEmpty())
+            return;
+        if (!record->rawDestinations.isEmpty())
+            m_undoStack.push(*record);
+        statusBar()->showMessage(doneText.arg(itemCount(int(record->rawDestinations.size()))), 6000);
+        refreshBoth();
+    });
 }
 
 bool MainWindow::refuseRawSelection(const QString &operation)

@@ -683,6 +683,37 @@ inline bool exists(const QByteArray &path)
     return detail::existsBytes(path);
 }
 
+// Percent-encoded bytes, for a clipboard payload that has to carry a name no
+// URL can. `decodePath` is the inverse.
+inline QByteArray encodePath(const QByteArray &path)
+{
+    return detail::percentEncodedPath(path);
+}
+
+inline QByteArray decodePath(const QByteArray &encoded)
+{
+    return QByteArray::fromPercentEncoding(encoded);
+}
+
+// True when `dir` will take `name` exactly. It creates and removes a private
+// file with those bytes, so a copy to a filesystem that rejects the name fails
+// before any data moves. An existing entry counts as acceptable: the copy then
+// refuses with its own "already exists" message, which is the truthful one.
+inline bool destinationAcceptsName(const QByteArray &dir, const QByteArray &name)
+{
+    if (name.isEmpty() || name.contains('/') || name == QByteArrayLiteral(".")
+        || name == QByteArrayLiteral(".."))
+        return false;
+
+    const QByteArray probe = path(dir, name);
+    const int descriptor = ::open(probe.constData(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (descriptor < 0)
+        return errno == EEXIST;
+    ::close(descriptor);
+    ::unlink(probe.constData());
+    return true;
+}
+
 // The verified SHA-256 of one regular file, empty for a folder or a link.
 inline QByteArray fileDigest(const QByteArray &path)
 {
@@ -956,6 +987,23 @@ inline QByteArray fileDigest(const QByteArray &path)
 {
     Q_UNUSED(path)
     return QByteArray();
+}
+
+inline QByteArray encodePath(const QByteArray &path)
+{
+    return path;
+}
+
+inline QByteArray decodePath(const QByteArray &encoded)
+{
+    return encoded;
+}
+
+inline bool destinationAcceptsName(const QByteArray &dir, const QByteArray &name)
+{
+    Q_UNUSED(dir)
+    Q_UNUSED(name)
+    return false;
 }
 
 inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString *error,

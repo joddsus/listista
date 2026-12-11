@@ -144,10 +144,12 @@ private slots:
     void copyingARawNameKeepsItsBytes();
     void trashingARawNameMovesItOutOfTheFolder();
     void rawNameRefusesChecksumsWithAReason();
+    void rawNameRefusesBatchRenameAndProperties();
     void flatViewSaysItCannotShowARawName();
     void undoOfACopiedRawNameRemovesTheCopy();
     void undoOfAMovedRawNamePutsTheBytesBack();
-    void clipboardRefusesARawName();
+    void clipboardCopyAndPasteKeepARawName();
+    void clipboardCopyAndPasteKeepAnOrdinaryName();
     void draggingARawNameIsRefused();
     void trashRestorePutsTheExactBytesBack();
 
@@ -632,6 +634,36 @@ void TestPreviewWindow::rawNameRefusesChecksumsWithAReason()
 #endif
 }
 
+// The two commands that reach their guard before any dialog opens, so the
+// exact sentence can be read off the status line.
+void TestPreviewWindow::rawNameRefusesBatchRenameAndProperties()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
+                                           QByteArrayLiteral("raw-command-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("commands")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-command-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.renameBatch"));
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("raw-command-\\xFF.txt has a name that is not valid UTF-8; batch "
+                            "rename is not supported for it."));
+
+    runCommand(QStringLiteral("file.properties"));
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("raw-command-\\xFF.txt has a name that is not valid UTF-8; "
+                            "properties is not supported for it."));
+    window.close();
+#endif
+}
+
 void TestPreviewWindow::flatViewSaysItCannotShowARawName()
 {
 #if !defined(Q_OS_UNIX)
@@ -718,31 +750,75 @@ void TestPreviewWindow::undoOfAMovedRawNamePutsTheBytesBack()
 #endif
 }
 
-// A URL cannot carry those bytes, so the clipboard refuses before it holds a
-// name that would paste as a different file.
-void TestPreviewWindow::clipboardRefusesARawName()
+// Copy and paste carry a name no URL can: the clipboard holds a byte payload,
+// and the paste runs the same RawName copy the copy command uses, so the name
+// and the content arrive exactly.
+void TestPreviewWindow::clipboardCopyAndPasteKeepARawName()
 {
 #if !defined(Q_OS_UNIX)
     QSKIP("Windows has no byte-only file names");
 #else
-    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
-                                           QByteArrayLiteral("raw-clip-\xff.txt"));
-    if (!makeRawFile(source, QByteArrayLiteral("clip")))
+    const QByteArray name = QByteArrayLiteral("raw-paste-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("clipboard bytes")))
         QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *source_panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(source_panel->model()->rowCount(), 1, 5000);
+    selectRow(source_panel, rowOf(source_panel, QStringLiteral("raw-paste-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.clipboardCopy"));
+    QVERIFY2(!window.statusBar()->currentMessage().contains(QStringLiteral("not valid UTF-8")),
+             qPrintable(window.statusBar()->currentMessage()));
+
+    const QMimeData *mime = QApplication::clipboard()->mimeData();
+    QVERIFY(mime);
+    QVERIFY(mime->hasFormat(QStringLiteral("application/x-listista-raw-names")));
+    QVERIFY2(mime->data(QStringLiteral("application/x-listista-raw-names")).contains("%FF"),
+             "the payload did not keep the name bytes");
+
+    window.setActivePanel(window.destPanel());
+    runCommand(QStringLiteral("file.clipboardPaste"));
+
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("clipboard bytes"));
+    QVERIFY2(!window.statusBar()->currentMessage().contains(QStringLiteral("not valid UTF-8")),
+             qPrintable(window.statusBar()->currentMessage()));
+
+    // A copy left the source where it was.
+    QVERIFY(::access(source.constData(), F_OK) == 0);
+    window.close();
+#endif
+}
+
+// The ordinary case still goes through the URL path, unchanged.
+void TestPreviewWindow::clipboardCopyAndPasteKeepAnOrdinaryName()
+{
+    QVERIFY(writeFile(QDir(sourcePath()).filePath(QStringLiteral("plain-clip.txt")),
+                      QByteArrayLiteral("plain clipboard bytes")));
 
     MainWindow window{QString()};
     Panel *panel = window.sourcePanel();
     QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
-    selectRow(panel, rowOf(panel, QStringLiteral("raw-clip-\\xFF.txt")));
+    selectRow(panel, rowOf(panel, QStringLiteral("plain-clip.txt")));
 
     runCommand(QStringLiteral("file.clipboardCopy"));
-    const QString message = window.statusBar()->currentMessage();
-    QVERIFY2(message.contains(QStringLiteral("not valid UTF-8")), qPrintable(message));
-    QVERIFY2(message.contains(QStringLiteral("clipboard")), qPrintable(message));
-    const QMimeData *clipboard = QApplication::clipboard()->mimeData();
-    QVERIFY(!clipboard || !clipboard->hasUrls());
+    const QMimeData *mime = QApplication::clipboard()->mimeData();
+    QVERIFY(mime);
+    QVERIFY(mime->hasUrls());
+
+    window.setActivePanel(window.destPanel());
+    runCommand(QStringLiteral("file.clipboardPaste"));
+
+    const QString destination = QDir(destPath()).filePath(QStringLiteral("plain-clip.txt"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(destination), 10000);
+    QFile copied(destination);
+    QVERIFY(copied.open(QIODevice::ReadOnly));
+    QCOMPARE(copied.readAll(), QByteArrayLiteral("plain clipboard bytes"));
+    copied.close();
     window.close();
-#endif
 }
 
 // The drag-start decision is the production one: `startDrag` calls it and
@@ -764,6 +840,10 @@ void TestPreviewWindow::draggingARawNameIsRefused()
     MainWindow window{QString()};
     Panel *panel = window.sourcePanel();
     QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 5000);
+
+    // Nothing an earlier case left on the clipboard may look like a payload
+    // this decision built.
+    QApplication::clipboard()->clear();
 
     QSignalSpy refused(panel->view(), &ListerView::dragRefused);
     QSignalSpy message(panel, &Panel::messageRequested);

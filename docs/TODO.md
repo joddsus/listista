@@ -1491,7 +1491,7 @@ Closed now, all by bytes:
 | Preview | said "This entry is gone" for a file that was there | says the name is not valid UTF-8, so the preview cannot read it | `TestPreviewWindow::undecodableNamesAreShownApartAndExplained` (through the real `MainWindow`) |
 | Open | handed a lossy path to the desktop, so nothing opened | the URL carries the path percent-encoded, byte for byte, and the desktop decodes the same bytes before it runs the opener; a raw-named folder also goes to the desktop, because the app cannot enter it | `TestRawName::openUrlCarriesTheExactBytes` asserts the encoded `%FF`, decodes the URL the way a handler does, and stats the result |
 | Copy and move | failed to find the source | `RawName::copyEntry` and `moveEntry` take the bytes at both ends. A file is staged as a private `O_EXCL` sibling, hashed while it is copied, `fsync`ed, read back through the same descriptor and compared by SHA-256, given the source's mode and timestamps, and only then renamed into place with a no-replace check and a parent-directory `fsync`; a folder is walked with raw reads and a failure removes what the copy created; a symlink is copied as a link. A move removes the original only after that verified publish | `TestRawName::copyKeepsTheBytesAndTheContent` (700 KiB, destination name and content), `copyRefusesAnExistingDestination`, `copyLeavesNothingBehindWhenItCannotFinish`, `moveRemovesTheSourceOnlyAfterTheCopy`; `TestPreviewWindow::copyingARawNameKeepsItsBytes` drives `file.copy` through the real window |
-| Copy and paste | the clipboard refused, so such a file could not be copied to the other panel the way every other file can | the copy puts a private byte payload on the clipboard beside the ordinary URLs: the source folder, then one percent-encoded name per line. The paste decodes it and calls `MainWindow::startRawTransfer`, the same worker the copy command uses (staged sibling, hash read-back, fsync, undo record), so there is one copy path. A folder whose filesystem will not take the bytes is refused before any data moves, with the shared sentence | `TestPreviewWindow::clipboardCopyAndPasteKeepARawName` (real window: the payload holds `%FF`, the pasted name and content are byte-identical, no refusal message) and `clipboardCopyAndPasteKeepAnOrdinaryName` |
+| Copy and paste | the clipboard refused, so such a file could not be copied to the other panel the way every other file can | the copy puts a private byte payload on the clipboard beside the ordinary URLs: the source folder, then one percent-encoded name per line. The paste decodes it and calls `MainWindow::startRawTransfer`, the same worker the copy command uses (staged sibling, hash read-back, fsync, undo record), so there is one copy path. A cut sets the same cut token the ordinary path uses, so a cut paste is a verified move, and Undo moves the bytes back. A folder whose filesystem will not take the bytes is refused before any data moves, with the shared sentence | `TestPreviewWindow::clipboardCopyAndPasteKeepARawName` (real window: the payload holds `%FF`, the pasted name and content are byte-identical, no refusal message), `clipboardCopyAndPasteKeepAnOrdinaryName` (the URL path is unchanged), `clipboardCutAndPasteMoveARawNameWithUndo` (the source leaves, then Undo puts the exact bytes back), `damagedRawPayloadPastesNothing`, `pastingIntoTheSourceFolderLeavesItAlone` |
 | Undo of a copy or move | pushed no record, so Undo reversed the operation before it — silence, not a refusal | the journal entry carries the byte paths and the SHA-256 the copy verified. Undo of a copy removes the destination only if it still hashes to that digest; Undo of a move moves it back with the same verified copy, and refuses if the entry changed | `TestPreviewWindow::undoOfACopiedRawNameRemovesTheCopy`, `undoOfAMovedRawNamePutsTheBytesBack` (real window, exact bytes and content after the action); `TestRawName::copyReportsTheDigestItVerified` |
 | Undo of a trash, and Restore from the trash | the record's `Path=` was read as text, so a restore would create a second file with replacement characters in its name | `FileOps::restoreFromTrash` reads `Path=` as bytes; when they are not valid UTF-8 it calls `RawName::restoreFromTrash`, which makes the folders, never replaces an existing name (`name (2)`), moves with the verified copy and removes the record. Undo of a trash is that same restore | `TestRawName::restorePutsTheExactBytesBack`, `restoreNeverOverwritesAnExistingName`; `TestPreviewWindow::trashRestorePutsTheExactBytesBack` (the path the Restore command takes), and the undo step inside `TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder` |
 | Trash | the name could not be trashed at all, and Delete offered to remove it for good | `RawName::trash` puts the bytes in the same freedesktop trash folder (`rename` when it is the same filesystem, a verified copy when it is not) and writes `info/<name>.trashinfo` with the original path percent-encoded, so the record keeps every byte; if the record cannot be written the file goes back | `TestRawName::trashMovesTheEntryAndRecordsWhereItCameFrom` (reads the stored bytes and decodes `Path=` back to the source); `TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder` drives `file.trash` through the real window |
@@ -1515,10 +1515,12 @@ Now refused, with the reason, instead of "missing file":
 | Redo of an undone copy or move | the same sentence with "redo": the record holds bytes, not the text paths a repeat would need |
 
 The sentence comes from one place, `RawName::unsupported`, so every command
-names the same problem. Tests: `TestRawName::unsupportedSaysWhatIsWrong`,
-`TestPreviewWindow::rawNameRefusesChecksumsWithAReason`,
-`TestPreviewWindow::flatViewSaysItCannotShowARawName`. The drag refusal is its
-own production decision,
+names the same problem. Every refusal above is asserted word for word through
+the real window: `TestPreviewWindow::rawNameRefusesBatchRenameAndProperties`
+(batch rename and properties), `rawNameRefusesChecksumsWithAReason` (checksums),
+`flatViewSaysItCannotShowARawName` (its own sentence, not the shared one), and
+`TestRawName::unsupportedSaysWhatIsWrong` (the shared sentence itself). The
+drag refusal is its own production decision,
 `ListerView::refuseDragForRawNames`, which `startDrag` calls before it creates
 a drag: it emits `dragRefused`, `Panel` forwards that to `messageRequested`,
 and the window shows it. Because the decision needs no window system, the real
@@ -1528,6 +1530,20 @@ returns true, that the emitted sentence, the panel message and the status line
 are exactly "`<name>` has a name that is not valid UTF-8; dragging is not
 supported for it.", and that the clipboard holds no URL. The only part not
 exercised is Qt's own `QDrag::exec` after a name that is allowed to drag.
+
+Two refusals belong to the payload rather than to a command. A payload that is
+not one this window wrote is dropped before any task starts, so nothing is
+created, probed or replaced: a folder line and no names, a name with a NUL
+inside, or a name with a separator all show "The clipboard data is damaged;
+nothing was pasted." The names are checked with `RawName::isPlainName`, the same
+rule `destinationAcceptsName` uses. Copy then paste inside the same folder is a
+no-op that says "The items are already in this folder." instead of starting a
+job that would fail on itself, for a copy and for a cut alike. Tests:
+`TestPreviewWindow::damagedRawPayloadPastesNothing`,
+`TestPreviewWindow::pastingIntoTheSourceFolderLeavesItAlone`,
+`TestRawName::plainNameIsOneLeafAndNothingElse`,
+`TestRawName::clipboardPayloadRoundTripsEveryByte` (a `%` and a byte that is not
+UTF-8 survive the round trip, and a line break cannot split a line).
 
 Sessions were on the old list and work without a change: a session stores the
 selection and the folders by text, and the display form of a raw name is
@@ -1561,17 +1577,21 @@ destinations that are not local:
    drag still refuses, because `text/uri-list` is what other applications
    understand and this payload is ours. Route a byte-aware drop through
    `MainWindow::startRawTransfer`, the way the paste now does. About 1–2 days.
-2. **FileOps for a non-local destination.** Copying a raw name to an archive, a
+2. **A conflict choice for a raw transfer.** An existing destination is refused
+   with "already exists". An ordinary file asks Replace, Skip or Keep Both,
+   and a paste into the same folder can make a `name (2)` copy. The raw path
+   needs the same question. About 1 day.
+3. **FileOps for a non-local destination.** Copying a raw name to an archive, a
    server or a device needs the remote helper to accept a byte leaf name. Today
    that destination is refused with the shared sentence. About 3–4 days.
-3. **The text that outlives the action.** The recovery bin (a permanent delete)
+4. **The text that outlives the action.** The recovery bin (a permanent delete)
    and the rename journal still store text, so neither can be undone for such a
    name. They need the same serialised byte form the copy journal now holds in
    memory. About 1–2 days.
-4. **Tests.** A case for each newly reachable path. About 1 day.
+5. **Tests.** A case for each newly reachable path. About 1 day.
 
-Total: about one week for one person, down from the 1–2 weeks of the previous
-slice and the 2–3 weeks before that. What is left is the remote destinations
+Total: about one week to ten days for one person, down from the 1–2 weeks of the
+previous slice and the 2–3 weeks before that. What is left is the remote destinations
 and the two journals that still store text, not the local copy or its undo. The
 cost counts were taken on this tree:
 
@@ -1611,12 +1631,13 @@ the next push was the rerun; the build and test steps are what decide a Windows
 job, and this note is only here so nobody reads that red mark as a code fault.
 
 Seventy-three ctest targets, unchanged in number: `RawName` grew from 10 cases
-to 20 (open, copy with its digest, existing destination, no partial destination,
+to 22 (open, copy with its digest, existing destination, no partial destination,
 move, trash, restore by bytes, restore without overwriting, refusal wording),
-and the real-window suite from 11 to 22 (copy, move, undo of both, trash, undo
+and the real-window suite from 11 to 25 (copy, move, undo of both, trash, undo
 of that trash, restore from the trash, copy/paste of a raw name and of an
-ordinary one, drag refusal, batch-rename and properties refusals, checksums
-refusal, Flat View note). One old case was edited two slices back:
+ordinary one, cut/paste with undo, a damaged payload, a paste into the same
+folder, drag refusal, batch-rename and properties refusals, checksums refusal,
+Flat View note). One old case was edited two slices back:
 `TestListingEdge::namesThatAreNotUtf8StillAppear` asserted the U+FFFD display,
 and now asserts that both rows are present, that they differ, and that each
 row's bytes reach the file on disk. It checks more than before, not less. The

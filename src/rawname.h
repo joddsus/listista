@@ -695,14 +695,23 @@ inline QByteArray decodePath(const QByteArray &encoded)
     return QByteArray::fromPercentEncoding(encoded);
 }
 
+// True when `name` is one leaf that a path can carry exactly: not empty, no
+// separator, no NUL, and not a dot entry. A name from the clipboard payload is
+// checked with this before any task starts, so a damaged payload cannot make
+// the copy touch a name other than the one the payload wrote.
+inline bool isPlainName(const QByteArray &name)
+{
+    return !name.isEmpty() && name != QByteArrayLiteral(".") && name != QByteArrayLiteral("..")
+        && !name.contains('/') && !name.contains('\0');
+}
+
 // True when `dir` will take `name` exactly. It creates and removes a private
 // file with those bytes, so a copy to a filesystem that rejects the name fails
 // before any data moves. An existing entry counts as acceptable: the copy then
 // refuses with its own "already exists" message, which is the truthful one.
 inline bool destinationAcceptsName(const QByteArray &dir, const QByteArray &name)
 {
-    if (name.isEmpty() || name.contains('/') || name == QByteArrayLiteral(".")
-        || name == QByteArrayLiteral(".."))
+    if (!isPlainName(name))
         return false;
 
     const QByteArray probe = path(dir, name);
@@ -997,6 +1006,14 @@ inline QByteArray encodePath(const QByteArray &path)
 inline QByteArray decodePath(const QByteArray &encoded)
 {
     return encoded;
+}
+
+// The same leaf check the Unix build uses; no name here can be a byte-only one,
+// so the payload path never reaches it, but the rule must compile everywhere.
+inline bool isPlainName(const QByteArray &name)
+{
+    return !name.isEmpty() && name != QByteArrayLiteral(".") && name != QByteArrayLiteral("..")
+        && !name.contains('/') && !name.contains('\0');
 }
 
 inline bool destinationAcceptsName(const QByteArray &dir, const QByteArray &name)

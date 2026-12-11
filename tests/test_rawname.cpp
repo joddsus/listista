@@ -151,6 +151,8 @@ private slots:
     void restoreNeverOverwritesAnExistingName();
     void copyReportsTheDigestItVerified();
     void unsupportedSaysWhatIsWrong();
+    void plainNameIsOneLeafAndNothingElse();
+    void clipboardPayloadRoundTripsEveryByte();
 };
 
 void TestRawName::displayLeavesOrdinaryNamesUnchanged()
@@ -693,10 +695,56 @@ void TestRawName::copyReportsTheDigestItVerified()
 
 void TestRawName::unsupportedSaysWhatIsWrong()
 {
-    const QString message
-        = RawName::unsupported(QStringLiteral("bad-\xff.txt"), QStringLiteral("checksums"));
-    QVERIFY2(message.contains(QStringLiteral("not valid UTF-8")), qPrintable(message));
-    QVERIFY2(message.contains(QStringLiteral("checksums")), qPrintable(message));
+    QCOMPARE(RawName::unsupported(QStringLiteral("bad-\xff.txt"), QStringLiteral("checksums")),
+             QStringLiteral("bad-\xff.txt has a name that is not valid UTF-8; checksums is not "
+                            "supported for it."));
+}
+
+// What a clipboard payload may name: one leaf with no separator and no NUL, so
+// a decoded name cannot reach another folder or stop at a different byte.
+void TestRawName::plainNameIsOneLeafAndNothingElse()
+{
+    QVERIFY(RawName::isPlainName(QByteArrayLiteral("ordinary.txt")));
+    QVERIFY(RawName::isPlainName(QByteArrayLiteral("raw-\xff.txt")));
+    QVERIFY(RawName::isPlainName(QByteArrayLiteral("...")));
+    QVERIFY(!RawName::isPlainName(QByteArray()));
+    QVERIFY(!RawName::isPlainName(QByteArrayLiteral(".")));
+    QVERIFY(!RawName::isPlainName(QByteArrayLiteral("..")));
+    QVERIFY(!RawName::isPlainName(QByteArrayLiteral("a/b")));
+    QVERIFY(!RawName::isPlainName(QByteArrayLiteral("/abs")));
+    QVERIFY(!RawName::isPlainName(QByteArrayLiteral("bad\0name")));
+
+#if defined(Q_OS_UNIX)
+    // The destination probe applies the same rule before it creates anything.
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QByteArray dir = QFile::encodeName(folder.path());
+    QVERIFY(RawName::destinationAcceptsName(dir, QByteArrayLiteral("plain.txt")));
+    QVERIFY(!RawName::destinationAcceptsName(dir, QByteArrayLiteral("bad\0name")));
+    QVERIFY(!RawName::destinationAcceptsName(dir, QByteArrayLiteral("..")));
+    // The probe removes what it made, so the folder is still empty.
+    QVERIFY(QDir(folder.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+#endif
+}
+
+// The payload the clipboard carries is percent-encoded bytes, so a name with a
+// percent sign or a byte that is not UTF-8 comes back exactly.
+void TestRawName::clipboardPayloadRoundTripsEveryByte()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    const QByteArray path = QByteArrayLiteral("/tmp/a%20b/raw-\xff-100%.txt");
+    const QByteArray encoded = RawName::encodePath(path);
+    QVERIFY(!encoded.contains("\xff"));
+    QCOMPARE(RawName::decodePath(encoded), path);
+    QCOMPARE(percentDecode(encoded), path);
+
+    // A line break inside a name must not split the payload either.
+    const QByteArray withNewline = QByteArrayLiteral("line\nbreak");
+    QVERIFY(!RawName::encodePath(withNewline).contains('\n'));
+    QCOMPARE(RawName::decodePath(RawName::encodePath(withNewline)), withNewline);
+#endif
 }
 
 QTEST_GUILESS_MAIN(TestRawName)

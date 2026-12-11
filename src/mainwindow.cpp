@@ -987,8 +987,17 @@ void MainWindow::clipboardPaste()
             entry.name = RawName::display(entry.rawName);
             rawEntries.append(entry);
         }
-        if (rawSourceDir.isEmpty() || rawEntries.isEmpty()) {
-            statusBar()->showMessage(tr("The clipboard has no files."), 4000);
+        // A payload that cannot be ours, or that carries anything but plain
+        // leaf names, is refused here: no task starts, so a damaged payload
+        // cannot create, probe or overwrite a name before it is rejected.
+        bool damaged = rawSourceDir.isEmpty() || rawSourceDir.contains('\0')
+            || !rawSourceDir.startsWith('/');
+        for (const Entry &entry : rawEntries) {
+            if (!RawName::isPlainName(entry.rawName))
+                damaged = true;
+        }
+        if (rawEntries.isEmpty() || damaged) {
+            statusBar()->showMessage(tr("The clipboard data is damaged; nothing was pasted."), 6000);
             return;
         }
     }
@@ -1008,6 +1017,10 @@ void MainWindow::clipboardPaste()
         }
 
         const QByteArray targetDir = QFile::encodeName(Vfs::localPathOf(panel->uri()));
+        if (targetDir == rawSourceDir) {
+            statusBar()->showMessage(tr("The items are already in this folder."), 6000);
+            return;
+        }
         const QString title = cut ? tr("Moving %1 into %2") : tr("Pasting %1 into %2");
         startRawTransfer(rawEntries, rawSourceDir, targetDir, cut,
                          title.arg(itemCount(int(rawEntries.size())),

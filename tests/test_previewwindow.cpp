@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QLabel>
+#include <QMimeData>
 #include <QPixmap>
 #include <QSettings>
 #include <QStatusBar>
@@ -150,6 +151,9 @@ private slots:
     void undoOfAMovedRawNamePutsTheBytesBack();
     void clipboardCopyAndPasteKeepARawName();
     void clipboardCopyAndPasteKeepAnOrdinaryName();
+    void clipboardCutAndPasteMoveARawNameWithUndo();
+    void damagedRawPayloadPastesNothing();
+    void pastingIntoTheSourceFolderLeavesItAlone();
     void draggingARawNameIsRefused();
     void trashRestorePutsTheExactBytesBack();
 
@@ -627,9 +631,9 @@ void TestPreviewWindow::rawNameRefusesChecksumsWithAReason()
     selectRow(panel, rowOf(panel, QStringLiteral("raw-sum-\\xFF.txt")));
 
     runCommand(QStringLiteral("file.checksums"));
-    const QString message = window.statusBar()->currentMessage();
-    QVERIFY2(message.contains(QStringLiteral("not valid UTF-8")), qPrintable(message));
-    QVERIFY2(message.contains(QStringLiteral("checksums")), qPrintable(message));
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("raw-sum-\\xFF.txt has a name that is not valid UTF-8; checksums is "
+                            "not supported for it."));
     window.close();
 #endif
 }
@@ -679,8 +683,9 @@ void TestPreviewWindow::flatViewSaysItCannotShowARawName()
     QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
 
     runCommand(QStringLiteral("view.flat"));
-    const QString message = window.statusBar()->currentMessage();
-    QVERIFY2(message.contains(QStringLiteral("Flat View cannot show")), qPrintable(message));
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("Flat View cannot show names that are not valid UTF-8; they are "
+                            "left out."));
     window.close();
 #endif
 }
@@ -819,6 +824,117 @@ void TestPreviewWindow::clipboardCopyAndPasteKeepAnOrdinaryName()
     QCOMPARE(copied.readAll(), QByteArrayLiteral("plain clipboard bytes"));
     copied.close();
     window.close();
+}
+
+// A cut paste is a move: the bytes go to the destination, leave the source,
+// and Undo brings them back to the source under the same name.
+void TestPreviewWindow::clipboardCutAndPasteMoveARawNameWithUndo()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-cut-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("cut and paste")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-cut-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.clipboardCut"));
+    QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Cut to clipboard."));
+
+    window.setActivePanel(window.destPanel());
+    runCommand(QStringLiteral("file.clipboardPaste"));
+
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 10000);
+    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("cut and paste"));
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             5000);
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) == 0, 10000);
+    QVERIFY(::access(destination.constData(), F_OK) != 0);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("cut and paste"));
+    window.close();
+#endif
+}
+
+// A payload that is truncated, or that names something other than one leaf,
+// is refused before a task starts: nothing is created, probed or replaced, and
+// nothing crashes.
+void TestPreviewWindow::damagedRawPayloadPastesNothing()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    MainWindow window{QString()};
+    Panel *panel = window.destPanel();
+    window.setActivePanel(panel);
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 0, 5000);
+
+    const QString damaged = QStringLiteral("The clipboard data is damaged; nothing was pasted.");
+    const QString format = QStringLiteral("application/x-listista-raw-names");
+    const QList<QByteArray> payloads = {
+        QByteArrayLiteral("%2Ftmp\n"),            // a folder and no names
+        QByteArrayLiteral("%2Ftmp\nbad%00name\n"), // a name with a NUL inside
+        QByteArrayLiteral("%2Ftmp\n..%2Fescape\n"), // a name that leaves the folder
+    };
+    for (const QByteArray &payload : payloads) {
+        auto *mime = new QMimeData;
+        mime->setData(format, payload);
+        QApplication::clipboard()->setMimeData(mime);
+
+        runCommand(QStringLiteral("file.clipboardPaste"));
+        QCOMPARE(window.statusBar()->currentMessage(), damaged);
+        QCOMPARE(panel->model()->rowCount(), 0);
+    }
+
+    // Neither the cut-off name nor the escaping one reached the disk.
+    QVERIFY(QDir(destPath()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    QVERIFY(!QFile::exists(QDir(m_root.path()).filePath(QStringLiteral("escape"))));
+    window.close();
+#endif
+}
+
+// Copy then paste inside the same folder is a no-op that says so, and the
+// source keeps its bytes and the only row.
+void TestPreviewWindow::pastingIntoTheSourceFolderLeavesItAlone()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
+                                           QByteArrayLiteral("raw-same-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("stay here")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-same-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.clipboardCopy"));
+    runCommand(QStringLiteral("file.clipboardPaste"));
+
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("The items are already in this folder."));
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("stay here"));
+    QCOMPARE(panel->model()->rowCount(), 1);
+
+    // The same guard covers a cut, so the entry is not moved onto itself.
+    runCommand(QStringLiteral("file.clipboardCut"));
+    runCommand(QStringLiteral("file.clipboardPaste"));
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("The items are already in this folder."));
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("stay here"));
+    QCOMPARE(panel->model()->rowCount(), 1);
+    window.close();
+#endif
 }
 
 // The drag-start decision is the production one: `startDrag` calls it and

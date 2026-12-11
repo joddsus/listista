@@ -86,6 +86,9 @@ private slots:
 
 void TestRawName::displayLeavesOrdinaryNamesUnchanged()
 {
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
     // UTF-8 and a plain ASCII name are shown exactly as before, including a
     // name that holds a backslash: the escape is only for names that lost
     // bytes, so it must not touch these.
@@ -100,10 +103,14 @@ void TestRawName::displayLeavesOrdinaryNamesUnchanged()
     const QByteArray backslash = QByteArrayLiteral("a\\b.txt");
     QVERIFY(!RawName::isLossy(backslash));
     QCOMPARE(RawName::display(backslash), QStringLiteral("a\\b.txt"));
+#endif
 }
 
 void TestRawName::displayTellsUndecodableNamesApart()
 {
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
     const QByteArray first = QByteArrayLiteral("not-utf8-\xff.txt");
     const QByteArray second = QByteArrayLiteral("not-utf8-\xfe.txt");
     QVERIFY(RawName::isLossy(first));
@@ -125,6 +132,7 @@ void TestRawName::displayTellsUndecodableNamesApart()
     QVERIFY(RawName::display(QByteArrayLiteral("\xc0\xaf")).contains(QStringLiteral("\\xC0")));
     QVERIFY(RawName::display(QByteArrayLiteral("\xed\xa0\x80")).contains(QStringLiteral("\\xED")));
     QVERIFY(RawName::display(QByteArrayLiteral("\xe2\x98")).contains(QStringLiteral("\\xE2")));
+#endif
 }
 
 void TestRawName::removeDeletesOnlyTheChosenBytes()

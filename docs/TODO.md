@@ -1654,6 +1654,10 @@ UTF-8, and the pinned test asserts the decomposed name too (commit `e2f5f18e`).
 That is why the macOS job matters: neither bug is reachable on Linux, and the
 earlier queue cancellations had hidden the second one.
 
+The undo/restore/clipboard slice (commit `7c0b3134`) ran on all four jobs: macOS
+built it, ran all 73 tests and packaged them, with `RawName` and the window
+suite passing. The raw-name files themselves skip there for the reason below.
+
 One platform limit to record: APFS and HFS+ reject a name whose bytes are not
 valid UTF-8 (`open` returns `EILSEQ`), so a real `\xFF` file cannot exist there.
 The macOS job therefore builds every byte path and runs all the ordinary cases,

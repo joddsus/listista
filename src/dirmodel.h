@@ -24,6 +24,9 @@ public:
         ModifiedTextRole,
         IsDirRole,
         UriRole,
+        // The whole entry, so a command can see the exact bytes of a local
+        // name that has no QString form without asking the backend again.
+        EntryRole,
     };
 
     enum Column { NameColumn = 0, SizeColumn = 1, DateColumn = 2, TypeColumn = 3 };
@@ -72,6 +75,10 @@ public:
     QVector<Entry> entriesForRows(const QVector<int> &visibleRows) const;
     int indexOf(const QString &name) const;
     EntryCounts visibleCounts() const;
+    // True while any row holds a local name that is not valid UTF-8. Used by
+    // the views that cannot show such a name, so they can say so instead of
+    // pretending the folder is complete.
+    bool hasRawNames() const;
 
     // Drag and drop: dragging out of a lister uses a private MIME type that
     // keeps the URI, and text/uri-list so other applications can accept it.

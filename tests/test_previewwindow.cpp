@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QPixmap>
 #include <QSettings>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -77,6 +78,46 @@ void runCommand(const QString &id)
     QVERIFY(CommandRegistry::instance().run(id, context));
 }
 
+// Qt cannot name a file whose name is not valid UTF-8, so the byte-level
+// checks in this suite read and create those files through the system calls.
+QByteArray readRawBytes(const QByteArray &path)
+{
+    QByteArray data;
+#if defined(Q_OS_UNIX)
+    const int fd = ::open(path.constData(), O_RDONLY);
+    if (fd < 0)
+        return data;
+    char buffer[4096];
+    for (;;) {
+        const ssize_t got = ::read(fd, buffer, sizeof buffer);
+        if (got <= 0)
+            break;
+        data.append(buffer, int(got));
+    }
+    ::close(fd);
+#else
+    Q_UNUSED(path)
+#endif
+    return data;
+}
+
+bool makeRawFile(const QByteArray &path, const QByteArray &content)
+{
+#if defined(Q_OS_UNIX)
+    const int fd = ::open(path.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        return false;
+    const bool written = ::write(fd, content.constData(), size_t(content.size()))
+        == content.size();
+    ::close(fd);
+    return written;
+#else
+    Q_UNUSED(path)
+    Q_UNUSED(content)
+    return false;
+#endif
+}
+
 } // namespace
 
 // The preview under each panel, driven through the real window: selection
@@ -99,6 +140,10 @@ private slots:
     void largeFolderUnicodeNamesAndEmptyFolder();
     void aFolderDeletedWhilePreviewedStopsShowingItsContents();
     void undecodableNamesAreShownApartAndExplained();
+    void copyingARawNameKeepsItsBytes();
+    void trashingARawNameMovesItOutOfTheFolder();
+    void rawNameRefusesChecksumsWithAReason();
+    void flatViewSaysItCannotShowARawName();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -114,6 +159,8 @@ void TestPreviewWindow::initTestCase()
 {
     QVERIFY(m_config.isValid());
     QVERIFY(m_root.isValid());
+    // The trash a raw name goes to must stay inside the test's own folder.
+    qputenv("XDG_DATA_HOME", m_config.path().toUtf8());
     QCoreApplication::setOrganizationName(QStringLiteral("LististaTest"));
     QCoreApplication::setApplicationName(QStringLiteral("PreviewWindowTest"));
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -139,6 +186,7 @@ void TestPreviewWindow::init()
 
 void TestPreviewWindow::cleanup()
 {
+    QDir(QDir(m_config.path()).filePath(QStringLiteral("Trash"))).removeRecursively();
     for (const QString &root : {sourcePath(), destPath()}) {
         const QStringList names
             = QDir(root).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
@@ -484,6 +532,111 @@ void TestPreviewWindow::undecodableNamesAreShownApartAndExplained()
 
     // Selecting the rows did not drop or merge either one.
     QCOMPARE(panel->model()->rowCount(), 2);
+    window.close();
+#endif
+}
+
+// Copy goes through the window's own command, and the destination must carry
+// the same bytes and the same content as the source.
+void TestPreviewWindow::copyingARawNameKeepsItsBytes()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-copy-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("bytes through the window")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-copy-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.copy"));
+
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("bytes through the window"));
+    QVERIFY(RawName::isLossy(name));
+
+    // The source is still there: a copy is not a move.
+    QVERIFY(::access(source.constData(), F_OK) == 0);
+    window.close();
+#endif
+}
+
+void TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source
+        = RawName::path(QFile::encodeName(sourcePath()), QByteArrayLiteral("raw-trash-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("throw me away")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-trash-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.trash"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 5000);
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("trash")),
+             qPrintable(window.statusBar()->currentMessage()));
+
+    // It is in the trash, not deleted for good.
+    const QDir files(QDir(m_config.path()).filePath(QStringLiteral("Trash/files")));
+    const QStringList stored = files.entryList(QDir::Files | QDir::NoDotAndDotDot);
+    QCOMPARE(stored.size(), 1);
+    QCOMPARE(readRawBytes(QFile::encodeName(files.filePath(stored.first()))),
+             QByteArrayLiteral("throw me away"));
+    window.close();
+#endif
+}
+
+void TestPreviewWindow::rawNameRefusesChecksumsWithAReason()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
+                                           QByteArrayLiteral("raw-sum-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("sum me")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-sum-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.checksums"));
+    const QString message = window.statusBar()->currentMessage();
+    QVERIFY2(message.contains(QStringLiteral("not valid UTF-8")), qPrintable(message));
+    QVERIFY2(message.contains(QStringLiteral("checksums")), qPrintable(message));
+    window.close();
+#endif
+}
+
+void TestPreviewWindow::flatViewSaysItCannotShowARawName()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
+                                           QByteArrayLiteral("raw-flat-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("flat")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+
+    runCommand(QStringLiteral("view.flat"));
+    const QString message = window.statusBar()->currentMessage();
+    QVERIFY2(message.contains(QStringLiteral("Flat View cannot show")), qPrintable(message));
     window.close();
 #endif
 }

@@ -1472,8 +1472,10 @@ Known limitations left open:
 A Unix filename is a byte string. A QString can hold a name that is not valid
 UTF-8 only after replacing the bytes it cannot decode, so two files could show
 as one row (both `not-utf8-\uFFFD.txt`), and every path the app built from that
-name pointed at nothing. The listing fix made the files visible; this change
-makes them actable, without touching the copy or preview guarantees.
+name pointed at nothing. The listing fix made the files visible and let them be
+renamed and deleted; this change makes them openable, copyable and trashable,
+without touching the copy or preview guarantees, and makes every command that
+still needs a QString path say so.
 
 Closed now, all by bytes:
 
@@ -1484,18 +1486,43 @@ Closed now, all by bytes:
 | Rename | failed (the new name was applied to a path that does not exist) | renamed by `rename(2)` on the bytes; an existing target is refused, never replaced; the result is an ordinary name, so copy, preview and the trash reach it again | `TestRawName::renameGivesTheEntryAnOrdinaryName`, `renameRefusesAnExistingName`, `renameRefusesAnUnusableName`; `TestListingEdge::undecodableNameCanBecomeAnOrdinaryName` |
 | Delete | failed | `Delete` asks once, says it cannot be undone, then removes the entry by its bytes; a folder is walked with raw reads and a symlink is removed as a link | `TestRawName::removeDeletesOnlyTheChosenBytes`, `removeWalksAFolderWithoutFollowingLinks`, `removeReportsAMissingEntry` |
 | Preview | said "This entry is gone" for a file that was there | says the name is not valid UTF-8, so the preview cannot read it | `TestPreviewWindow::undecodableNamesAreShownApartAndExplained` (through the real `MainWindow`) |
+| Open | handed a lossy path to the desktop, so nothing opened | the URL carries the path percent-encoded, byte for byte, and the desktop decodes the same bytes before it runs the opener; a raw-named folder also goes to the desktop, because the app cannot enter it | `TestRawName::openUrlCarriesTheExactBytes` asserts the encoded `%FF`, decodes the URL the way a handler does, and stats the result |
+| Copy and move | failed to find the source | `RawName::copyEntry` and `moveEntry` take the bytes at both ends. A file is staged as a private `O_EXCL` sibling, hashed while it is copied, `fsync`ed, read back through the same descriptor and compared by SHA-256, given the source's mode and timestamps, and only then renamed into place with a no-replace check and a parent-directory `fsync`; a folder is walked with raw reads and a failure removes what the copy created; a symlink is copied as a link. A move removes the original only after that verified publish | `TestRawName::copyKeepsTheBytesAndTheContent` (700 KiB, destination name and content), `copyRefusesAnExistingDestination`, `copyLeavesNothingBehindWhenItCannotFinish`, `moveRemovesTheSourceOnlyAfterTheCopy`; `TestPreviewWindow::copyingARawNameKeepsItsBytes` drives `file.copy` through the real window |
+| Trash | the name could not be trashed at all, and Delete offered to remove it for good | `RawName::trash` puts the bytes in the same freedesktop trash folder (`rename` when it is the same filesystem, a verified copy when it is not) and writes `info/<name>.trashinfo` with the original path percent-encoded, so the record keeps every byte; if the record cannot be written the file goes back | `TestRawName::trashMovesTheEntryAndRecordsWhereItCameFrom` (reads the stored bytes and decodes `Path=` back to the source); `TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder` drives `file.trash` through the real window |
 
-What the user loses on those two commands, and why: rename and delete of such
+What the user still loses, and why: rename, delete, copy, move and trash of such
 an entry push no Undo record, because `UndoStack` stores QString paths and there
-is no byte form to store. The status line and the delete question say so. The
-entry is not moved to the freedesktop trash either: a `.trashinfo` file records
-the original path as text, so the trash cannot describe it.
+is no byte form to store. The status line says so for a copy or a move, and the
+rename and delete commands already said so. Restoring from the trash also still
+reads `Path=` as text, so it cannot put the original name back yet; the data
+stays in the trash rather than being lost.
 
-Still open, unchanged: open, copy, the trash, batch rename, properties,
-checksums, sessions, bookmarks and Flat View. Each of them builds a QString path
-from the row, so each still fails to find the file; copy and the trash refuse
-without changing anything, which is the same guarantee as before. The preview
-now names the reason instead of claiming the file is gone.
+Now refused, with the reason, instead of "missing file":
+
+| Command | Message |
+| --- | --- |
+| Batch rename (`file.renameBatch`) | "`<name>` has a name that is not valid UTF-8; batch rename is not supported for it." |
+| Properties (`file.properties`) | the same sentence with "properties" |
+| Checksums (`file.checksums`) | the same sentence with "checksums" |
+| Flat View (`view.flat`) | "Flat View cannot show names that are not valid UTF-8; they are left out." shown when the switch is turned on in a folder that has one |
+
+The sentence comes from one place, `RawName::unsupported`, so every command
+names the same problem. Tests: `TestRawName::unsupportedSaysWhatIsWrong`,
+`TestPreviewWindow::rawNameRefusesChecksumsWithAReason`,
+`TestPreviewWindow::flatViewSaysItCannotShowARawName`.
+
+Sessions were on the old list and work without a change: a session stores the
+selection and the folders by text, and the display form of a raw name is
+deterministic, so a restored tab selects the same row and its commands read
+`Entry::rawName` again. Bookmarks are safe for the same reason a folder with a
+raw name cannot be entered: it opens in the desktop instead, so it never becomes
+a stored location. Nothing is silently skipped in any of those paths.
+
+The one remaining silent path is drag and drop: `text/uri-list` and the
+clipboard still build a lossy URL from the row, so dropping such an entry on
+the other panel ends in the ordinary transfer's "could not find" report. It is
+reported, not claimed as success, and it is the next slice: the same
+`RawName::copyEntry` behind a byte-aware drag payload.
 
 ### What a byte-preserving path layer would cost
 
@@ -1507,31 +1534,29 @@ that all take `QString` paths and pass them to `QFile`, `QDir` and `QFileInfo`.
 A byte path has to exist at every one of those points, or a raw name reaches a
 helper that silently loses it again.
 
-The work, in the order it would have to happen:
+The local operations no longer need that rewrite: `src/rawname.h` keeps the
+bytes at the edge and does open, copy, move and trash on them, with the same
+staged-copy, read-back and fsync steps as `FileOps::copyFileData`. What is left
+is the set of places that must *name* such an entry as data, and the
+destinations that are not local:
 
-1. **A path type that keeps bytes.** `VfsUri` gains a byte form for `path` (and
-   for an archive's `inner`), with one encoding on Unix and the existing UTF-16
-   path on Windows, where an invalid-UTF-8 name cannot exist. Parse, `toString`,
-   `childUri` and `parentUri` must round-trip it. About 2 days, and every
-   backend changes with it.
-2. **FileOps on bytes.** The local copy, move, remove, verify, staged publish
-   and fsync helpers take the byte path; the archive and remote helpers keep
-   strings. This is the week-sized part, and it is where the copy guarantees
-   live: the staged sibling, the read-back verify and the fsync must apply to a
-   raw name exactly as they do now. Any mistake here weakens a guarantee that
-   took several passes to get right.
-3. **The UI boundary.** Dialogs, table models, the clipboard, the drag payload
-   (`text/uri-list`), `UndoStack`, sessions and the recovery bin all store text.
-   Each needs a display form and a byte form, and a serialised form that
-   survives a restart. About 3–4 days.
-4. **Tests.** One case per operation on a raw name, plus the existing suites.
-   About 2 days.
+1. **A byte form for the row's identity.** `VfsUri` keeps QStrings, and
+   `DirModel::EntryRole` now hands a command the `Entry` with `rawName`; the
+   drag payload (`text/uri-list`, and the cut/copy clipboard) still builds URLs
+   from the display name. Give both a byte form and route a drop through
+   `RawName::copyEntry`. About 2 days.
+2. **FileOps for a non-local destination.** Copying a raw name to an archive, a
+   server or a device needs the remote helper to accept a byte leaf name, and
+   the undo journal to hold a byte name so a copy can be undone. About 3–4 days.
+3. **The text that survives a restart.** `UndoStack`, the recovery bin and the
+   trash restore (`Path=` is read back as text today) need a serialised byte
+   form. Sessions already work because they store the display form. About 2 days.
+4. **Tests.** One case per operation on a raw name on the newly reachable paths.
+   About 1–2 days.
 
-Total: 2–3 weeks for one person, with the real risk in step 2 rather than in
-the size of the diff. That is why it is not folded into this change. What is
-here is the part that needs no rewrite: the bytes are kept at the edge, and the
-two operations that are a single system call on those bytes are done. The cost
-counts were taken on this tree:
+Total: 1–2 weeks for one person, down from the 2–3 weeks estimated when nothing
+could take a byte path. The remaining risk is the undo journal and the remote
+destinations, not the local copy. The cost counts were taken on this tree:
 
 ```
 content search for localPathOf, childUri, toLocalPath in src   # 93 hits, 12 files
@@ -1540,7 +1565,10 @@ wc -l src/fileops.cpp                                          # 3249
 
 The touch points were counted with the same search this document uses; nothing
 was changed outside `src/rawname.h`, `src/entry.h`, `src/vfs_local.cpp`,
-`src/panel.cpp`, `src/mainwindow.cpp` and the tests.
+`src/dirmodel.h`, `src/dirmodel.cpp`, `src/panel.cpp`, `src/mainwindow.h`,
+`src/mainwindow.cpp` and the tests. `FileOps` was not modified at all: the byte
+copy mirrors its guarantees in `RawName::copyEntry` instead of weakening the
+ordinary path.
 
 ### Verification
 
@@ -1555,18 +1583,21 @@ cd /tmp/asan && ASAN_OPTIONS=detect_leaks=1 \
 # 100% tests passed out of 73, no sanitizer report
 ```
 
-Seventy-three is the previous 72 plus `RawName` (10 cases). One old case was
-edited: `TestListingEdge::namesThatAreNotUtf8StillAppear` asserted the U+FFFD
+Seventy-three ctest targets, unchanged in number: `RawName` grew from 10 cases
+to 17 (open, copy, existing destination, no partial destination, move, trash,
+refusal wording), and the real-window suite from 11 to 15 (copy, trash,
+checksums refusal, Flat View note). One old case was edited in the earlier
+slice: `TestListingEdge::namesThatAreNotUtf8StillAppear` asserted the U+FFFD
 display, and now asserts that both rows are present, that they differ, and that
 each row's bytes reach the file on disk. It checks more than before, not less.
-The copy, staged publish, read-back verify and fsync code was not touched, and
-its cases still pass.
+The ordinary `FileOps` copy path was not touched, and its cases still pass.
 
-Two modal paths are not driven by the suite: the rename dialog and the "delete
-them for good?" question. The work behind them is covered directly (`TestRawName`
-and the listing case that renames a raw row and sees an ordinary one), but the
-dialogs themselves are only source-reviewed, the same limit the older rename and
-delete cases already had.
+The open path itself cannot be driven by the suite: it hands a URL to the
+desktop, which the offscreen tests do not have. The test checks what that call
+receives (the exact encoded bytes decode to a path that `stat`s), and the call
+is a one-line `QDesktopServices::openUrl` on that URL. The rename dialog is
+still only source-reviewed, the same limit the older rename cases had; the
+"delete them for good?" question is gone, because Delete now trashes them.
 
 `bench_paths` was rerun unchanged on the same trees (`tools/bench_tree.py
 /dev/shm/bench 100000`): backend-warm 611 ms, model-warm-full 994.5 ms,

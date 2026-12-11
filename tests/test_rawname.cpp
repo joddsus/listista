@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QUrl>
 
 #include "rawname.h"
 
@@ -64,6 +65,64 @@ bool canMakeRawName(const QTemporaryDir &folder)
 #endif
 }
 
+QByteArray readRaw(const QByteArray &path)
+{
+    QByteArray data;
+#if defined(Q_OS_UNIX)
+    const int fd = ::open(path.constData(), O_RDONLY);
+    if (fd < 0)
+        return data;
+    char buffer[64 * 1024];
+    for (;;) {
+        const ssize_t got = ::read(fd, buffer, sizeof buffer);
+        if (got <= 0)
+            break;
+        data.append(buffer, int(got));
+    }
+    ::close(fd);
+#else
+    Q_UNUSED(path)
+#endif
+    return data;
+}
+
+// The percent-decoder a URL handler uses, byte for byte.
+QByteArray percentDecode(const QByteArray &encoded)
+{
+    QByteArray out;
+    for (int i = 0; i < encoded.size(); ++i) {
+        if (encoded.at(i) == '%' && i + 2 < encoded.size()) {
+            out += char(encoded.mid(i + 1, 2).toUInt(nullptr, 16));
+            i += 2;
+        } else {
+            out += encoded.at(i);
+        }
+    }
+    return out;
+}
+
+// True while no staged sibling (the private name a copy writes before it is
+// published) is left in `folder`.
+bool noStagedSibling(const QString &folder)
+{
+#if defined(Q_OS_UNIX)
+    const QByteArray root = QFile::encodeName(folder);
+    DIR *handle = ::opendir(root.constData());
+    if (!handle)
+        return false;
+    bool clean = true;
+    while (const dirent *item = ::readdir(handle)) {
+        if (QByteArray(item->d_name).startsWith(".listista-copy-"))
+            clean = false;
+    }
+    ::closedir(handle);
+    return clean;
+#else
+    Q_UNUSED(folder)
+    return true;
+#endif
+}
+
 } // namespace
 
 // A filename is a byte string, and not every byte string is UTF-8. This suite
@@ -82,6 +141,13 @@ private slots:
     void renameGivesTheEntryAnOrdinaryName();
     void renameRefusesAnExistingName();
     void renameRefusesAnUnusableName();
+    void openUrlCarriesTheExactBytes();
+    void copyKeepsTheBytesAndTheContent();
+    void copyRefusesAnExistingDestination();
+    void copyLeavesNothingBehindWhenItCannotFinish();
+    void moveRemovesTheSourceOnlyAfterTheCopy();
+    void trashMovesTheEntryAndRecordsWhereItCameFrom();
+    void unsupportedSaysWhatIsWrong();
 };
 
 void TestRawName::displayLeavesOrdinaryNamesUnchanged()
@@ -300,6 +366,214 @@ void TestRawName::renameRefusesAnUnusableName()
     QVERIFY(existsRaw(oldPath));
     ::unlink(oldPath.constData());
 #endif
+}
+
+void TestRawName::openUrlCarriesTheExactBytes()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    const QByteArray filePath = join(folder.path(), QByteArrayLiteral("open-\xff\xfe.txt"));
+    QVERIFY(createRaw(filePath, QByteArrayLiteral("payload")));
+
+    const QUrl url = RawName::fileUrl(filePath);
+    QVERIFY(url.isValid());
+    QCOMPARE(url.scheme(), QStringLiteral("file"));
+    const QByteArray encoded = url.toEncoded();
+    QVERIFY2(encoded.contains("%FF"), encoded.constData());
+    QVERIFY2(encoded.contains("%FE"), encoded.constData());
+
+    // What the platform decodes is the path that exists, so opening the URL
+    // reaches this file and not a name with replacement characters in it.
+    const QByteArray decoded = percentDecode(encoded.mid(encoded.indexOf("file://") + 7));
+    QCOMPARE(decoded, filePath);
+    QVERIFY(::access(decoded.constData(), F_OK) == 0);
+    ::unlink(filePath.constData());
+#endif
+}
+
+void TestRawName::copyKeepsTheBytesAndTheContent()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(QDir(folder.path()).mkpath(QStringLiteral("dest")));
+
+    QByteArray content;
+    content.reserve(700 * 1024);
+    for (int i = 0; i < 700 * 1024; ++i)
+        content.append(char('a' + (i % 26)));
+
+    const QByteArray name = QByteArrayLiteral("copy-\xff.dat");
+    const QByteArray source = join(folder.path(), name);
+    QVERIFY(createRaw(source, content));
+
+    const QByteArray destination = join(folder.path() + QStringLiteral("/dest"), name);
+    QString error;
+    QVERIFY2(RawName::copyEntry(source, destination, FileOps::Progress(), &error),
+             qPrintable(error));
+
+    QVERIFY(existsRaw(destination));
+    // The name kept every byte, and the content came through unaltered.
+    QVERIFY(RawName::isLossy(name));
+    QCOMPARE(readRaw(destination), content);
+    struct stat info;
+    QVERIFY(::lstat(destination.constData(), &info) == 0);
+    QVERIFY(S_ISREG(info.st_mode));
+    QVERIFY(noStagedSibling(folder.path() + QStringLiteral("/dest")));
+    QCOMPARE(readRaw(source), content);
+
+    ::unlink(destination.constData());
+    ::unlink(source.constData());
+#endif
+}
+
+void TestRawName::copyRefusesAnExistingDestination()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(QDir(folder.path()).mkpath(QStringLiteral("dest")));
+
+    const QByteArray name = QByteArrayLiteral("taken-\xff.txt");
+    const QByteArray source = join(folder.path(), name);
+    const QByteArray destination = join(folder.path() + QStringLiteral("/dest"), name);
+    QVERIFY(createRaw(source, QByteArrayLiteral("mine")));
+    QVERIFY(createRaw(destination, QByteArrayLiteral("theirs")));
+
+    QString error;
+    QVERIFY(!RawName::copyEntry(source, destination, FileOps::Progress(), &error));
+    QVERIFY2(error.contains(QStringLiteral("already exists")), qPrintable(error));
+    QCOMPARE(readRaw(destination), QByteArrayLiteral("theirs"));
+    QCOMPARE(readRaw(source), QByteArrayLiteral("mine"));
+    QVERIFY(noStagedSibling(folder.path() + QStringLiteral("/dest")));
+
+    ::unlink(destination.constData());
+    ::unlink(source.constData());
+#endif
+}
+
+void TestRawName::copyLeavesNothingBehindWhenItCannotFinish()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    const QByteArray name = QByteArrayLiteral("nowhere-\xff.txt");
+    const QByteArray source = join(folder.path(), name);
+    QVERIFY(createRaw(source, QByteArrayLiteral("data")));
+
+    // The destination folder does not exist, so the staged sibling cannot be
+    // created: the copy must fail without leaving anything at the destination.
+    const QByteArray destination
+        = join(folder.path() + QStringLiteral("/not-there"), name);
+    QString error;
+    QVERIFY(!RawName::copyEntry(source, destination, FileOps::Progress(), &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(!existsRaw(destination));
+    QVERIFY(!existsRaw(QFile::encodeName(folder.path() + QStringLiteral("/not-there"))));
+    QCOMPARE(readRaw(source), QByteArrayLiteral("data"));
+
+    ::unlink(source.constData());
+#endif
+}
+
+void TestRawName::moveRemovesTheSourceOnlyAfterTheCopy()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(QDir(folder.path()).mkpath(QStringLiteral("moved")));
+
+    QByteArray content;
+    content.reserve(1024 * 1024);
+    for (int i = 0; i < 1024 * 1024; ++i)
+        content.append(char('A' + (i % 26)));
+
+    const QByteArray name = QByteArrayLiteral("move-\xff.bin");
+    const QByteArray source = join(folder.path(), name);
+    const QByteArray destination = join(folder.path() + QStringLiteral("/moved"), name);
+    QVERIFY(createRaw(source, content));
+
+    QString error;
+    QVERIFY2(RawName::moveEntry(source, destination, FileOps::Progress(), &error),
+             qPrintable(error));
+    QVERIFY(!existsRaw(source));
+    QVERIFY(existsRaw(destination));
+    QCOMPARE(readRaw(destination), content);
+    QVERIFY(noStagedSibling(folder.path() + QStringLiteral("/moved")));
+
+    ::unlink(destination.constData());
+#endif
+}
+
+void TestRawName::trashMovesTheEntryAndRecordsWhereItCameFrom()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QTemporaryDir base;
+    QVERIFY(folder.isValid());
+    QVERIFY(base.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    const QByteArray source = join(folder.path(), QByteArrayLiteral("trash-\xff.txt"));
+    QVERIFY(createRaw(source, QByteArrayLiteral("gone")));
+
+    QString error;
+    QVERIFY2(RawName::trash(source, QFile::encodeName(base.path()), &error), qPrintable(error));
+    QVERIFY(!existsRaw(source));
+
+    // The file sits under a plain name in the trash, and the record keeps the
+    // original path as the bytes it had.
+    QDir files(base.path() + QStringLiteral("/files"));
+    const QStringList stored = files.entryList(QDir::Files | QDir::NoDotAndDotDot);
+    QCOMPARE(stored.size(), 1);
+    QCOMPARE(readRaw(QFile::encodeName(files.filePath(stored.first()))), QByteArrayLiteral("gone"));
+
+    QDir info(base.path() + QStringLiteral("/info"));
+    const QStringList records = info.entryList(QDir::Files | QDir::NoDotAndDotDot);
+    QCOMPARE(records.size(), 1);
+    const QByteArray record = readRaw(QFile::encodeName(info.filePath(records.first())));
+    QVERIFY2(record.contains("Path="), record.constData());
+    QVERIFY2(record.contains("%FF"), record.constData());
+    QVERIFY2(record.contains("DeletionDate="), record.constData());
+
+    const int pathAt = record.indexOf("Path=") + 5;
+    const QByteArray recorded
+        = record.mid(pathAt, record.indexOf('\n', pathAt) - pathAt);
+    QCOMPARE(percentDecode(recorded), source);
+#endif
+}
+
+void TestRawName::unsupportedSaysWhatIsWrong()
+{
+    const QString message
+        = RawName::unsupported(QStringLiteral("bad-\xff.txt"), QStringLiteral("checksums"));
+    QVERIFY2(message.contains(QStringLiteral("not valid UTF-8")), qPrintable(message));
+    QVERIFY2(message.contains(QStringLiteral("checksums")), qPrintable(message));
 }
 
 QTEST_GUILESS_MAIN(TestRawName)

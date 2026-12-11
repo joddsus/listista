@@ -357,6 +357,8 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
         return entry.isDir;
     case UriRole:
         return VfsUri::childUri(m_uri, entry.name);
+    case EntryRole:
+        return QVariant::fromValue(entry);
     case Qt::ToolTipRole:
         // A row's tooltip is the entry it stands for, not the display name
         // alone: the full path says where the file really is.
@@ -364,6 +366,15 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
     default:
         return {};
     }
+}
+
+bool DirModel::hasRawNames() const
+{
+    for (const Entry &entry : m_entries) {
+        if (!entry.rawName.isEmpty())
+            return true;
+    }
+    return false;
 }
 
 QVector<Entry> DirModel::entriesForRows(const QVector<int> &visibleRows) const

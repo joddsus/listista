@@ -835,6 +835,18 @@ void MainWindow::navigateInto(Panel *panel)
 
     const QString uri = index.data(DirModel::UriRole).toString();
     bool isDir = index.data(DirModel::IsDirRole).toBool();
+
+    // A name with no QString form is opened by its bytes: the URL carries them
+    // percent-encoded, and the desktop decodes the same bytes before it runs
+    // the program. A lossy QString path here would open nothing.
+    const Entry rawEntry = index.data(DirModel::EntryRole).value<Entry>();
+    if (Vfs::isLocal(uri) && !rawEntry.rawName.isEmpty()) {
+        QDesktopServices::openUrl(
+            RawName::fileUrl(RawName::path(QFile::encodeName(Vfs::localPathOf(panel->uri())),
+                                           rawEntry.rawName)));
+        return;
+    }
+
     // The kind of a row can be unknown for a moment: a very large folder paints
     // its names before their metadata arrives. A local entry's kind is one stat
     // away, so open the folder here instead of handing it to another program.
@@ -2418,6 +2430,8 @@ void MainWindow::registerCommands()
                           statusBar()->showMessage(tr("Select something first."), 4000);
                           return;
                       }
+                      if (refuseRawSelection(tr("batch rename")))
+                          return;
 
                       QStringList names;
                       for (const QString &uri : uris)
@@ -2597,10 +2611,9 @@ void MainWindow::registerCommands()
                       }
 
                       // A name that is not valid UTF-8 has no QString path, so
-                      // neither the trash nor the recovery bin can take it.
-                      // Deleting it by its bytes is the one write the app can
-                      // do without the path layer, and that cannot be undone,
-                      // so it is asked for separately and reported separately.
+                      // the ordinary trash call below cannot take it. Its bytes
+                      // go into the same trash folder instead, with the record
+                      // that says where it came from.
                       const QVector<Entry> entries = panel->selectedEntries();
                       QVector<Entry> rawEntries;
                       for (const Entry &entry : entries) {
@@ -2608,34 +2621,26 @@ void MainWindow::registerCommands()
                               rawEntries.append(entry);
                       }
 
-                      int rawRemoved = 0;
+                      int rawTrashed = 0;
                       if (!rawEntries.isEmpty()) {
-                          const auto answer = QMessageBox::question(
-                              this, tr("Delete"),
-                              tr("%1 of the selected items have names that are not valid "
-                                 "UTF-8, and the trash cannot hold them.\n\nDelete them for "
-                                 "good? This cannot be undone.")
-                                  .arg(rawEntries.size()),
-                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-                          if (answer != QMessageBox::Yes)
-                              return;
-
                           const QByteArray parent
                               = QFile::encodeName(Vfs::localPathOf(panel->uri()));
+                          const QByteArray trashBase = QFile::encodeName(
+                              QFileInfo(FileOps::trashFolderPath()).absolutePath());
                           QStringList failures;
                           for (const Entry &entry : rawEntries) {
                               QString rawError;
-                              if (RawName::removeTree(RawName::path(parent, entry.rawName),
-                                                      &rawError))
-                                  ++rawRemoved;
+                              if (RawName::trash(RawName::path(parent, entry.rawName),
+                                                 trashBase, &rawError))
+                                  ++rawTrashed;
                               else
                                   failures.append(rawError);
                           }
                           panel->model()->refresh();
                           if (!failures.isEmpty()) {
                               QMessageBox::warning(
-                                  this, tr("Delete"),
-                                  tr("%1 item(s) could not be deleted:\n%2")
+                                  this, tr("Trash"),
+                                  tr("%1 item(s) could not be moved to the trash:\n%2")
                                       .arg(failures.size())
                                       .arg(failures.mid(0, 8).join(QLatin1Char('\n'))));
                               return;
@@ -2654,9 +2659,7 @@ void MainWindow::registerCommands()
                       }
                       if (paths.isEmpty()) {
                           statusBar()->showMessage(
-                              tr("Deleted %1 item(s) that the trash cannot hold.")
-                                  .arg(rawRemoved),
-                              5000);
+                              tr("Moved %1 to the trash.").arg(itemCount(rawTrashed)), 4000);
                           return;
                       }
 
@@ -2676,7 +2679,8 @@ void MainWindow::registerCommands()
 
                       if (trash.failed.isEmpty()) {
                           statusBar()->showMessage(
-                              tr("Moved %1 to the trash.").arg(itemCount(int(trash.trashed.size()))),
+                              tr("Moved %1 to the trash.")
+                                  .arg(itemCount(int(trash.trashed.size()) + rawTrashed)),
                               4000);
                           return;
                       }
@@ -3124,6 +3128,8 @@ void MainWindow::registerCommands()
                           statusBar()->showMessage(tr("Select a file first."), 2500);
                           return;
                       }
+                      if (refuseRawSelection(tr("checksums")))
+                          return;
                       auto lines = std::make_shared<QStringList>();
                       startTask(tr("Computing checksums"),
                                 [uris, lines](FileOps::Progress &progress, QString *) {
@@ -3783,6 +3789,8 @@ void MainWindow::registerCommands()
                       const QStringList uris = panel->selectedUris();
                       if (uris.isEmpty())
                           return;
+                      if (refuseRawSelection(tr("properties")))
+                          return;
 
                       // Only local files can have their permissions edited; for
                       // remote/archive entries we keep the read-only summary.
@@ -4419,9 +4427,23 @@ void MainWindow::registerCommands()
                       if (!panel)
                           return;
                       const bool flat = !panel->flatView();
+                      // Flat View walks with a QString-only scan, so it cannot
+                      // list such a name. Say that when it would happen instead
+                      // of letting the folder look complete.
+                      const bool hidesRawNames = flat && panel->model()->hasRawNames();
                       panel->setFlatView(flat);
-                      statusBar()->showMessage(flat ? tr("Flat View: showing the whole local tree.")
-                                                    : tr("Flat View off."), 3000);
+                      if (hidesRawNames) {
+                          statusBar()->showMessage(
+                              tr("Flat View cannot show names that are not valid UTF-8; they "
+                                 "are left out."),
+                              8000);
+                      } else {
+                          statusBar()->showMessage(flat
+                                                       ? tr("Flat View: showing the whole local "
+                                                            "tree.")
+                                                       : tr("Flat View off."),
+                                                   3000);
+                      }
                   }});
 
     registry.add({QStringLiteral("view.millerColumns"), tr("Miller columns view"), tr("View"),
@@ -4777,14 +4799,87 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
     const QModelIndexList selected = from->view()->selectionModel()->selectedIndexes();
     QVector<FileOps::CopyItem> items;
     items.reserve(selected.size());
+    QVector<Entry> rawEntries;
     for (const QModelIndex &index : selected) {
+        const Entry entry = index.data(DirModel::EntryRole).value<Entry>();
+        if (!entry.rawName.isEmpty()) {
+            rawEntries.append(entry);
+            continue;
+        }
         FileOps::CopyItem item;
         item.uri = index.data(DirModel::UriRole).toString();
         item.isDir = index.data(DirModel::IsDirRole).toBool();
         items.append(item);
     }
 
+    // A name that is not valid UTF-8 is copied by its bytes: the same bytes as
+    // the destination name, the staged copy and the read-back check below it.
+    // Ordinary items go through the transfer they always did, so a mixed
+    // selection becomes two jobs rather than one half-aware job.
+    if (!rawEntries.isEmpty()) {
+        if (!Vfs::isLocal(to->uri())) {
+            statusBar()->showMessage(
+                tr("A name that is not valid UTF-8 can only be copied to a local folder."), 6000);
+            return;
+        }
+        const QByteArray sourceDir = QFile::encodeName(Vfs::localPathOf(from->uri()));
+        const QByteArray targetDir = QFile::encodeName(Vfs::localPathOf(to->uri()));
+        const QString title = moveFiles
+            ? tr("Moving %1 to %2").arg(itemCount(int(rawEntries.size())),
+                                        Panel::displayFor(to->uri()))
+            : tr("Copying %1 to %2").arg(itemCount(int(rawEntries.size())),
+                                        Panel::displayFor(to->uri()));
+
+        startTask(title, [rawEntries, sourceDir, targetDir, moveFiles](FileOps::Progress &progress,
+                                                                       QString *error) {
+            QStringList failed;
+            for (const Entry &entry : rawEntries) {
+                if (progress.current)
+                    progress.current(entry.name);
+                const QByteArray source = RawName::path(sourceDir, entry.rawName);
+                const QByteArray destination = RawName::path(targetDir, entry.rawName);
+                QString rawError;
+                const bool ok = moveFiles
+                    ? RawName::moveEntry(source, destination, progress, &rawError)
+                    : RawName::copyEntry(source, destination, progress, &rawError);
+                if (ok)
+                    continue;
+                failed.append(entry.name);
+                if (error)
+                    *error = rawError;
+            }
+            return failed;
+        }, QString(), [this, rawEntries, moveFiles](const TaskOutcome &outcome) {
+            if (outcome.cancelled || !outcome.failed.isEmpty() || !outcome.error.isEmpty())
+                return;
+            statusBar()->showMessage(
+                moveFiles
+                    ? tr("Moved %1 item(s); Undo cannot restore a name that is not valid UTF-8.")
+                          .arg(itemCount(int(rawEntries.size())))
+                    : tr("Copied %1 item(s); Undo cannot remove a copy of a name that is not "
+                         "valid UTF-8.")
+                          .arg(itemCount(int(rawEntries.size()))),
+                6000);
+            refreshBoth();
+        });
+
+        if (!items.isEmpty())
+            runTransfer(items, to->uri(), moveFiles);
+        return;
+    }
+
     runTransfer(items, to->uri(), moveFiles);
+}
+
+bool MainWindow::refuseRawSelection(const QString &operation)
+{
+    for (const Entry &entry : activePanel()->selectedEntries()) {
+        if (entry.rawName.isEmpty())
+            continue;
+        statusBar()->showMessage(RawName::unsupported(entry.name, operation), 6000);
+        return true;
+    }
+    return false;
 }
 
 // The undo journal only lives for this session, so a delete from an earlier run

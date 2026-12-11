@@ -1,14 +1,24 @@
 #pragma once
 
+#include <QAtomicInt>
 #include <QByteArray>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QObject>
 #include <QString>
+#include <QThread>
+#include <QUrl>
+
+#include "fileops.h"
 
 #if defined(Q_OS_UNIX)
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <cerrno>
 #endif
 
 // A name on a Unix filesystem is a byte string, and not every byte string is
@@ -268,6 +278,425 @@ inline bool rename(const QByteArray &target, const QString &newName, QByteArray 
     return true;
 }
 
+namespace detail {
+
+// The chunk a copy reads and writes at a time. Small enough that cancelling is
+// quick, large enough that a 5 GB file is not 5 million syscalls.
+constexpr int kCopyChunk = 256 * 1024;
+
+// A path that is safe to put in a URL: everything except the unreserved
+// characters and the separator becomes %HH. Encoding every byte here, instead
+// of going through QString, is what keeps a name that is not valid UTF-8 exact.
+inline QByteArray percentEncodedPath(const QByteArray &path)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    QByteArray out;
+    out.reserve(path.size() + 8);
+    for (char character : path) {
+        const uchar byte = uchar(character);
+        if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+            || (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' || byte == '.'
+            || byte == '~' || byte == '/') {
+            out += character;
+        } else {
+            out += '%';
+            out += hex[byte >> 4];
+            out += hex[byte & 0x0F];
+        }
+    }
+    return out;
+}
+
+// The directory entry that holds `target`.
+inline QByteArray parentPath(const QByteArray &target)
+{
+    const int slash = target.lastIndexOf('/');
+    if (slash < 0)
+        return QByteArray(".");
+    if (slash == 0)
+        return QByteArray("/");
+    return target.left(slash);
+}
+
+// A private sibling next to the destination, so a failed or interrupted copy
+// never looks like a finished file.
+inline QByteArray stagedPath(const QByteArray &target)
+{
+    static QAtomicInt counter;
+    return parentPath(target) + "/.listista-copy-"
+        + QByteArray::number(qint64(::getpid())) + '-'
+        + QByteArray::number(counter.fetchAndAddRelaxed(1));
+}
+
+inline void waitWhilePaused(const FileOps::Progress &progress)
+{
+    while (progress.paused && progress.paused() && !(progress.cancelled && progress.cancelled()))
+        QThread::msleep(50);
+}
+
+inline bool writeFully(int descriptor, const char *data, qint64 size)
+{
+    qint64 written = 0;
+    while (written < size) {
+        const ssize_t put = ::write(descriptor, data + written, size_t(size - written));
+        if (put <= 0)
+            return false;
+        written += put;
+    }
+    return true;
+}
+
+// Makes the renamed entry itself durable, not just the bytes in the file.
+inline void syncParent(const QByteArray &path)
+{
+    const QByteArray parent = parentPath(path);
+    const int descriptor = ::open(parent.constData(), O_RDONLY
+#if defined(O_DIRECTORY)
+                                                         | O_DIRECTORY
+#endif
+    );
+    if (descriptor >= 0) {
+        ::fsync(descriptor);
+        ::close(descriptor);
+    }
+}
+
+inline bool copyFileBytes(const QByteArray &source, const QByteArray &destination,
+                          const FileOps::Progress &progress, QString *error)
+{
+    struct stat info;
+    if (::lstat(source.constData(), &info) != 0) {
+        if (error)
+            *error = QObject::tr("Could not copy %1: it is not there").arg(leafDisplay(source));
+        return false;
+    }
+    if (!S_ISREG(info.st_mode)) {
+        if (error)
+            *error = QObject::tr("Could not copy %1: it is not a regular file")
+                         .arg(leafDisplay(source));
+        return false;
+    }
+
+    const int input = ::open(source.constData(), O_RDONLY);
+    if (input < 0) {
+        if (error)
+            *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
+        return false;
+    }
+
+    // The staged sibling is created before the bytes move, so a destination
+    // that cannot take the name fails with nothing left behind.
+    const QByteArray staged = stagedPath(destination);
+    // Read-write because the staged bytes are read back through this same
+    // descriptor to compare them with the source before anything is published.
+    const int output = ::open(staged.constData(), O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (output < 0) {
+        ::close(input);
+        if (error)
+            *error = QObject::tr("Could not write %1").arg(leafDisplay(destination));
+        return false;
+    }
+
+    QByteArray buffer;
+    buffer.resize(kCopyChunk);
+    QCryptographicHash sourceDigest(QCryptographicHash::Sha256);
+    QCryptographicHash stagedDigest(QCryptographicHash::Sha256);
+    bool ok = true;
+
+    for (;;) {
+        waitWhilePaused(progress);
+        if (progress.cancelled && progress.cancelled()) {
+            ok = false;
+            break;
+        }
+
+        const ssize_t got = ::read(input, buffer.data(), size_t(buffer.size()));
+        if (got < 0) {
+            if (error)
+                *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
+            ok = false;
+            break;
+        }
+        if (got == 0)
+            break;
+
+        if (!writeFully(output, buffer.constData(), got)) {
+            if (error)
+                *error = QObject::tr("Writing stopped at %1 — is the disk full?")
+                             .arg(leafDisplay(destination));
+            ok = false;
+            break;
+        }
+
+        sourceDigest.addData(buffer.constData(), got);
+        if (progress.step)
+            progress.step(got);
+    }
+
+    // Flush the staged bytes, then read them back through the descriptor the
+    // copy wrote through: this is the same check the ordinary copy makes.
+    bool synced = ok && ::fsync(output) == 0;
+    if (ok && synced && ::lseek(output, 0, SEEK_SET) == 0) {
+        for (;;) {
+            const ssize_t got = ::read(output, buffer.data(), size_t(buffer.size()));
+            if (got < 0) {
+                synced = false;
+                break;
+            }
+            if (got == 0)
+                break;
+            stagedDigest.addData(buffer.constData(), got);
+        }
+    } else if (ok) {
+        synced = false;
+    }
+    ::close(output);
+    ::close(input);
+
+    const QByteArray sourceSum = sourceDigest.result();
+    const QByteArray stagedSum = stagedDigest.result();
+    if (!ok || !synced || sourceSum.size() != 32 || sourceSum != stagedSum) {
+        ::unlink(staged.constData());
+        if (error && error->isEmpty()) {
+            *error = QObject::tr("Verification failed for %1").arg(leafDisplay(source));
+        }
+        return false;
+    }
+
+    // The same shape the ordinary copy gives the new file: its mode and the
+    // two timestamps it was read with.
+    ::chmod(staged.constData(), mode_t(info.st_mode & 07777));
+    struct timespec times[2];
+#if defined(Q_OS_MACOS)
+    times[0] = info.st_atimespec;
+    times[1] = info.st_mtimespec;
+#else
+    times[0] = info.st_atim;
+    times[1] = info.st_mtim;
+#endif
+    ::utimensat(AT_FDCWD, staged.constData(), times, 0);
+
+    // Never replace something that appeared under the destination name while
+    // the copy ran; the caller asked for a new name.
+    struct stat existing;
+    if (::lstat(destination.constData(), &existing) == 0) {
+        ::unlink(staged.constData());
+        if (error)
+            *error = QObject::tr("%1 already exists").arg(leafDisplay(destination));
+        return false;
+    }
+    if (::rename(staged.constData(), destination.constData()) != 0) {
+        ::unlink(staged.constData());
+        if (error)
+            *error = QObject::tr("Could not replace %1").arg(leafDisplay(destination));
+        return false;
+    }
+
+    syncParent(destination);
+    if (progress.itemDone)
+        progress.itemDone();
+    return true;
+}
+
+inline bool copyLinkBytes(const QByteArray &source, const QByteArray &destination,
+                          const FileOps::Progress &progress, QString *error)
+{
+    QByteArray target(4096, '\0');
+    const ssize_t length = ::readlink(source.constData(), target.data(), size_t(target.size()));
+    if (length <= 0 || length >= target.size()) {
+        if (error)
+            *error = QObject::tr("Could not read the link %1").arg(leafDisplay(source));
+        return false;
+    }
+    target.truncate(int(length));
+    if (::symlink(target.constData(), destination.constData()) != 0) {
+        if (error)
+            *error = QObject::tr("Could not create the link %1").arg(leafDisplay(destination));
+        return false;
+    }
+    syncParent(destination);
+    if (progress.itemDone)
+        progress.itemDone();
+    return true;
+}
+
+inline bool copyDirectoryBytes(const QByteArray &source, const QByteArray &destination,
+                               const FileOps::Progress &progress, QString *error)
+{
+    struct stat info;
+    if (::lstat(source.constData(), &info) != 0)
+        return copyFileBytes(source, destination, progress, error);
+
+    if (::mkdir(destination.constData(), mode_t(info.st_mode & 07777)) != 0) {
+        if (error)
+            *error = QObject::tr("Could not create %1").arg(leafDisplay(destination));
+        return false;
+    }
+
+    DIR *handle = ::opendir(source.constData());
+    if (!handle) {
+        if (error)
+            *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
+        ::rmdir(destination.constData());
+        return false;
+    }
+
+    bool ok = true;
+    while (const dirent *item = ::readdir(handle)) {
+        const char *name = item->d_name;
+        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+            continue;
+
+        waitWhilePaused(progress);
+        if (progress.cancelled && progress.cancelled()) {
+            ok = false;
+            break;
+        }
+
+        if (!copyDirectoryBytes(path(source, QByteArray(name)), path(destination, QByteArray(name)),
+                                progress, error)) {
+            ok = false;
+            break;
+        }
+    }
+    ::closedir(handle);
+
+    if (!ok) {
+        // A folder that stopped halfway must not be left looking like a copy,
+        // and the destination was created here, so removing it removes only
+        // what this call wrote.
+        removeTree(destination, nullptr);
+        return false;
+    }
+
+    syncParent(destination);
+    return true;
+}
+
+} // namespace detail
+
+// The URL the desktop opener needs for a path that has no QString form. The
+// bytes travel percent-encoded, which the platform decodes back to the same
+// bytes before it runs the program that opens the file.
+inline QUrl fileUrl(const QByteArray &path)
+{
+    return QUrl::fromEncoded(QByteArrayLiteral("file://") + detail::percentEncodedPath(path),
+                             QUrl::StrictMode);
+}
+
+// Copies one entry by its bytes. A file is staged beside the destination,
+// flushed, read back and compared by SHA-256, given the source's mode and
+// timestamps, and only then renamed into place. A folder is walked with the
+// same raw reads, and a symlink is copied as a link. Nothing is left behind at
+// the destination when any step fails.
+inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
+                      const FileOps::Progress &progress, QString *error)
+{
+    struct stat info;
+    if (::lstat(source.constData(), &info) != 0) {
+        if (error)
+            *error = QObject::tr("Could not copy %1: it is not there").arg(detail::leafDisplay(source));
+        return false;
+    }
+
+    if (S_ISLNK(info.st_mode))
+        return detail::copyLinkBytes(source, destination, progress, error);
+    if (S_ISDIR(info.st_mode))
+        return detail::copyDirectoryBytes(source, destination, progress, error);
+    return detail::copyFileBytes(source, destination, progress, error);
+}
+
+// Copy, verify, and only then remove the original. A failed removal says so;
+// the verified copy stays, so the data exists in both places.
+inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
+                      const FileOps::Progress &progress, QString *error)
+{
+    if (!copyEntry(source, destination, progress, error))
+        return false;
+
+    QString removeError;
+    if (!removeTree(source, &removeError)) {
+        if (error) {
+            *error = QObject::tr("%1 was copied to %2, but the original stayed: %3")
+                         .arg(detail::leafDisplay(source), detail::leafDisplay(destination),
+                              removeError);
+        }
+        return false;
+    }
+    return true;
+}
+
+// Moves one entry into the trash folder at `trashBase` (which holds `files` and
+// `info`, the freedesktop layout), writing the record that says where it came
+// from. A rename when the trash is on the same filesystem, a verified copy when
+// it is not; the file goes back to where it was if the record cannot be written.
+inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString *error)
+{
+    const QByteArray files = path(trashBase, QByteArrayLiteral("files"));
+    const QByteArray info = path(trashBase, QByteArrayLiteral("info"));
+    if (::mkdir(trashBase.constData(), 0700) != 0 && errno != EEXIST) {
+        if (error)
+            *error = QObject::tr("Could not create the trash folder");
+        return false;
+    }
+    if ((::mkdir(files.constData(), 0700) != 0 && errno != EEXIST)
+        || (::mkdir(info.constData(), 0700) != 0 && errno != EEXIST)) {
+        if (error)
+            *error = QObject::tr("Could not create the trash folder");
+        return false;
+    }
+
+    QByteArray stored;
+    for (int attempt = 0; attempt < 10000 && stored.isEmpty(); ++attempt) {
+        const QByteArray candidate
+            = "listista-" + QByteArray::number(QDateTime::currentMSecsSinceEpoch()) + '-'
+            + QByteArray::number(attempt);
+        struct stat existing;
+        if (::lstat(path(files, candidate).constData(), &existing) != 0)
+            stored = candidate;
+    }
+    if (stored.isEmpty()) {
+        if (error)
+            *error = QObject::tr("Could not find a free name in the trash");
+        return false;
+    }
+
+    const QByteArray storedPath = path(files, stored);
+    const FileOps::Progress noProgress;
+    if (::rename(source.constData(), storedPath.constData()) != 0) {
+        // Another filesystem: the copy is verified and the original is only
+        // removed after that, exactly like a move.
+        if (!moveEntry(source, storedPath, noProgress, error))
+            return false;
+    }
+
+    const QByteArray record = "[Trash Info]\nPath=" + detail::percentEncodedPath(source)
+        + "\nDeletionDate="
+        + QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8() + '\n';
+    const QByteArray infoPath = path(info, stored + QByteArrayLiteral(".trashinfo"));
+    const int descriptor = ::open(infoPath.constData(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (descriptor < 0 || !detail::writeFully(descriptor, record.constData(), record.size())
+        || ::fsync(descriptor) != 0) {
+        if (descriptor >= 0)
+            ::close(descriptor);
+        ::rename(storedPath.constData(), source.constData());
+        if (error)
+            *error = QObject::tr("Could not record where %1 came from, so it was put back")
+                         .arg(detail::leafDisplay(source));
+        return false;
+    }
+    ::close(descriptor);
+    return true;
+}
+
+// What a command that still needs a QString path says, so the user is never
+// told a file that is there does not exist.
+inline QString unsupported(const QString &name, const QString &operation)
+{
+    return QObject::tr("%1 has a name that is not valid UTF-8; %2 is not supported for it.")
+        .arg(name, operation);
+}
+
 #else // Q_OS_UNIX
 
 inline bool isLossy(const QByteArray &raw)
@@ -304,6 +733,48 @@ inline bool rename(const QByteArray &target, const QString &newName, QByteArray 
     if (error)
         *error = QObject::tr("Names that are not valid UTF-8 can only be handled on Unix.");
     return false;
+}
+
+inline QUrl fileUrl(const QByteArray &path)
+{
+    return QUrl::fromLocalFile(QFile::decodeName(path));
+}
+
+inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
+                      const FileOps::Progress &progress, QString *error)
+{
+    Q_UNUSED(source)
+    Q_UNUSED(destination)
+    Q_UNUSED(progress)
+    if (error)
+        *error = QObject::tr("Names that are not valid UTF-8 can only be handled on Unix.");
+    return false;
+}
+
+inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
+                      const FileOps::Progress &progress, QString *error)
+{
+    Q_UNUSED(source)
+    Q_UNUSED(destination)
+    Q_UNUSED(progress)
+    if (error)
+        *error = QObject::tr("Names that are not valid UTF-8 can only be handled on Unix.");
+    return false;
+}
+
+inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString *error)
+{
+    Q_UNUSED(source)
+    Q_UNUSED(trashBase)
+    if (error)
+        *error = QObject::tr("Names that are not valid UTF-8 can only be handled on Unix.");
+    return false;
+}
+
+inline QString unsupported(const QString &name, const QString &operation)
+{
+    return QObject::tr("%1 has a name that is not valid UTF-8; %2 is not supported for it.")
+        .arg(name, operation);
 }
 
 #endif // Q_OS_UNIX

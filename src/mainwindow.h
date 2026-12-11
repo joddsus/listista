@@ -136,6 +136,9 @@ private:
     void clipboardCopy(bool cut);
     void clipboardPaste();
     void copyToOtherPanel(bool moveFiles);
+    // True, with the reason in the status line, when the selection holds a
+    // name that has no QString form and this command cannot take its bytes.
+    bool refuseRawSelection(const QString &operation);
     // The two sides of the pre-transfer check: a dry run reports the whole
     // plan, while the destination check reports only the problems.
     void previewTransfer(bool reportPlan);

@@ -1534,8 +1534,8 @@ two operations that are a single system call on those bytes are done. The cost
 counts were taken on this tree:
 
 ```
-rg -c 'localPathOf|childUri|toLocalPath' src   # 93 matches in 12 files
-wc -l src/fileops.cpp                          # 3249
+content search for localPathOf, childUri, toLocalPath in src   # 93 hits, 12 files
+wc -l src/fileops.cpp                                          # 3249
 ```
 
 The touch points were counted with the same search this document uses; nothing

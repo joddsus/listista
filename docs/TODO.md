@@ -1597,7 +1597,8 @@ only under another locale. The check also became 3–4× cheaper than the encode
 it replaced. `TestRawName::displayLeavesOrdinaryNamesUnchanged` pins that
 definition whenever the system codec is UTF-8, which is the macOS case.
 
-The macOS job for the fix itself was cancelled by the runner queue, twice,
-before it ran a step, so that job has no log. Linux, FreeBSD and Windows ran
-the same change green. The macOS failure above is the one case the fix targets,
-and the pinned definition is the one that failed.
+The macOS job was cancelled by the runner queue three times, for the fix and
+for the test-only commit after it, before it ran a step, so those attempts have
+no log. Linux, FreeBSD and Windows ran the same change green. The macOS failure
+above is the one case the fix targets, and the pinned definition is the one that
+failed.

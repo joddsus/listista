@@ -91,7 +91,9 @@ void TestRawName::displayLeavesOrdinaryNamesUnchanged()
 #else
     // UTF-8 and a plain ASCII name are shown exactly as before, including a
     // name that holds a backslash: the escape is only for names that lost
-    // bytes, so it must not touch these.
+    // bytes, so it must not touch these. The composed accent matters: macOS
+    // encodes every path in NFD, so a round-trip test called this name lossy
+    // and escaped it, and the macOS job caught that before it shipped.
     const QByteArray unicode = QByteArrayLiteral("caf\xc3\xa9.txt");
     QVERIFY(!RawName::isLossy(unicode));
     QCOMPARE(RawName::display(unicode), QStringLiteral("café.txt"));

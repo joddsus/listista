@@ -67,14 +67,45 @@ inline int utf8Length(const QByteArray &raw, int at)
 
 } // namespace detail
 
-// True when the name does not survive a decode and an encode unchanged, so its
-// QString form has lost bytes. A name that survives is shown as it always was.
+// True when every byte is part of a well-formed UTF-8 sequence.
+inline bool isValidUtf8(const QByteArray &raw)
+{
+    for (int i = 0; i < raw.size();) {
+        const int length = detail::utf8Length(raw, i);
+        if (length <= 0)
+            return false;
+        i += length;
+    }
+    return true;
+}
+
+// True when the system codec is UTF-8, which is what every desktop Unix uses
+// and what macOS forces. The answer is taken from the codec itself: one accented
+// letter must encode to its two UTF-8 bytes. Asking the codec for its name is
+// not enough, because Qt reports some UTF-8 locales without one.
+inline bool localeIsUtf8()
+{
+    static const bool utf8
+        = QFile::encodeName(QString(QChar(0x00E9))) == QByteArrayLiteral("\xc3\xa9");
+    return utf8;
+}
+
+// True when the name has no lossless QString form, so its display must be
+// escaped and only the bytes can name the file. Under a UTF-8 locale that is
+// exactly "the bytes are not valid UTF-8". Comparing an encode with the raw
+// bytes would also call a name lossy merely because the platform normalises
+// it, which is what macOS does to every name: an NFC name would have been
+// escaped and sent down the byte path for no reason. Under another locale the
+// round trip is the honest test, because there a byte that is not UTF-8 can
+// still decode and encode back unchanged.
 // The listing passes the decoded form it already holds, so an ordinary folder
-// pays one encode per entry and no second decode.
+// pays no second decode.
 inline bool isLossy(const QByteArray &raw, const QString &decoded)
 {
     if (raw.isEmpty())
         return false;
+    if (localeIsUtf8())
+        return !isValidUtf8(raw);
     return QFile::encodeName(decoded) != raw;
 }
 

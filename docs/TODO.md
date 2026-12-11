@@ -1575,11 +1575,23 @@ rename-5000 160 ms, delete-5000 118 ms. Every number is worse than the window
 recorded earlier, including paths this change cannot touch (copy-5000 was 930 ms,
 copy-items 1371 ms), so the two windows cannot be compared; the runner had also
 restarted in between. The cost this change adds to a listing was measured alone
-instead, on the same machine: one `QFile::encodeName` per entry.
+instead, on the same machine: one validity scan per name.
 
 ```
-100000 encodes ms= 5.1, 7.5, 8.2     # scratch probe, Qt 6.12.1, -O2
+100000 checks ms= 1.7, 1.8, 1.7     # scratch probe, Qt 6.12.1, -O2
 ```
 
-That is about 1% of the 611 ms warm listing of 100,000 entries, and it buys the
-listing the ability to tell a lost byte from a real one.
+That is under 0.3% of the 611 ms warm listing of 100,000 entries, and it buys
+the listing the ability to tell a lost byte from a real one.
+
+### What the macOS job found
+
+The first version decided a name was lost by decoding it and encoding it back,
+which is exactly right on Linux and FreeBSD. macOS encodes every path in NFD,
+so the composed `café.txt` came back as different bytes and was shown escaped
+and sent down the byte path — for every accented name on that platform. The
+macOS job failed on `TestRawName::displayLeavesOrdinaryNamesUnchanged` on the
+first full run of this change, and the fix is the next commit. The test is the
+same definition of "lost" the code now uses: bytes that are not valid UTF-8 under a UTF-8 locale, and the round trip
+only under another locale. The check also became 3–4× cheaper than the encode
+it replaced.

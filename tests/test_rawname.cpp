@@ -179,6 +179,13 @@ void TestRawName::displayLeavesOrdinaryNamesUnchanged()
     if (RawName::localeIsUtf8()) {
         QVERIFY(RawName::isValidUtf8(unicode));
         QVERIFY(!RawName::isLossy(unicode));
+
+        // The probe above: macOS encodes é decomposed, so a probe that only
+        // knew the composed bytes reported "not UTF-8" on that platform. Both
+        // spellings are valid UTF-8 and neither is escaped.
+        const QByteArray decomposed = QByteArrayLiteral("cafe\xcc\x81.txt");
+        QVERIFY(RawName::isValidUtf8(decomposed));
+        QVERIFY(!RawName::isLossy(decomposed));
     }
 #endif
 }

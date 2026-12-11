@@ -91,12 +91,19 @@ inline bool isValidUtf8(const QByteArray &raw)
 
 // True when the system codec is UTF-8, which is what every desktop Unix uses
 // and what macOS forces. The answer is taken from the codec itself: one accented
-// letter must encode to its two UTF-8 bytes. Asking the codec for its name is
-// not enough, because Qt reports some UTF-8 locales without one.
+// letter must encode to its UTF-8 bytes. Asking the codec for its name is not
+// enough, because Qt reports some UTF-8 locales without one.
+// Both spellings of é count: Linux and FreeBSD write it composed, macOS writes
+// it decomposed. A probe that only knew the composed bytes said "not UTF-8" on
+// macOS, so every ordinary name there fell back to the round-trip test and a
+// composed name was escaped.
 inline bool localeIsUtf8()
 {
-    static const bool utf8
-        = QFile::encodeName(QString(QChar(0x00E9))) == QByteArrayLiteral("\xc3\xa9");
+    static const bool utf8 = [] {
+        const QByteArray encoded = QFile::encodeName(QString(QChar(0x00E9)));
+        return encoded == QByteArrayLiteral("\xc3\xa9")     // composed
+            || encoded == QByteArrayLiteral("e\xcc\x81");   // decomposed
+    }();
     return utf8;
 }
 

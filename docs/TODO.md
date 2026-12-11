@@ -1598,6 +1598,13 @@ cd /tmp/asan && ASAN_OPTIONS=detect_leaks=1 \
 # 100% tests passed out of 73, no sanitizer report
 ```
 
+One Windows job on this tree stopped before it compiled anything: the
+`msys2/setup-msys2` step could not reach `mirror.msys2.org` ("Operation too
+slow"), exited 1, and skipped every later step. The same code had passed the
+Windows job on `7c0b3134` minutes before. The token here cannot rerun a job, so
+the next push was the rerun; the build and test steps are what decide a Windows
+job, and this note is only here so nobody reads that red mark as a code fault.
+
 Seventy-three ctest targets, unchanged in number: `RawName` grew from 10 cases
 to 20 (open, copy with its digest, existing destination, no partial destination,
 move, trash, restore by bytes, restore without overwriting, refusal wording),

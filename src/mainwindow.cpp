@@ -5069,15 +5069,30 @@ void MainWindow::startRawTransfer(const QVector<Entry> &entries, const QByteArra
     // so Undo can remove the copy or move it back by the same bytes.
     auto record = std::make_shared<UndoStack::Entry>();
     record->type = moveFiles ? UndoStack::OpType::Move : UndoStack::OpType::Copy;
+    auto skipped = std::make_shared<int>(0);
+    // The conflict answer belongs to this job, so a queued job never inherits
+    // "Replace All" from the one before it.
+    auto conflictMode = std::make_shared<int>(0);
 
-    startTask(title, [this, entries, sourceDir, targetDir, moveFiles,
-                      record](FileOps::Progress &progress, QString *error) {
+    startTask(title, [this, entries, sourceDir, targetDir, moveFiles, record, skipped,
+                      conflictMode](FileOps::Progress &progress, QString *error) {
+        // An existing destination is answered by the ordinary transfer's own
+        // question, asked from this worker through the window, with the same
+        // sticky "All" answers for the rest of this job.
+        progress.conflict = [this, conflictMode](const QString &source, const QString &target) {
+            int result = FileOps::ConflictSkip;
+            QMetaObject::invokeMethod(this, [this, &result, source, target, conflictMode]() {
+                result = resolveConflict(source, target, conflictMode.get());
+            }, Qt::BlockingQueuedConnection);
+            return result;
+        };
+
         QStringList failed;
         for (const Entry &entry : entries) {
             if (progress.current)
                 progress.current(entry.name);
             const QByteArray source = RawName::path(sourceDir, entry.rawName);
-            const QByteArray destination = RawName::path(targetDir, entry.rawName);
+            QByteArray destination = RawName::path(targetDir, entry.rawName);
 
             // A destination that will not take the bytes is refused before any
             // data moves, with the sentence every other refusal uses.
@@ -5088,11 +5103,38 @@ void MainWindow::startRawTransfer(const QVector<Entry> &entries, const QByteArra
                 continue;
             }
 
+            // Keep both takes the ordinary " (2)" spelling, written by bytes, so
+            // the name that lands on disk is exact. Replace swaps the entry
+            // only for a complete copy; Skip leaves both sides as they are.
+            bool replaceExisting = false;
+            if (source != destination && RawName::exists(destination)) {
+                const int action = progress.conflict(RawName::display(source),
+                                                     RawName::display(destination));
+                if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll) {
+                    ++*skipped;
+                    continue;
+                }
+                if (action == FileOps::ConflictAbort) {
+                    if (progress.requestCancel)
+                        progress.requestCancel();
+                    break;
+                }
+                if (action == FileOps::ConflictKeepBoth
+                    || action == FileOps::ConflictKeepBothAll) {
+                    destination = RawName::path(
+                        targetDir, RawName::uniqueName(targetDir, entry.rawName));
+                } else {
+                    replaceExisting = true;
+                }
+            }
+
             QString rawError;
             QByteArray digest;
             const bool ok = moveFiles
-                ? RawName::moveEntry(source, destination, progress, &rawError, &digest)
-                : RawName::copyEntry(source, destination, progress, &rawError, &digest);
+                ? RawName::moveEntry(source, destination, progress, &rawError, &digest,
+                                     replaceExisting)
+                : RawName::copyEntry(source, destination, progress, &rawError, &digest,
+                                     replaceExisting);
             if (ok) {
                 record->rawSources.append(source);
                 record->rawDestinations.append(destination);
@@ -5104,7 +5146,8 @@ void MainWindow::startRawTransfer(const QVector<Entry> &entries, const QByteArra
                 *error = rawError;
         }
         return failed;
-    }, QString(), [this, record, doneText](const TaskOutcome &outcome) {
+    }, QString(), [this, record, skipped, doneText](const TaskOutcome &outcome) {
+        m_lastJobSkipped = *skipped;
         if (outcome.cancelled || !outcome.failed.isEmpty() || !outcome.error.isEmpty())
             return;
         if (!record->rawDestinations.isEmpty())

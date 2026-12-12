@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <functional>
 #include <memory>
 
 #include "command.h"
@@ -120,6 +121,69 @@ void answerNextQuestion()
     });
 }
 
+// An existing destination is answered by the ordinary transfer's own conflict
+// box. The question comes from the transfer worker, so it can appear after the
+// command returns; this clicks the button with `label` whenever the box shows
+// up. A box it cannot answer is released with Abort, so a broken question fails
+// the case instead of hanging the suite.
+void answerNextConflict(const QString &label)
+{
+    auto attempts = std::make_shared<int>(500);
+    auto tick = std::make_shared<std::function<void()>>();
+    *tick = [label, attempts, tick]() {
+        if (--*attempts <= 0)
+            return;
+        QMessageBox *box = nullptr;
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            auto *candidate = qobject_cast<QMessageBox *>(widget);
+            if (candidate && candidate->windowTitle() == QStringLiteral("File already exists"))
+                box = candidate;
+        }
+        if (!box) {
+            QTimer::singleShot(20, *tick);
+            return;
+        }
+        QAbstractButton *wanted = nullptr;
+        QAbstractButton *release = nullptr;
+        for (QAbstractButton *button : box->buttons()) {
+            if (button->text() == label)
+                wanted = button;
+            if (button->text() == QStringLiteral("Abort"))
+                release = button;
+        }
+        if (wanted) {
+            wanted->click();
+            return;
+        }
+        if (release) {
+            release->click();
+            return;
+        }
+        QTimer::singleShot(20, *tick);
+    };
+    QTimer::singleShot(0, *tick);
+}
+
+// The names in `folder`, exactly as the folder holds them. QDir drops a name
+// that is not valid UTF-8, so a count of the destination is read with readdir.
+QVector<QByteArray> rawNamesIn(const QString &folder)
+{
+    QVector<QByteArray> names;
+#if defined(Q_OS_UNIX)
+    if (DIR *handle = ::opendir(QFile::encodeName(folder).constData())) {
+        while (const dirent *item = ::readdir(handle)) {
+            const QByteArray name(item->d_name);
+            if (name != "." && name != "..")
+                names.append(name);
+        }
+        ::closedir(handle);
+    }
+#else
+    Q_UNUSED(folder)
+#endif
+    return names;
+}
+
 QByteArray readRawBytes(const QByteArray &path)
 {
     QByteArray data;
@@ -196,6 +260,9 @@ private slots:
     void emptyingTheTrashKeepsAnOrdinaryEntry();
     void damagedRawPayloadPastesNothing();
     void pastingIntoTheSourceFolderLeavesItAlone();
+    void rawConflictReplaceSwapsTheBytes();
+    void rawConflictSkipKeepsTheDestination();
+    void rawConflictKeepBothWritesTheExactName();
     void draggingARawNameIsRefused();
     void trashRestorePutsTheExactBytesBack();
 
@@ -1120,6 +1187,108 @@ void TestPreviewWindow::pastingIntoTheSourceFolderLeavesItAlone()
              QStringLiteral("The items are already in this folder."));
     QCOMPARE(readRawBytes(source), QByteArrayLiteral("stay here"));
     QCOMPARE(panel->model()->rowCount(), 1);
+    window.close();
+#endif
+}
+
+// A raw-name copy that meets its own name at the destination asks the same
+// question an ordinary copy asks. Replace swaps the bytes and leaves the source.
+void TestPreviewWindow::rawConflictReplaceSwapsTheBytes()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-conflict-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("new bytes")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(makeRawFile(destination, QByteArrayLiteral("old bytes")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-conflict-\\xFF.txt")));
+
+    answerNextConflict(QStringLiteral("Replace"));
+    runCommand(QStringLiteral("file.copy"));
+
+    QTRY_COMPARE_WITH_TIMEOUT(readRawBytes(destination), QByteArrayLiteral("new bytes"), 10000);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("new bytes"));
+    // Replace does not also keep the old name as a second entry.
+    QCOMPARE(rawNamesIn(destPath()).size(), 1);
+    window.close();
+#endif
+}
+
+// Skip leaves both sides exactly as they were, says so, and is not a failure.
+void TestPreviewWindow::rawConflictSkipKeepsTheDestination()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-skip-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("new bytes")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(makeRawFile(destination, QByteArrayLiteral("old bytes")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-skip-\\xFF.txt")));
+
+    answerNextConflict(QStringLiteral("Skip"));
+    runCommand(QStringLiteral("file.copy"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(
+        window.statusBar()->currentMessage().contains(QStringLiteral("1 skipped")), 10000);
+    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("old bytes"));
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("new bytes"));
+    QCOMPARE(rawNamesIn(destPath()).size(), 1);
+    window.close();
+#endif
+}
+
+// Keep both writes the ordinary " (2)" spelling with the source's bytes, so the
+// name that lands on disk is the exact byte string, and Undo removes only it.
+void TestPreviewWindow::rawConflictKeepBothWritesTheExactName()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-keep-\xff.txt");
+    const QByteArray keptName = QByteArrayLiteral("raw-keep-\xff (2).txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
+    const QByteArray kept = RawName::path(QFile::encodeName(destPath()), keptName);
+    if (!makeRawFile(source, QByteArrayLiteral("new bytes")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(makeRawFile(destination, QByteArrayLiteral("old bytes")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-keep-\\xFF.txt")));
+
+    answerNextConflict(QStringLiteral("Keep both"));
+    runCommand(QStringLiteral("file.copy"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(::access(kept.constData(), F_OK) == 0, 10000);
+    QCOMPARE(readRawBytes(kept), QByteArrayLiteral("new bytes"));
+    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("old bytes"));
+
+    // The name on disk, read from the folder itself, is the exact byte string.
+    QVERIFY2(rawNamesIn(destPath()).contains(keptName),
+             "the kept copy is not under the exact bytes");
+
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             5000);
+    // The journal kept the kept-both name, so Undo removes only that copy.
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(kept.constData(), F_OK) != 0, 5000);
+    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("old bytes"));
     window.close();
 #endif
 }

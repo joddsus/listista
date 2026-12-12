@@ -426,7 +426,7 @@ inline void syncParent(const QByteArray &path)
 
 inline bool copyFileBytes(const QByteArray &source, const QByteArray &destination,
                           const FileOps::Progress &progress, QString *error,
-                          QByteArray *digest)
+                          QByteArray *digest, bool replaceExisting = false)
 {
     struct stat info;
     if (::lstat(source.constData(), &info) != 0) {
@@ -541,9 +541,10 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
     ::utimensat(AT_FDCWD, staged.constData(), times, 0);
 
     // Never replace something that appeared under the destination name while
-    // the copy ran; the caller asked for a new name.
+    // the copy ran unless the caller chose Replace; the publish below is one
+    // rename, so the old file is swapped out only for complete, checked bytes.
     struct stat existing;
-    if (::lstat(destination.constData(), &existing) == 0) {
+    if (!replaceExisting && ::lstat(destination.constData(), &existing) == 0) {
         ::unlink(staged.constData());
         if (error)
             *error = QObject::tr("%1 already exists").arg(leafDisplay(destination));
@@ -565,7 +566,8 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
 }
 
 inline bool copyLinkBytes(const QByteArray &source, const QByteArray &destination,
-                          const FileOps::Progress &progress, QString *error)
+                          const FileOps::Progress &progress, QString *error,
+                          bool replaceExisting = false)
 {
     QByteArray target(4096, '\0');
     const ssize_t length = ::readlink(source.constData(), target.data(), size_t(target.size()));
@@ -575,6 +577,14 @@ inline bool copyLinkBytes(const QByteArray &source, const QByteArray &destinatio
         return false;
     }
     target.truncate(int(length));
+    // A link replaces a file or another link; unlinking a folder is a tree
+    // removal the caller did not ask this copy for, so it is refused instead.
+    if (replaceExisting && existsBytes(destination)
+        && ::unlink(destination.constData()) != 0) {
+        if (error)
+            *error = QObject::tr("Could not replace %1").arg(leafDisplay(destination));
+        return false;
+    }
     if (::symlink(target.constData(), destination.constData()) != 0) {
         if (error)
             *error = QObject::tr("Could not create the link %1").arg(leafDisplay(destination));
@@ -655,10 +665,12 @@ inline QUrl fileUrl(const QByteArray &path)
 // flushed, read back and compared by SHA-256, given the source's mode and
 // timestamps, and only then renamed into place. A folder is walked with the
 // same raw reads, and a symlink is copied as a link. Nothing is left behind at
-// the destination when any step fails.
+// the destination when any step fails. With `replaceExisting` the destination
+// is swapped out only for a complete copy: a file by one rename, a folder
+// through a private staging copy, so a failed replacement keeps the old entry.
 inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
                       const FileOps::Progress &progress, QString *error,
-                      QByteArray *digest = nullptr)
+                      QByteArray *digest = nullptr, bool replaceExisting = false)
 {
     if (digest)
         digest->clear();
@@ -671,16 +683,53 @@ inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
     }
 
     if (S_ISLNK(info.st_mode))
-        return detail::copyLinkBytes(source, destination, progress, error);
-    if (S_ISDIR(info.st_mode))
-        return detail::copyDirectoryBytes(source, destination, progress, error, digest);
-    return detail::copyFileBytes(source, destination, progress, error, digest);
+        return detail::copyLinkBytes(source, destination, progress, error, replaceExisting);
+    if (S_ISDIR(info.st_mode)) {
+        if (!replaceExisting || !detail::existsBytes(destination))
+            return detail::copyDirectoryBytes(source, destination, progress, error, digest);
+
+        const QByteArray staged = detail::stagedPath(destination);
+        if (!detail::copyDirectoryBytes(source, staged, progress, error, digest))
+            return false;
+        const QByteArray backup = detail::stagedPath(destination);
+        if (::rename(destination.constData(), backup.constData()) != 0
+            || ::rename(staged.constData(), destination.constData()) != 0) {
+            ::rename(backup.constData(), destination.constData());
+            removeTree(staged, nullptr);
+            if (error && error->isEmpty())
+                *error = QObject::tr("Could not replace %1").arg(detail::leafDisplay(destination));
+            return false;
+        }
+        removeTree(backup, nullptr);
+        detail::syncParent(destination);
+        return true;
+    }
+    return detail::copyFileBytes(source, destination, progress, error, digest, replaceExisting);
 }
 
 // True when something (including a dangling link) is there under these bytes.
 inline bool exists(const QByteArray &path)
 {
     return detail::existsBytes(path);
+}
+
+// A free name in `dir` for `name`, spelled the way the ordinary transfer
+// spells a kept copy: "stem (2).ext". The bytes of `name` come back unchanged
+// when the name is free, so the caller can write them without decoding.
+inline QByteArray uniqueName(const QByteArray &dir, const QByteArray &name)
+{
+    if (!detail::existsBytes(path(dir, name)))
+        return name;
+    const int dot = name.lastIndexOf('.');
+    const QByteArray stem = dot > 0 ? name.left(dot) : name;
+    const QByteArray suffix = dot > 0 ? name.mid(dot) : QByteArray();
+    for (int i = 2; i < 10000; ++i) {
+        const QByteArray candidate
+            = stem + " (" + QByteArray::number(i) + ')' + suffix;
+        if (!detail::existsBytes(path(dir, candidate)))
+            return candidate;
+    }
+    return name;
 }
 
 // Percent-encoded bytes, for a clipboard payload that has to carry a name no
@@ -755,9 +804,9 @@ inline bool renameEntry(const QByteArray &source, const QByteArray &destination,
 // the verified copy stays, so the data exists in both places.
 inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
                       const FileOps::Progress &progress, QString *error,
-                      QByteArray *digest = nullptr)
+                      QByteArray *digest = nullptr, bool replaceExisting = false)
 {
-    if (!copyEntry(source, destination, progress, error, digest))
+    if (!copyEntry(source, destination, progress, error, digest, replaceExisting))
         return false;
 
     QString removeError;
@@ -991,11 +1040,12 @@ inline QUrl fileUrl(const QByteArray &path)
 
 inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
                       const FileOps::Progress &progress, QString *error,
-                      QByteArray *digest = nullptr)
+                      QByteArray *digest = nullptr, bool replaceExisting = false)
 {
     Q_UNUSED(source)
     Q_UNUSED(destination)
     Q_UNUSED(progress)
+    Q_UNUSED(replaceExisting)
     if (digest)
         digest->clear();
     if (error)
@@ -1005,11 +1055,12 @@ inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
 
 inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
                       const FileOps::Progress &progress, QString *error,
-                      QByteArray *digest = nullptr)
+                      QByteArray *digest = nullptr, bool replaceExisting = false)
 {
     Q_UNUSED(source)
     Q_UNUSED(destination)
     Q_UNUSED(progress)
+    Q_UNUSED(replaceExisting)
     if (digest)
         digest->clear();
     if (error)
@@ -1021,6 +1072,12 @@ inline bool exists(const QByteArray &path)
 {
     Q_UNUSED(path)
     return false;
+}
+
+inline QByteArray uniqueName(const QByteArray &dir, const QByteArray &name)
+{
+    Q_UNUSED(dir)
+    return name;
 }
 
 inline QByteArray fileDigest(const QByteArray &path)

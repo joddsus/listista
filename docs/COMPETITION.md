@@ -5,10 +5,11 @@ Last updated: 2026-12-10.
 This is the competitive survey behind the capability work: what the file
 managers people actually use in 2026 offer, what Listista already does, and
 what it still does not. It is a survey of *documented, user-visible features*;
-vendor "fast" claims are not comparable numbers. For speed, there is now a
-same-machine measurement against two of these tools: ranger and lf, driven on
-the same scratch trees, in `docs/TODO.md` under "Measured against ranger and
-lf".
+vendor "fast" claims are not comparable numbers. For speed, there is a
+same-machine measurement of enumeration, recursive search and bulk copy against
+`find`, `fd`, `cp`, `rsync`, `lf` and `ranger`, with the per-product capability
+table, in `docs/BENCHMARKS.md`. The earlier, listing-only comparison is in
+`docs/TODO.md` under "Measured against ranger and lf".
 
 Where this file says Listista has something, it means the code and the test
 suite have it (see `docs/ROADMAP.md` for what is verified on which platform).
@@ -306,13 +307,14 @@ end-to-end speedup was ever claimed for this change.
 
 ## What to measure next
 
-The claim "as fast as the competition" needs numbers we do not have yet:
+`docs/BENCHMARKS.md` records what is measured now: enumeration of 20,000
+entries, recursive name search and bulk copy against `find`, `fd`, `cp`,
+`rsync`, `lf` and `ranger`, with medians over paired rounds. Still unmeasured:
 
 - cold and warm listing of 1M entry folders (10k, 100k and 500k are measured
   on tmpfs: see "First listing of a big folder" and "First rows of a very
   large folder");
-- listing over a slow network share;
-- copy throughput against `cp -r` on the same files;
+- listing and copy over a slow network share, and on a real disk;
 - startup to first painted row;
 - scroll frame time in the thumbnail grid.
 

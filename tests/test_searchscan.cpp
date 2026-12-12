@@ -24,6 +24,7 @@ private slots:
     void filtersByExtensionSizeAndDate();
     void hiddenAndFoldersAreOptional();
     void doesNotFollowSymlinkedFolders();
+    void keepsWalkingPastADanglingLink();
     void searchesFileContents();
     void contentSearchIgnoresBinaryAndLargeFiles();
     void cancellationStopsEarly();
@@ -151,6 +152,27 @@ void TestSearchScan::doesNotFollowSymlinkedFolders()
     const SearchScan::Result result = SearchScan::run(root, SearchScan::Query());
     QVERIFY(result.matches.isEmpty());
     QVERIFY(!result.matches.contains(outside + QStringLiteral("/hidden-away.txt")));
+}
+
+// A dangling link has no target, so its kind cannot come from the directory
+// entry: the scan must not mistake it for a folder, and must keep looking in
+// the folder that holds it.
+void TestSearchScan::keepsWalkingPastADanglingLink()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so there is no link to check.");
+    QVERIFY(QFile::link(tmp.path() + QStringLiteral("/not-there"),
+                        tmp.path() + QStringLiteral("/gone")));
+    write(tmp.path() + QStringLiteral("/match.txt"), "x");
+
+    SearchScan::Query query;
+    query.nameContains = QStringLiteral("match");
+    const SearchScan::Result result = SearchScan::run(tmp.path(), query);
+    QCOMPARE(result.matches.size(), 1);
+    QCOMPARE(result.matches.first(), tmp.path() + QStringLiteral("/match.txt"));
+    QVERIFY(result.unreadableFolders.isEmpty());
 }
 
 void TestSearchScan::searchesFileContents()

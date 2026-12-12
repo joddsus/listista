@@ -111,16 +111,19 @@ def measure_tui(tool, root, folder, rounds):
             started = time.monotonic()
             process, master = spawn(command, root, home)
             try:
+                # One round that misses a frame is a lost sample, not a failed
+                # measurement: the tool is restarted and the round is dropped,
+                # so a single slow start cannot throw away the other rounds.
                 if not wait_for(master, screen, stream,
                                 lambda text: NAME.search(text) is not None,
                                 FIRST_FRAME_TIMEOUT):
-                    print('%s: no first frame' % tool)
-                    return 1
+                    print('%s: no first frame in this round' % tool)
+                    continue
                 first = (time.monotonic() - started) * 1000.0
                 os.write(master, b'G')
                 if not wait_for(master, screen, stream, lambda text: last in text, 180):
-                    print('%s: last entry never appeared' % tool)
-                    return 1
+                    print('%s: last entry never appeared in this round' % tool)
+                    continue
                 full = (time.monotonic() - started) * 1000.0
             finally:
                 try:
@@ -134,6 +137,9 @@ def measure_tui(tool, root, folder, rounds):
             print('COMPETITOR %s first-frame-ms=%.0f full-ms=%.0f' % (tool, first, full))
     finally:
         shutil.rmtree(home, ignore_errors=True)
+    if not results:
+        print('%s: no round produced a frame' % tool)
+        return 1
     return 0
 
 

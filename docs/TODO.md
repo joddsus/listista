@@ -1,6 +1,33 @@
 # Listista TODO
 
-Last updated: 2026-12-11.
+Last updated: 2026-12-12.
+
+## Search no longer stats a tree to look at its names (12 December 2026)
+
+A reproducible benchmark now answers "how fast is Listista against the field"
+for the three heavy paths: `tools/bench.py` builds a fresh tree (20,000 files in
+one folder, 20,000 in 200 folders, 5,000 copy files, four 16 MiB files), runs
+`tests/bench_workload` for Listista's own enumeration, search and copy calls,
+and runs `find`, `fd`, `cp`, `rsync`, `lf` and `ranger` on the same tree, with a
+warm-up round and medians over paired rounds. The numbers, the capability table
+and the limits are in `docs/BENCHMARKS.md`.
+
+The measurement found one defect: a recursive name search over 20,000 files took
+159-206 ms against 15-33 ms for `find -name`, because `SearchScan::run` built a
+`QFileInfo` (one stat) for every entry and sorted every folder even when the
+query only needed the name. It now reads the folder with `readdir` and takes the
+kind from `d_type`, stats a link only to learn whether it points at a folder,
+and reads size and date only when the query filters on them. Paired before/after
+on the same tree: **159 → 10 ms** (seven pairs, median), while the unchanged
+enumeration row moved 143 → 133 ms and shows the sandbox's noise. Search is now
+about 2.5× faster than `find` and `fd` on the same tree.
+
+Checked: `tests/test_searchscan.cpp` (16 cases, including a new dangling-link
+case for the `d_type` branch) and `tests/test_searchtask.cpp`; the full release
+and ASan/UBSan suites. Copy stays slower than `cp -a` (1.5×) and `rsync -a`
+(2.2×) because it hashes, fsyncs and reads back every file; that is the price of
+the guarantee in `docs/SAFETY_FIXES.md`, not a defect, and it is recorded rather
+than removed.
 
 ## Remote branch audit: no branch was lost (10 December 2026)
 

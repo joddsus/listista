@@ -368,6 +368,16 @@ add_executable(bench_paths bench_paths.cpp ../src/dirmodel.cpp
 target_include_directories(bench_paths PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_paths PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 
+# The workload benchmark behind docs/BENCHMARKS.md: directory enumeration,
+# recursive name search and bulk copy through the same classes the window uses.
+# Not a ctest test, for the same reason as the two above.
+add_executable(bench_workload bench_workload.cpp ../src/searchscan.cpp ../src/vfs.cpp
+    ../src/vfs_local.cpp ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
+    ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
+    ../src/treesnapshot.cpp ../src/atomicfile.cpp)
+target_include_directories(bench_workload PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(bench_workload PRIVATE Qt6::Core Qt6::Test)
+
 # The real window, so the sort commands are exercised through the command ids
 # the View menu and palette use rather than only through Panel's API.
 add_executable(test_sortcommands test_sortcommands.cpp

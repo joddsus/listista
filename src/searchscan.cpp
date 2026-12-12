@@ -5,10 +5,155 @@
 #include <QFileInfo>
 #include <QObject>
 
+#include <QVector>
+
+#if defined(Q_OS_UNIX)
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
+
 #include "pathsafety.h"
 #include "vfs.h"
 
 namespace {
+
+// One entry as the directory read gives it: the name always, and the kind
+// whenever the filesystem reports it without a stat. Metadata (size, date) is
+// only read when the query actually filters on it. A name search over a
+// 20,000-file tree used to stat every entry through QFileInfo and sort every
+// folder; measured against `find -name` that was 194 ms against 26 ms.
+struct ChildEntry
+{
+    QString name;
+    bool isDir = false;
+    bool isSymLink = false;
+    bool hasMetadata = false;
+    qint64 size = 0;
+    QDateTime modified;
+};
+
+// Fills `children` with one folder's entries, in the order the filesystem
+// returns them. Returns false when the folder cannot be read, so the caller can
+// report it instead of showing an empty result.
+bool readChildren(const QString &dirPath, bool includeHidden, QVector<ChildEntry> *children)
+{
+    children->clear();
+#if defined(Q_OS_UNIX)
+    const QByteArray root = QFile::encodeName(dirPath);
+    DIR *handle = ::opendir(root.constData());
+    if (!handle)
+        return false;
+    while (const dirent *item = ::readdir(handle)) {
+        const char *raw = item->d_name;
+        // QDir always leaves out the two dot entries.
+        if (raw[0] == '.' && (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0')))
+            continue;
+        // On Unix Qt's Hidden filter means a name that starts with a dot.
+        if (!includeHidden && raw[0] == '.')
+            continue;
+
+        ChildEntry child;
+        child.name = QFile::decodeName(raw);
+
+        // d_type is the file's kind straight from the directory read: no stat
+        // for an ordinary file or folder. A link still needs the target's kind,
+        // because a link to a folder is neither listed nor walked, and a
+        // filesystem that reports DT_UNKNOWN needs a stat to say anything.
+        switch (item->d_type) {
+        case DT_DIR:
+            child.isDir = true;
+            break;
+        case DT_REG:
+            break;
+        case DT_LNK: {
+            child.isSymLink = true;
+            QByteArray full = root;
+            if (!full.endsWith('/'))
+                full += '/';
+            full += raw;
+            struct stat target;
+            child.isDir = ::stat(full.constData(), &target) == 0 && S_ISDIR(target.st_mode);
+            break;
+        }
+        default: {
+            QByteArray full = root;
+            if (!full.endsWith('/'))
+                full += '/';
+            full += raw;
+            struct stat info;
+            if (::lstat(full.constData(), &info) == 0) {
+                child.isSymLink = S_ISLNK(info.st_mode);
+                child.isDir = S_ISDIR(info.st_mode);
+                if (child.isSymLink) {
+                    struct stat target;
+                    child.isDir = ::stat(full.constData(), &target) == 0
+                        && S_ISDIR(target.st_mode);
+                }
+            }
+            break;
+        }
+        }
+        children->append(child);
+    }
+    ::closedir(handle);
+    return true;
+#else
+    QDir dir(dirPath);
+    if (!dir.isReadable())
+        return false;
+
+    QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
+    if (includeHidden)
+        filters |= QDir::Hidden;
+
+    // Qt reads the name and the attributes of every entry in the same directory
+    // call on Windows, so its metadata comes for free here.
+    const QFileInfoList entries = dir.entryInfoList(filters, QDir::Name);
+    children->reserve(entries.size());
+    for (const QFileInfo &info : entries) {
+        ChildEntry child;
+        child.name = info.fileName();
+        child.isDir = info.isDir();
+        child.isSymLink = info.isSymLink();
+        child.hasMetadata = true;
+        child.size = child.isDir ? 0 : info.size();
+        child.modified = info.lastModified();
+        children->append(child);
+    }
+    return true;
+#endif
+}
+
+// True when the query rejects the entry on its extension, size or date. A
+// query with none of those filters is answered from the name alone, which is
+// what keeps a plain name search free of stats.
+bool filtersPass(const SearchScan::Query &query, const ChildEntry &child, const QString &path)
+{
+    if (!query.extension.isEmpty()) {
+        QString wanted = query.extension.toLower();
+        if (wanted.startsWith(QLatin1Char('.')))
+            wanted.remove(0, 1);
+        if (QFileInfo(child.name).suffix().toLower() != wanted)
+            return false;
+    }
+    if (query.minBytes <= 0 && query.maxBytes < 0 && !query.modifiedAfter.isValid())
+        return true;
+
+    qint64 size = child.size;
+    QDateTime modified = child.modified;
+    if (!child.hasMetadata) {
+        const QFileInfo info(path);
+        size = info.size();
+        modified = info.lastModified();
+    }
+    if (query.minBytes > 0 && size < query.minBytes)
+        return false;
+    if (query.maxBytes >= 0 && size > query.maxBytes)
+        return false;
+    if (query.modifiedAfter.isValid() && modified < query.modifiedAfter)
+        return false;
+    return true;
+}
 
 bool isBinary(const QByteArray &head)
 {
@@ -92,41 +237,37 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
         return false;
     };
 
-    // The name is checked separately from the other filters: a content match
-    // is allowed to name a file whose name does not contain the text.
-    const auto filtersPass = [&](const QFileInfo &info) {
-        return matchesFilters(query, info.fileName(), info.size(), info.lastModified());
-    };
-
     std::function<void(const QString &)> scan = [&](const QString &dirPath) {
         if (stopped())
             return;
 
-        QDir dir(dirPath);
-        if (!dir.isReadable()) {
+        QVector<ChildEntry> children;
+        if (!readChildren(dirPath, query.includeHidden, &children)) {
             result.unreadableFolders.append(dirPath);
             return;
         }
 
-        QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
-        if (query.includeHidden)
-            filters |= QDir::Hidden;
-
-        const QFileInfoList children = dir.entryInfoList(filters, QDir::Name);
-        for (const QFileInfo &info : children) {
+        const QString base = dirPath.endsWith(QLatin1Char('/'))
+            ? dirPath : dirPath + QLatin1Char('/');
+        for (const ChildEntry &child : children) {
             if (stopped())
                 return;
 
             ++result.scannedEntries;
+            const QString path = base + child.name;
             if (callbacks.current)
-                callbacks.current(info.absoluteFilePath());
+                callbacks.current(path);
 
             // A symlinked folder is never followed: it could loop, and its
-            // contents belong to another place in the tree.
-            if (info.isDir() && !info.isSymLink()) {
-                if (query.includeFolders && filtersPass(info)
-                    && matchesName(query, info.fileName())) {
-                    result.matches.append(info.absoluteFilePath());
+            // contents belong to another place in the tree. It is not listed
+            // as a match either, as before.
+            if (child.isDir) {
+                if (child.isSymLink)
+                    continue;
+
+                if (query.includeFolders && filtersPass(query, child, path)
+                    && matchesName(query, child.name)) {
+                    result.matches.append(path);
                     if (callbacks.matched)
                         callbacks.matched(int(result.matches.size()));
                     if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -134,31 +275,28 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
                         return;
                     }
                 }
-                scan(info.absoluteFilePath());
+                scan(path);
                 continue;
             }
 
-            if (info.isDir())
+            if (!filtersPass(query, child, path))
                 continue;
 
-            if (!filtersPass(info))
-                continue;
-
-            bool matched = matchesName(query, info.fileName());
+            bool matched = matchesName(query, child.name);
 
             // Content search is an extra way to match, never a replacement for
             // a name match: a file whose name matches is listed even when its
             // content is binary.
             if (!matched && query.searchContents && !query.nameContains.isEmpty()) {
                 ++result.contentFilesRead;
-                matched = contentMatches(info.absoluteFilePath(), query.nameContains,
-                                         query.maxContentBytes, nullptr);
+                matched = contentMatches(path, query.nameContains, query.maxContentBytes,
+                                         nullptr);
             }
 
             if (!matched)
                 continue;
 
-            result.matches.append(info.absoluteFilePath());
+            result.matches.append(path);
             if (callbacks.matched)
                 callbacks.matched(int(result.matches.size()));
             if (maximumResults > 0 && result.matches.size() >= maximumResults) {

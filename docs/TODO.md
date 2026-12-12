@@ -1624,6 +1624,13 @@ cd /tmp/asan && ASAN_OPTIONS=detect_leaks=1 \
 # 100% tests passed out of 73, no sanitizer report
 ```
 
+(12 December 2026) Both suites were run again on the tree that gives a raw-name
+transfer the ordinary conflict choice: `100% tests passed out of 73` in `/tmp/b3`
+(release) and `100% tests passed out of 73` in `/tmp/asan` with no
+AddressSanitizer and no UndefinedBehaviorSanitizer report. The real-window case
+`rawConflictKeepBothWritesTheExactName` was run eight times on its own and once
+with three other copies of the suite in parallel, without a failure.
+
 One Windows job on this tree stopped before it compiled anything: the
 `msys2/setup-msys2` step could not reach `mirror.msys2.org` ("Operation too
 slow"), exited 1, and skipped every later step. The same code had passed the

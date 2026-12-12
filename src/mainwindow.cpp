@@ -2477,12 +2477,18 @@ void MainWindow::registerCommands()
                               QMessageBox::warning(this, tr("Rename"), rawError);
                               return;
                           }
+                          // The journal keeps both ends as bytes, so Undo can put
+                          // the original name back even though it has no QString
+                          // form. The new name is ordinary, so its bytes are its
+                          // text.
+                          UndoStack::Entry ue;
+                          ue.type = UndoStack::OpType::Rename;
+                          ue.rawSources = {source};
+                          ue.rawDestinations = {QFile::encodeName(renamed)};
+                          m_undoStack.push(ue);
                           panel->model()->refresh();
                           panel->selectName(name.trimmed());
-                          statusBar()->showMessage(
-                              tr("Renamed %1. Its old name could not be restored by Undo.")
-                                  .arg(currentEntry.name),
-                              6000);
+                          statusBar()->showMessage(tr("Renamed %1.").arg(currentEntry.name), 6000);
                           return;
                       }
 
@@ -2730,6 +2736,7 @@ void MainWindow::registerCommands()
                               QFileInfo(FileOps::trashFolderPath()).absolutePath());
                           QStringList failures;
                           QStringList trashNames;
+                          QVector<RecoveryBin::RawEntry> rawFailed;
                           for (const Entry &entry : rawEntries) {
                               QString rawError;
                               QByteArray storedName;
@@ -2741,6 +2748,7 @@ void MainWindow::registerCommands()
                                   trashNames.append(QString::fromLatin1(storedName));
                               } else {
                                   failures.append(rawError);
+                                  rawFailed.append({Vfs::localPathOf(panel->uri()), entry.rawName});
                               }
                           }
                           // Undo of a trash is a restore from those records, and
@@ -2753,11 +2761,45 @@ void MainWindow::registerCommands()
                           }
                           panel->model()->refresh();
                           if (!failures.isEmpty()) {
-                              QMessageBox::warning(
+                              // The same fallback the ordinary path offers: with
+                              // no usable trash, the entry can go to the recovery
+                              // bin, which keeps the bytes of its name.
+                              const auto answer = QMessageBox::question(
                                   this, tr("Trash"),
-                                  tr("%1 item(s) could not be moved to the trash:\n%2")
-                                      .arg(failures.size())
-                                      .arg(failures.mid(0, 8).join(QLatin1Char('\n'))));
+                                  tr("The trash is not available here.\n\n%1\n\nDelete %2? The "
+                                     "items go to Listista's recovery bin, where Undo can bring "
+                                     "them back until it is emptied with \"Empty deleted files\".")
+                                      .arg(failures.mid(0, 8).join(QLatin1Char('\n')),
+                                           itemCount(int(rawFailed.size()))),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                              if (answer != QMessageBox::Yes)
+                                  return;
+
+                              auto stored = std::make_shared<QVector<RecoveryBin::Item>>();
+                              startTask(tr("Deleting %1").arg(itemCount(int(rawFailed.size()))),
+                                        [rawFailed, stored](FileOps::Progress &progress,
+                                                            QString *deleteError) {
+                                            const RecoveryBin::TakeResult taken = RecoveryBin::takeRaw(
+                                                rawFailed, RecoveryBin::sessionRoot(), progress);
+                                            *stored = taken.stored;
+                                            if (!taken.error.isEmpty() && deleteError)
+                                                *deleteError = taken.error;
+                                            return taken.failed;
+                                        }, QString(), [this, stored](const TaskOutcome &outcome) {
+                                            if (outcome.cancelled || !outcome.failed.isEmpty()
+                                                || !outcome.error.isEmpty() || stored->isEmpty()) {
+                                                return;
+                                            }
+                                            UndoStack::Entry deleted;
+                                            deleted.type = UndoStack::OpType::Delete;
+                                            deleted.removed = *stored;
+                                            m_undoStack.push(deleted);
+                                            statusBar()->showMessage(
+                                                tr("%1 deleted; Undo can bring them back until "
+                                                   "the recovery bin is emptied.")
+                                                    .arg(itemCount(int(stored->size()))),
+                                                8000);
+                                        });
                               return;
                           }
                       }
@@ -5208,6 +5250,25 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
 {
     switch (entry.type) {
     case UndoStack::OpType::Rename: {
+        // A rename of a name with no QString form is recorded by bytes at both
+        // ends, so Undo puts the exact original name back and never targets the
+        // decoded text.
+        if (!entry.rawSources.isEmpty() || !entry.rawDestinations.isEmpty()) {
+            if (entry.rawSources.size() != 1 || entry.rawDestinations.size() != 1) {
+                if (error)
+                    *error = tr("Cannot undo this rename.");
+                return false;
+            }
+            QString renameError;
+            if (!RawName::renameEntry(entry.rawDestinations.first(), entry.rawSources.first(),
+                                      &renameError)) {
+                if (error) {
+                    *error = renameError.isEmpty() ? tr("Could not undo rename.") : renameError;
+                }
+                return false;
+            }
+            return true;
+        }
         if (entry.sources.size() != 1 || entry.destinations.size() != 1) {
             if (error)
                 *error = tr("Cannot undo this rename.");

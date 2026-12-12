@@ -1,5 +1,6 @@
 #include "recoverybin.h"
 
+#include "rawname.h"
 #include "treesnapshot.h"
 
 #include <QCryptographicHash>
@@ -192,11 +193,19 @@ bool writeSidecar(const RecoveryBin::Item &item, QString *error)
         return false;
     }
 
-    const QString text = QStringLiteral("listista-recovery 1\n")
+    // `original` is the folder for an entry whose leaf has no QString form;
+    // `raw-name` then holds the exact leaf bytes, percent-encoded so a newline
+    // or a percent sign cannot break the record.
+    QString text = QStringLiteral("listista-recovery 1\n")
         + QStringLiteral("original=") + QString::fromLatin1(QUrl::toPercentEncoding(item.originalPath))
         + QLatin1Char('\n') + QStringLiteral("fingerprint=") + item.fingerprint + QLatin1Char('\n')
         + QStringLiteral("copied=") + (item.storedByCopy ? QLatin1Char('1') : QLatin1Char('0'))
-        + QLatin1Char('\n') + QStringLiteral("taken=")
+        + QLatin1Char('\n');
+    if (!item.rawName.isEmpty()) {
+        text += QStringLiteral("raw-name=") + QString::fromLatin1(RawName::encodePath(item.rawName))
+            + QLatin1Char('\n');
+    }
+    text += QStringLiteral("taken=")
         + QDateTime::currentDateTimeUtc().toString(Qt::ISODate) + QLatin1Char('\n');
 
     const bool written = file.write(text.toUtf8()) >= 0 && file.flush();
@@ -253,6 +262,13 @@ bool readSidecar(const QString &storedPath, RecoveryBin::Item *item, QString *pr
     }
 
     item->originalPath = original;
+    item->rawName = RawName::decodePath(values.value(QStringLiteral("raw-name")).toLatin1());
+    if (!item->rawName.isEmpty() && !RawName::isPlainName(item->rawName)) {
+        // A record that names something other than one leaf cannot be put back.
+        if (problem)
+            *problem = QObject::tr("its record names something that is not one file name");
+        return false;
+    }
     item->storedPath = storedPath;
     item->binRoot = QFileInfo(storedPath).absolutePath();
     item->fingerprint = values.value(QStringLiteral("fingerprint"));
@@ -464,8 +480,215 @@ TakeResult take(const QStringList &paths, const QString &root, const FileOps::Pr
     return result;
 }
 
+TakeResult takeRaw(const QVector<RawEntry> &entries, const QString &root,
+                   const FileOps::Progress &progress)
+{
+    TakeResult result;
+    if (entries.isEmpty()) {
+        result.error = QObject::tr("Nothing to delete.");
+        return result;
+    }
+
+    const QString bin = cleanPath(root);
+    if (bin.isEmpty()) {
+        result.error = QObject::tr("The recovery bin has no folder.");
+        return result;
+    }
+    if (existsAsEntry(bin) && !QFileInfo(bin).isDir()) {
+        result.error = QObject::tr("%1 is a file, so a recovery bin cannot be created there.")
+                           .arg(bin);
+        return result;
+    }
+
+    // Everything is checked before anything moves, the same rule take() uses:
+    // a refusal cannot half-delete a selection.
+    struct Prepared
+    {
+        QString folder;
+        QByteArray name;
+        QByteArray source;
+        QString display;
+        QByteArray fingerprint;
+    };
+    std::vector<Prepared> prepared;
+    QStringList problems;
+    const QByteArray binPrefix = QFile::encodeName(bin) + '/';
+
+    for (const RawEntry &entry : entries) {
+        if (entry.folder.isEmpty() || !RawName::isPlainName(entry.name)) {
+            problems.append(QObject::tr("That path cannot be deleted."));
+            continue;
+        }
+        Prepared candidate;
+        candidate.folder = cleanPath(entry.folder);
+        candidate.name = entry.name;
+        candidate.source = RawName::path(QFile::encodeName(candidate.folder), entry.name);
+        candidate.display = RawName::display(entry.name);
+        if (!RawName::exists(candidate.source)) {
+            problems.append(QObject::tr("%1 is no longer there.").arg(candidate.display));
+            continue;
+        }
+        if (candidate.source.startsWith(binPrefix)) {
+            problems.append(QObject::tr("%1 is inside the recovery bin and is not deleted from "
+                                        "there.")
+                                .arg(candidate.display));
+            continue;
+        }
+        // The verified digest of a single file proves a stored copy is unchanged
+        // when it goes back; a folder or a link has none, so it is not checked.
+        candidate.fingerprint = RawName::fileDigest(candidate.source);
+        prepared.push_back(candidate);
+    }
+
+    if (!problems.isEmpty()) {
+        result.errors = problems;
+        result.error = problems.join(QLatin1Char('\n'));
+        return result;
+    }
+
+    if (!QDir().mkpath(bin)) {
+        result.error = QObject::tr("Could not create the recovery bin in %1.").arg(bin);
+        result.errors = {result.error};
+        return result;
+    }
+
+    for (int i = 0; i < int(prepared.size()); ++i) {
+        const Prepared &entry = prepared.at(i);
+        if (progress.cancelled && progress.cancelled()) {
+            result.cancelled = true;
+            break;
+        }
+        if (progress.current)
+            progress.current(entry.display);
+
+        const QString storedName = uniqueStoredName(bin, entry.display, i + 1);
+        const QByteArray stored = QFile::encodeName(storedName);
+        bool copied = false;
+        QString failure;
+        errno = 0;
+        if (::rename(entry.source.constData(), stored.constData()) != 0) {
+            const int saved = errno;
+            if (saved != EXDEV) {
+                result.failed.append(entry.display);
+                result.errors.append(QObject::tr("Could not move %1: %2")
+                                         .arg(entry.display,
+                                              QString::fromLocal8Bit(::strerror(saved))));
+                continue;
+            }
+            // Another filesystem: the copy is verified and the original is only
+            // removed after that, exactly like the ordinary bin.
+            if (!RawName::moveEntry(entry.source, stored, progress, &failure)) {
+                result.failed.append(entry.display);
+                result.errors.append(failure.isEmpty()
+                                         ? QObject::tr("Could not delete %1.").arg(entry.display)
+                                         : failure);
+                continue;
+            }
+            copied = true;
+        }
+
+        Item item;
+        item.originalPath = entry.folder;
+        item.rawName = entry.name;
+        item.storedPath = storedName;
+        item.binRoot = bin;
+        item.fingerprint = entry.fingerprint;
+        item.storedByCopy = copied;
+
+        QString recordError;
+        if (!writeSidecar(item, &recordError)) {
+            // Without the record a restart could not find it again, so try to put
+            // it back; if that fails too the bytes are still safe in the bin.
+            QString backError;
+            bool ignoredCopy = false;
+            if (!RawName::renameEntry(stored, entry.source, &backError))
+                RawName::moveEntry(stored, entry.source, FileOps::Progress(), &backError);
+            result.failed.append(entry.display);
+            result.errors.append(recordError + QLatin1Char(' ') + backError);
+            result.stored.append(item);
+            continue;
+        }
+
+        result.stored.append(item);
+        if (progress.itemDone)
+            progress.itemDone();
+    }
+
+    result.error = result.errors.join(QLatin1Char('\n'));
+    return result;
+}
+
 bool restore(const Item &item, QString *error, const FileOps::Progress &progress)
 {
+    // An entry whose own leaf has no QString form lives in an ordinary folder;
+    // the name is rebuilt from the recorded bytes, so it goes back exactly.
+    if (!item.rawName.isEmpty()) {
+        const QString stored = cleanPath(item.storedPath);
+        const QByteArray storedBytes = QFile::encodeName(stored);
+        const QByteArray destination
+            = RawName::path(QFile::encodeName(cleanPath(item.originalPath)), item.rawName);
+        const QString shown = RawName::display(item.rawName);
+        const bool storedThere = RawName::exists(storedBytes);
+        const bool destinationThere = RawName::exists(destination);
+
+        if (!storedThere) {
+            if (!destinationThere) {
+                if (error) {
+                    *error = QObject::tr("%1 is no longer in the recovery bin or at its original "
+                                         "path.")
+                                 .arg(shown);
+                }
+                return false;
+            }
+            if (item.fingerprint.isEmpty()
+                || RawName::fileDigest(destination) == item.fingerprint) {
+                QFile::remove(sidecarPath(stored));
+                return true;
+            }
+            if (error) {
+                *error = QObject::tr("%1 is gone from the recovery bin, and something else now "
+                                     "sits at its original path.")
+                             .arg(shown);
+            }
+            return false;
+        }
+
+        if (!item.fingerprint.isEmpty() && RawName::fileDigest(storedBytes) != item.fingerprint) {
+            if (error) {
+                *error = QObject::tr("%1 changed inside the recovery bin, so it was left there.")
+                             .arg(shown);
+            }
+            return false;
+        }
+
+        if (destinationThere) {
+            if (error) {
+                *error = QObject::tr("%1 already exists again. It was not replaced and nothing was "
+                                     "put back.")
+                             .arg(shown);
+            }
+            return false;
+        }
+
+        if (!QDir().mkpath(cleanPath(item.originalPath))) {
+            if (error)
+                *error = QObject::tr("Could not recreate the folder %1.").arg(item.originalPath);
+            return false;
+        }
+
+        QString moveError;
+        if (!RawName::moveEntry(storedBytes, destination, progress, &moveError)) {
+            if (error) {
+                *error = moveError.isEmpty() ? QObject::tr("Could not restore %1.").arg(shown)
+                                             : moveError;
+            }
+            return false;
+        }
+
+        QFile::remove(sidecarPath(stored));
+        return true;
+    }
+
     if (item.originalPath.trimmed().isEmpty()) {
         if (error) {
             *error = QObject::tr("This entry has no recorded original location, so it can only "
@@ -599,8 +822,9 @@ RecoveryBin::BatchResult runEach(const QVector<RecoveryBin::Item> &items, bool p
         if (progress.cancelled && progress.cancelled())
             break;
 
-        const QString shown
-            = QFileInfo(item.originalPath.isEmpty() ? item.storedPath : item.originalPath)
+        const QString shown = !item.rawName.isEmpty()
+            ? RawName::display(item.rawName)
+            : QFileInfo(item.originalPath.isEmpty() ? item.storedPath : item.originalPath)
                   .fileName();
         if (progress.current)
             progress.current(shown);
@@ -677,7 +901,9 @@ QVector<StoredEntry> list(const QString &root)
             QString problem;
             if (readSidecar(path, &entry.item, &problem)) {
                 entry.restorable = true;
-                entry.name = QFileInfo(entry.item.originalPath).fileName();
+                entry.name = entry.item.rawName.isEmpty()
+                    ? QFileInfo(entry.item.originalPath).fileName()
+                    : RawName::display(entry.item.rawName);
             } else {
                 entry.problem = problem;
                 entry.name = info.fileName();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -20,7 +21,8 @@ namespace RecoveryBin {
 
 struct Item
 {
-    QString originalPath; // where the entry lived
+    QString originalPath; // where the entry lived, or the folder it lived in
+    QByteArray rawName;   // its leaf bytes when they are not valid UTF-8
     QString storedPath;   // where the bin keeps it
     QString binRoot;      // the bin folder this item belongs to
     // The entry's shape when it was taken: names, types, sizes, timestamps and
@@ -67,6 +69,20 @@ QVector<StoredEntry> list(const QString &root = QString());
 // created refuses the whole call and leaves every entry untouched.
 TakeResult take(const QStringList &paths, const QString &root,
                 const FileOps::Progress &progress = FileOps::Progress());
+
+// One entry whose leaf has no QString form. `folder` is the ordinary folder it
+// lives in; `name` is its exact leaf bytes.
+struct RawEntry
+{
+    QString folder;
+    QByteArray name;
+};
+
+// The same take, for entries whose own name is not valid UTF-8. The bytes go
+// into the record beside the stored entry, so a restore puts the same name back
+// instead of one built from replacement characters.
+TakeResult takeRaw(const QVector<RawEntry> &entries, const QString &root,
+                   const FileOps::Progress &progress = FileOps::Progress());
 
 // Puts one entry back where it came from. Idempotent: an entry that is already
 // back (and still matches its fingerprint) counts as success, so a retried undo

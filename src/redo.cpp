@@ -90,6 +90,33 @@ Status stoppedAfter(int done, const QString &message, QString *error)
 
 Status redoRename(UndoStack::Entry *entry, QString *error, const FileOps::Progress &)
 {
+    // Both ends recorded as bytes: a rename whose old name has no QString form.
+    if (!entry->rawSources.isEmpty() || !entry->rawDestinations.isEmpty()) {
+        if (entry->rawSources.size() != 1 || entry->rawDestinations.size() != 1) {
+            if (error)
+                *error = QObject::tr("This rename cannot be repeated.");
+            return Status::Refused;
+        }
+        QString renameError;
+        if (!RawName::exists(entry->rawSources.first())) {
+            if (error) {
+                *error = QObject::tr("%1 is no longer there.")
+                             .arg(RawName::display(entry->rawSources.first().mid(
+                                 entry->rawSources.first().lastIndexOf('/') + 1)));
+            }
+            return Status::Refused;
+        }
+        if (!RawName::renameEntry(entry->rawSources.first(), entry->rawDestinations.first(),
+                                  &renameError)) {
+            if (error) {
+                *error = renameError.isEmpty() ? QObject::tr("Could not rename it again.")
+                                               : renameError;
+            }
+            return Status::Refused;
+        }
+        return Status::Done;
+    }
+
     if (entry->sources.size() != 1 || entry->destinations.size() != 1) {
         if (error)
             *error = QObject::tr("This rename cannot be repeated.");
@@ -236,6 +263,7 @@ Status redoDelete(UndoStack::Entry *entry, QString *error, const FileOps::Progre
     // the same recovery bin, so the entry keeps describing one operation.
     const QString bin = entry->removed.first().binRoot;
     QStringList paths;
+    QVector<RecoveryBin::RawEntry> rawEntries;
     for (const RecoveryBin::Item &item : entry->removed) {
         if (item.binRoot != bin) {
             if (error) {
@@ -244,10 +272,28 @@ Status redoDelete(UndoStack::Entry *entry, QString *error, const FileOps::Progre
             }
             return Status::Refused;
         }
-        paths.append(item.originalPath);
+        // An item whose own name has no QString form is repeated from its bytes;
+        // its text path is the folder that holds it, and taking that would put
+        // the whole folder into the bin.
+        if (item.rawName.isEmpty())
+            paths.append(item.originalPath);
+        else
+            rawEntries.append({item.originalPath, item.rawName});
     }
 
-    const RecoveryBin::TakeResult taken = RecoveryBin::take(paths, bin, progress);
+    RecoveryBin::TakeResult taken;
+    if (!paths.isEmpty())
+        taken = RecoveryBin::take(paths, bin, progress);
+    if (!rawEntries.isEmpty()) {
+        const RecoveryBin::TakeResult rawTaken = RecoveryBin::takeRaw(rawEntries, bin, progress);
+        taken.stored += rawTaken.stored;
+        taken.failed += rawTaken.failed;
+        taken.errors += rawTaken.errors;
+        taken.cancelled = taken.cancelled || rawTaken.cancelled;
+        if (!rawTaken.error.isEmpty())
+            taken.error = taken.error.isEmpty() ? rawTaken.error
+                                               : taken.error + QLatin1Char('\n') + rawTaken.error;
+    }
     if (!taken.stored.isEmpty())
         entry->removed = taken.stored;
     if (taken.cancelled) {
@@ -595,9 +641,11 @@ Status run(UndoStack::Entry *entry, QString *error, const FileOps::Progress &pro
 
     // A copy or move of a name with no QString form is recorded only by its
     // bytes. Rebuilding it from the empty text paths would repeat nothing, so
-    // say why instead of reporting a job that did not happen.
-    if (!entry->rawDestinations.isEmpty()) {
-        const QByteArray &first = entry->rawDestinations.first();
+    // say why instead of reporting a job that did not happen. A rename is not
+    // in this group: both of its ends are bytes, and redoRename repeats it.
+    if (!entry->rawDestinations.isEmpty() && entry->type != UndoStack::OpType::Rename) {
+        const QByteArray &first = entry->rawSources.isEmpty() ? entry->rawDestinations.first()
+                                                             : entry->rawSources.first();
         if (error) {
             *error = RawName::unsupported(
                 RawName::display(first.mid(first.lastIndexOf('/') + 1)),

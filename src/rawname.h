@@ -729,6 +729,28 @@ inline QByteArray fileDigest(const QByteArray &path)
     return detail::digestFile(path);
 }
 
+// Renames one entry by its bytes, the way `rename(2)` does: atomic, no copy,
+// and a folder or a link moves as itself. An existing destination is refused so
+// Undo can never replace the file that took the old name.
+inline bool renameEntry(const QByteArray &source, const QByteArray &destination, QString *error)
+{
+    if (detail::existsBytes(destination)) {
+        if (error)
+            *error = QObject::tr("%1 already exists").arg(detail::leafDisplay(destination));
+        return false;
+    }
+    if (::rename(source.constData(), destination.constData()) == 0) {
+        detail::syncParent(destination);
+        return true;
+    }
+    if (error) {
+        *error = QObject::tr("Could not rename %1: %2")
+                     .arg(detail::leafDisplay(source),
+                          QString::fromLocal8Bit(::strerror(errno)));
+    }
+    return false;
+}
+
 // Copy, verify, and only then remove the original. A failed removal says so;
 // the verified copy stays, so the data exists in both places.
 inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
@@ -937,6 +959,15 @@ inline bool removeTree(const QByteArray &target, QString *error, int *removedFil
 {
     Q_UNUSED(target)
     Q_UNUSED(removedFiles)
+    if (error)
+        *error = QObject::tr("Names that are not valid UTF-8 can only be handled on Unix.");
+    return false;
+}
+
+inline bool renameEntry(const QByteArray &source, const QByteArray &destination, QString *error)
+{
+    Q_UNUSED(source)
+    Q_UNUSED(destination)
     if (error)
         *error = QObject::tr("Names that are not valid UTF-8 can only be handled on Unix.");
     return false;

@@ -7,12 +7,14 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QInputDialog>
 #include <QLabel>
 #include <QMimeData>
 #include <QPixmap>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 
 #include <memory>
@@ -82,6 +84,22 @@ void runCommand(const QString &id)
 
 // Qt cannot name a file whose name is not valid UTF-8, so the byte-level
 // checks in this suite read and create those files through the system calls.
+// The rename command asks for the new name in a modal box. This answers it from
+// inside its own event loop, so the production command runs whole and no test
+// calls its steps in its place.
+void answerNextRename(const QString &name)
+{
+    QTimer::singleShot(0, [name]() {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (auto *dialog = qobject_cast<QInputDialog *>(widget)) {
+                dialog->setTextValue(name);
+                dialog->accept();
+                return;
+            }
+        }
+    });
+}
+
 QByteArray readRawBytes(const QByteArray &path)
 {
     QByteArray data;
@@ -152,6 +170,8 @@ private slots:
     void clipboardCopyAndPasteKeepARawName();
     void clipboardCopyAndPasteKeepAnOrdinaryName();
     void clipboardCutAndPasteMoveARawNameWithUndo();
+    void renamingARawNameIsUndoneByItsBytes();
+    void renamingAnOrdinaryNameIsUndoneToo();
     void damagedRawPayloadPastesNothing();
     void pastingIntoTheSourceFolderLeavesItAlone();
     void draggingARawNameIsRefused();
@@ -823,6 +843,68 @@ void TestPreviewWindow::clipboardCopyAndPasteKeepAnOrdinaryName()
     QVERIFY(copied.open(QIODevice::ReadOnly));
     QCOMPARE(copied.readAll(), QByteArrayLiteral("plain clipboard bytes"));
     copied.close();
+    window.close();
+}
+
+// The rename command turns a raw name into an ordinary one. Its journal entry
+// keeps the old name as bytes, so Undo restores the exact name, not the text
+// with replacement characters.
+void TestPreviewWindow::renamingARawNameIsUndoneByItsBytes()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
+                                           QByteArrayLiteral("raw-rename-\xff.txt"));
+    if (!makeRawFile(source, QByteArrayLiteral("rename and undo")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-rename-\\xFF.txt")));
+
+    const QString renamed = QDir(sourcePath()).filePath(QStringLiteral("renamed-plain.txt"));
+    answerNextRename(QStringLiteral("renamed-plain.txt"));
+    runCommand(QStringLiteral("file.rename"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(renamed), 5000);
+    QVERIFY(::access(source.constData(), F_OK) != 0);
+    // The command no longer says the old name is lost.
+    QVERIFY2(!window.statusBar()->currentMessage().contains(QStringLiteral("could not be restored")),
+             qPrintable(window.statusBar()->currentMessage()));
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) == 0, 10000);
+    QVERIFY(!QFile::exists(renamed));
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("rename and undo"));
+    window.close();
+#endif
+}
+
+// The ordinary rename is unchanged: the same command, answered the same way,
+// still renames and still undoes to the same text path.
+void TestPreviewWindow::renamingAnOrdinaryNameIsUndoneToo()
+{
+    const QString source = QDir(sourcePath()).filePath(QStringLiteral("plain-rename.txt"));
+    QVERIFY(writeFile(source, QByteArrayLiteral("plain rename")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("plain-rename.txt")));
+
+    const QString renamed = QDir(sourcePath()).filePath(QStringLiteral("plain-renamed.txt"));
+    answerNextRename(QStringLiteral("plain-renamed.txt"));
+    runCommand(QStringLiteral("file.rename"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(renamed), 5000);
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(source), 10000);
+    QVERIFY(!QFile::exists(renamed));
+    QFile restored(source);
+    QVERIFY(restored.open(QIODevice::ReadOnly));
+    QCOMPARE(restored.readAll(), QByteArrayLiteral("plain rename"));
     window.close();
 }
 

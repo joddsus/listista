@@ -9,9 +9,15 @@
 #endif
 
 #include "fileops.h"
+#include "rawname.h"
 #include "recoverybin.h"
 #include "testplatform.h"
 #include "treesnapshot.h"
+
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 class TestRecoveryBin : public QObject
 {
@@ -49,6 +55,9 @@ private slots:
     void takeAcrossFilesystemsCopiesInsteadOfRenaming();
     void restoreAcrossFilesystemsCopiesBack();
     void purgeAcrossFilesystemsRemovesTheStoredCopy();
+    void takeRawKeepsTheNameAndRestorePutsItBack();
+    void takeRawRefusesANameThatIsNotOneLeaf();
+    void purgeAndChangeChecksCoverARawItem();
 
 private:
     QTemporaryDir m_home;
@@ -69,6 +78,37 @@ static QByteArray readFile(const QString &path)
         return QByteArray();
     return f.readAll();
 }
+
+#if defined(Q_OS_UNIX)
+// Qt cannot name a file whose name is not valid UTF-8, so the raw cases use the
+// system calls on the bytes, exactly like the bin does.
+static bool createRawFile(const QByteArray &path, const QByteArray &content)
+{
+    const int fd = ::open(path.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    const bool ok = ::write(fd, content.constData(), size_t(content.size())) == content.size();
+    ::close(fd);
+    return ok;
+}
+
+static QByteArray readRawFile(const QByteArray &path)
+{
+    QByteArray data;
+    const int fd = ::open(path.constData(), O_RDONLY);
+    if (fd < 0)
+        return data;
+    char buffer[4096];
+    for (;;) {
+        const ssize_t got = ::read(fd, buffer, sizeof buffer);
+        if (got <= 0)
+            break;
+        data.append(buffer, int(got));
+    }
+    ::close(fd);
+    return data;
+}
+#endif
 
 static QStringList namesIn(const QString &path)
 {
@@ -899,6 +939,115 @@ void TestRecoveryBin::purgeAcrossFilesystemsRemovesTheStoredCopy()
     // when the entries were taken.
     QVERIFY(!QFileInfo::exists(tree));
     QVERIFY(!QFile::exists(file));
+}
+
+// A name that is not valid UTF-8 goes into the bin and comes back from the
+// record, not from a decoded QString.
+void TestRecoveryBin::takeRawKeepsTheNameAndRestorePutsItBack()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString folder = tmp.path();
+    const QByteArray name = QByteArrayLiteral("raw-bin-\xff.txt");
+    const QByteArray file = QFile::encodeName(folder) + '/' + name;
+    if (!createRawFile(file, QByteArrayLiteral("bin bytes")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::takeRaw({{folder, name}}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+    QCOMPARE(taken.stored.size(), 1);
+    const RecoveryBin::Item item = taken.stored.first();
+    QCOMPARE(item.rawName, name);
+    QCOMPARE(item.originalPath, QDir::cleanPath(folder));
+    QVERIFY(!RawName::exists(file));
+    QVERIFY(RawName::exists(QFile::encodeName(item.storedPath)));
+
+    // Reading the bin back from disk is what a restart does: the name survives
+    // in the record and is shown the way the listing shows it.
+    const QVector<RecoveryBin::StoredEntry> listed = RecoveryBin::list(bin);
+    QCOMPARE(listed.size(), 1);
+    QVERIFY(listed.first().restorable);
+    QVERIFY2(listed.first().problem.isEmpty(), qPrintable(listed.first().problem));
+    QCOMPARE(listed.first().name, RawName::display(name));
+
+    QString error;
+    QVERIFY2(RecoveryBin::restore(listed.first().item, &error), qPrintable(error));
+    QVERIFY(RawName::exists(file));
+    QCOMPARE(readRawFile(file), QByteArrayLiteral("bin bytes"));
+    QVERIFY(!QFile::exists(item.storedPath));
+    QVERIFY(!QFile::exists(item.storedPath + QStringLiteral(".entry")));
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+
+    ::unlink(file.constData());
+#endif
+}
+
+void TestRecoveryBin::takeRawRefusesANameThatIsNotOneLeaf()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+
+    // A name with a separator would escape the folder, so it never reaches the
+    // filesystem and the bin folder is not even made.
+    const RecoveryBin::TakeResult separator
+        = RecoveryBin::takeRaw({{tmp.path(), QByteArrayLiteral("a/b")}}, bin, FileOps::Progress());
+    QVERIFY(!separator.error.isEmpty());
+    QVERIFY(separator.stored.isEmpty());
+    QVERIFY(!QFile::exists(bin));
+
+    const RecoveryBin::TakeResult missing = RecoveryBin::takeRaw(
+        {{tmp.path(), QByteArrayLiteral("gone-\xff")}}, bin, FileOps::Progress());
+    QVERIFY(!missing.error.isEmpty());
+    QVERIFY(missing.stored.isEmpty());
+    QVERIFY(!QFile::exists(bin));
+#endif
+}
+
+// A stored copy that changed is not put back, and the record keeps working for
+// the purge that follows.
+void TestRecoveryBin::purgeAndChangeChecksCoverARawItem()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString folder = tmp.path();
+    const QByteArray name = QByteArrayLiteral("raw-purge-\xff.txt");
+    const QByteArray file = QFile::encodeName(folder) + '/' + name;
+    if (!createRawFile(file, QByteArrayLiteral("original")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    const QString bin = tmp.path() + QStringLiteral("/bin");
+
+    const RecoveryBin::TakeResult taken
+        = RecoveryBin::takeRaw({{folder, name}}, bin, FileOps::Progress());
+    QVERIFY2(taken.failed.isEmpty(), qPrintable(taken.error));
+    QCOMPARE(taken.stored.size(), 1);
+    const RecoveryBin::Item item = taken.stored.first();
+
+    // Something edited the stored copy, so it must not go back as if untouched.
+    QVERIFY(createRawFile(QFile::encodeName(item.storedPath), QByteArrayLiteral("edited")));
+    QString error;
+    QVERIFY(!RecoveryBin::restore(item, &error));
+    QVERIFY2(error.contains(QStringLiteral("changed inside the recovery bin")),
+             qPrintable(error));
+    QVERIFY(!RawName::exists(file));
+    QVERIFY(RawName::exists(QFile::encodeName(item.storedPath)));
+
+    QVERIFY2(RecoveryBin::purgeEntry(item, &error), qPrintable(error));
+    QVERIFY(!QFile::exists(item.storedPath));
+    QVERIFY(!QFile::exists(item.storedPath + QStringLiteral(".entry")));
+    QVERIFY(RecoveryBin::list(bin).isEmpty());
+#endif
 }
 
 QTEST_MAIN(TestRecoveryBin)

@@ -378,6 +378,16 @@ add_executable(bench_workload bench_workload.cpp ../src/searchscan.cpp ../src/vf
 target_include_directories(bench_workload PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_workload PRIVATE Qt6::Core Qt6::Test)
 
+# The copy that tools/crashcopy.py kills mid-job and after success. It is a
+# driver, not a test: the script decides when to send SIGKILL, so it is not
+# registered with ctest.
+add_executable(copy_job copy_job.cpp ../src/fileops.cpp ../src/filehash.cpp
+    ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/destinationrules.cpp
+    ../src/transferplan.cpp ../src/treesnapshot.cpp ../src/atomicfile.cpp
+    ../src/vfs.cpp ../src/vfs_local.cpp)
+target_include_directories(copy_job PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(copy_job PRIVATE Qt6::Core)
+
 # The real window, so the sort commands are exercised through the command ids
 # the View menu and palette use rather than only through Panel's API.
 add_executable(test_sortcommands test_sortcommands.cpp

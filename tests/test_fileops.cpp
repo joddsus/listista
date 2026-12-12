@@ -49,6 +49,8 @@ private slots:
     void copyIntoUnwritableTargetReportsFailure();
     void copyKeepsUnicodeName();
     void caseOnlyRenameKeepsOneFile();
+    void copySyncsTheDestinationFolderWithinTheBound();
+    void copySyncsAFolderWhoseNamesWaited();
 };
 
 namespace {
@@ -927,6 +929,97 @@ void TestFileOps::copyKeepsUnicodeName()
     QFile copy(targetDir + QLatin1Char('/') + name);
     QVERIFY2(copy.open(QIODevice::ReadOnly), "the copy must keep the name byte for byte");
     QCOMPARE(copy.readAll(), QByteArray("unicode"));
+}
+
+// The destination folder is synced while the job runs, not only when it ends,
+// so a power loss cannot lose the names of a whole job. This holds the bound:
+// a 200-file job must sync its folder often enough that no more than
+// FileOps::kMaxUnsyncedNames published names were ever unsynced at once. A copy
+// that syncs only at the end reports one sync and 200 unsynced names, and
+// fails here.
+void TestFileOps::copySyncsTheDestinationFolderWithinTheBound()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(sourceDir));
+    const int files = 200;
+    QStringList sources;
+    for (int i = 0; i < files; ++i) {
+        const QString path = sourceDir + QStringLiteral("/file_%1.dat").arg(i);
+        writeFile(path, QByteArray("payload"));
+        sources.append(path);
+    }
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    FileOps::Progress progress;
+    FileOps::CopyTiming timing;
+    progress.timing = &timing;
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult(sources, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(timing.files, files);
+
+    const int leastSyncs = (files + FileOps::kMaxUnsyncedNames - 1) / FileOps::kMaxUnsyncedNames;
+    QVERIFY2(timing.dirSyncs >= leastSyncs,
+             qPrintable(QStringLiteral("%1 folder syncs for %2 files, the bound needs %3")
+                            .arg(timing.dirSyncs)
+                            .arg(files)
+                            .arg(leastSyncs)));
+    QVERIFY2(timing.maxUnsynced <= FileOps::kMaxUnsyncedNames,
+             qPrintable(QStringLiteral("%1 unsynced names at once, the bound is %2")
+                            .arg(timing.maxUnsynced)
+                            .arg(FileOps::kMaxUnsyncedNames)));
+
+    // The last file still arrived whole: the batching must not weaken the copy.
+    QFile last(targetDir + QStringLiteral("/file_%1.dat").arg(files - 1));
+    QVERIFY(last.open(QIODevice::ReadOnly));
+    QCOMPARE(last.readAll(), QByteArray("payload"));
+}
+
+// The other half of the bound: a folder whose oldest unsynced name is older
+// than FileOps::kMaxUnsyncedAgeMs is synced on the next publish, so a job that
+// spends time between files cannot leave a name waiting indefinitely.
+void TestFileOps::copySyncsAFolderWhoseNamesWaited()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(sourceDir));
+    const int files = 4;
+    QStringList sources;
+    for (int i = 0; i < files; ++i) {
+        const QString path = sourceDir + QStringLiteral("/file_%1.dat").arg(i);
+        writeFile(path, QByteArray("payload"));
+        sources.append(path);
+    }
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    FileOps::Progress progress;
+    FileOps::CopyTiming timing;
+    progress.timing = &timing;
+    int done = 0;
+    progress.itemDone = [&done]() {
+        // Longer than the age bound, after the first file is published: the
+        // next publish must sync the folder instead of waiting for the job end.
+        if (++done == 1)
+            QTest::qSleep(FileOps::kMaxUnsyncedAgeMs + 50);
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult(sources, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QVERIFY2(timing.dirSyncs >= 2,
+             qPrintable(QStringLiteral("%1 folder syncs: the wait did not trigger one")
+                            .arg(timing.dirSyncs)));
+    QVERIFY2(timing.maxUnsynced < files,
+             qPrintable(QStringLiteral("%1 of %2 names were unsynced at once")
+                            .arg(timing.maxUnsynced)
+                            .arg(files)));
 }
 
 QTEST_MAIN(TestFileOps)

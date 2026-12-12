@@ -146,6 +146,26 @@ def parse_phases(output):
     return values
 
 
+def parse_counts(output):
+    """Integer PHASE fields: {case: {'files': n, 'dir-syncs': n, ...}}."""
+    counts = {}
+    for line in output.splitlines():
+        if not line.startswith('PHASE '):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        case = parts[1]
+        fields = dict(piece.split('=', 1) for piece in parts[2:] if '=' in piece)
+        for key in ('files', 'dir-syncs', 'unsynced-max'):
+            if key in fields:
+                try:
+                    counts.setdefault(case, {})[key] = int(fields[key])
+                except ValueError:
+                    pass
+    return counts
+
+
 def merge_phases(into, more):
     for case, phases in more.items():
         for phase, values in phases.items():
@@ -243,6 +263,7 @@ def main():
             sample_time = {}
             sample_extra = {}
             phase_values = {}
+            counts = {}
             for pair in range(args.rounds):
                 order = ([('before', args.before), ('current', listista)] if pair % 2 == 0
                          else [('current', listista), ('before', args.before)])
@@ -254,7 +275,11 @@ def main():
                         print(completed.stderr, file=sys.stderr)
                         return completed.returncode
                     parsed = parse_benchworkload(completed.stdout + completed.stderr)
-                    merge_phases(phase_values, parse_phases(completed.stdout + completed.stderr))
+                    # Phases describe the build whose cost the table reports, so
+                    # only the current build's rounds go into the breakdown.
+                    if key == 'current':
+                        merge_phases(phase_values, parse_phases(completed.stdout + completed.stderr))
+                        counts = parse_counts(completed.stdout + completed.stderr)
                     for name, fields in parsed.items():
                         sample_extra[name] = fields
                         if 'ms' not in fields:
@@ -275,6 +300,7 @@ def main():
             # qInfo writes to stderr, so both streams carry measurement lines.
             listista_results = parse_benchworkload(completed.stdout + completed.stderr)
             phase_values = parse_phases(completed.stdout + completed.stderr)
+            counts = parse_counts(completed.stdout + completed.stderr)
             before_results = {}
 
         rows = []
@@ -384,17 +410,26 @@ def main():
         print()
         print('Copy cost by phase (median over the rounds above):')
         print(breakdown)
-        if 'dir-fsync' in listista_results:
-            print('One folder-entry fsync on this filesystem: %s us'
-                  % listista_results['dir-fsync'].get('us', '?'))
+        fsync_line = ''
+        if listista_results.get('dir-fsync', {}).get('us'):
+            fsync_line = ('One folder-entry fsync on this filesystem: %s us'
+                          % listista_results['dir-fsync']['us'])
+            print(fsync_line)
+        durability = ''
+        if 'copy-small' in counts and 'dir-syncs' in counts['copy-small']:
+            durability = ('Folder-entry syncs for the 5,000-file job: %d, largest unsynced '
+                          'batch %d names.'
+                          % (counts['copy-small']['dir-syncs'],
+                             counts['copy-small'].get('unsynced-max', 0)))
+            print(durability)
         print()
         table = markdown(rows, args.rounds, paired=bool(args.before))
         print(table)
         if args.write:
             with open(args.write, 'w') as handle:
                 handle.write('## Copy cost by phase\n\n' + breakdown + '\n\n'
-                             'One folder-entry fsync on this filesystem: %s us.\n\n## Against '
-                             'the references\n\n' % listista_results.get('dir-fsync', {}).get('us', '?'))
+                             '%s\n\n## Against the references\n\n'
+                             % durability)
                 handle.write(table)
             print('written: %s' % args.write)
     finally:

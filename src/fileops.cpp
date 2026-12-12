@@ -16,6 +16,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -418,23 +419,66 @@ QStringList metadataDifferences(const QString &source, const QString &target)
     return differences;
 }
 
-// The destination folders whose entry still needs a directory sync. A bulk job
-// publishes many files into one folder; syncing it once when the job is done
-// costs one flush instead of one per file, and every file itself was already
-// synced before its rename.
+// The destination folders whose entry still needs a directory sync.
+//
+// Every file is written, verified and fsynced before its name is published, so
+// its data is durable when it is reported complete. The name is not: a rename
+// only makes the directory entry durable when the folder itself is synced. A
+// sync after every file costs one flush per file, which is what a bulk copy of
+// many small files cannot afford; a sync only at the end of the job leaves the
+// whole job's names exposed, so a machine that loses power can lose the names
+// of files that were reported complete.
+//
+// So the job keeps a count of published names that no folder sync covers yet,
+// and syncs every folder that holds one as soon as that count reaches
+// kMaxPending or the oldest of them is kMaxAgeMs old, whichever comes first. It
+// also always syncs when the job ends. The bound is for the whole job, not for
+// one folder: a power loss can lose at most kMaxPending directory entries, in
+// any number of folders, and never their data, never a file that was not
+// reported complete, and never a finished job. The cost is one flush per
+// kMaxPending files instead of one per file. Both numbers are measured:
+// tests/bench_workload prints them and tests/test_fileops holds the bound.
 struct DirectorySyncBatch
 {
-    QSet<QString> folders;
+    static constexpr int kMaxPending = FileOps::kMaxUnsyncedNames;
+    static constexpr int kMaxAgeMs = FileOps::kMaxUnsyncedAgeMs;
 
-    void add(const QString &filePath) { folders.insert(QFileInfo(filePath).absolutePath()); }
+    QHash<QString, int> folders;  // folder -> names published into it, not synced
+    int pending = 0;              // names published but not yet covered by a sync
+    qint64 oldestMs = -1;         // when the oldest of them was published
+    QElapsedTimer clock;
+
+    void add(const QString &filePath, FileOps::CopyTiming *timing)
+    {
+        if (!clock.isValid())
+            clock.start();
+        ++folders[QFileInfo(filePath).absolutePath()];
+        ++pending;
+        if (oldestMs < 0)
+            oldestMs = clock.elapsed();
+        if (timing && pending > timing->maxUnsynced)
+            timing->maxUnsynced = pending;
+        if (pending >= kMaxPending || clock.elapsed() - oldestMs >= kMaxAgeMs)
+            flush(timing);
+    }
 
     void flush(FileOps::CopyTiming *timing)
     {
-        for (const QString &folder : folders) {
-            TimedPhase phase(timing ? &timing->dirSyncNs : nullptr);
-            AtomicFile::syncDirectory(folder);
+        if (folders.isEmpty())
+            return;
+        const QStringList names = folders.keys();
+        for (const QString &folder : names) {
+            {
+                TimedPhase phase(timing ? &timing->dirSyncNs : nullptr);
+                AtomicFile::syncDirectory(folder);
+            }
+            if (timing)
+                ++timing->dirSyncs;
         }
         folders.clear();
+        pending = 0;
+        oldestMs = -1;
+        clock.invalidate();
     }
 };
 
@@ -737,7 +781,7 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         }
     }
     if (dirSync)
-        dirSync->add(target);
+        dirSync->add(target, timing);
 
     if (timing)
         ++timing->files;

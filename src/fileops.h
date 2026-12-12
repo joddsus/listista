@@ -63,6 +63,18 @@ struct PlanItem
     QString reason;      // why it was skipped or rejected
 };
 
+// How durable a published name is while a bulk job is still running. Every file
+// is written, verified and fsynced before its name is published, so its data is
+// durable when it is reported complete; the directory entry that names it is
+// made durable by syncing the folder that holds it. A bulk copy cannot afford
+// one sync per file, so it syncs the folders that hold unsynced names after at
+// most this many published names or this many milliseconds, whichever comes
+// first, and always when the job ends. A power loss can therefore lose at most
+// this many directory entries of a job in flight, in any number of folders, and
+// never a completed job.
+constexpr int kMaxUnsyncedNames = 32;
+constexpr int kMaxUnsyncedAgeMs = 100;
+
 // Where a copy spends its time, in nanoseconds. Filled only when a caller puts
 // one in Progress::timing; the application and the tests pass none, so the copy
 // path does no timing work and its behaviour does not depend on this. It exists
@@ -86,6 +98,8 @@ struct CopyTiming
     qint64 metaApplyNs = 0;
     qint64 publishNs = 0;   // rename the staged file over the target
     qint64 dirSyncNs = 0;   // make the destination folder entry durable
+    int dirSyncs = 0;       // folder syncs the job did
+    int maxUnsynced = 0;    // most published names a crash could have lost
     int files = 0;          // files this timing covers
 };
 

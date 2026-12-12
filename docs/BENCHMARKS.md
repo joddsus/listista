@@ -68,16 +68,19 @@ where the trees live, built with Qt 6.12.1 and GCC, `-O2`. The sandbox drifts:
 two identical runs of an untouched path have differed by up to 1.7×, which is
 why the comparison is paired and why the enumeration row below is the control.
 
-## The numbers (12 December 2026, second run)
+## The numbers (12 December 2026)
 
-The before column is the same `bench_workload` built from `911791cc`, the commit
-before the copy work, run on the same tree in the same window, with the order of
-the two builds swapping every paired round. Seven pairs, one warm-up round each.
-This window was slow for the sandbox: its own `cp -a` took 914 ms here and
-792 ms an hour earlier. Read a row against its own reference, not against
-a number from another table.
+Two paired comparisons of the copy, in the order they were made. Each has its
+before column built from a named commit, runs both builds on the same tree in
+the same window, swaps their order every paired round, and takes seven pairs
+with one warm-up round each. Read a row against the reference in its own table,
+not against a number from another one.
 
-### Bulk copy against cp and rsync
+### The copy work, first window
+
+The before column is `911791cc`, the commit before the copy work; the after
+column is the copy work that followed it. This window was slow for the sandbox:
+its own `cp -a` took 914 ms here and 792 ms an hour earlier.
 
 | Operation | before | after | Reference | Reference ms | Note |
 | --- | ---: | ---: | --- | ---: | --- |
@@ -85,25 +88,52 @@ a number from another table.
 | copy 5,000 × 1 KiB | 1,583 ms | **840 ms** | `rsync -a` | 960 ms | no verification |
 | copy one 64 MiB file | 195 ms | 173 ms | `cp -a` | 90 ms | 308 MB/s through the verified path |
 
-A copy of many small files is now **faster than both reference tools** while it
-still hashes, fsyncs and reads back every file. The same change measured 1.4×
-and 1.7× faster in two other paired windows of this sandbox (1,559 → 1,116 ms
-and 750 → 455 ms); the ratio never fell below 1.4×. The single large file
-improves only 11%, and "Where a copy's time goes" below shows that the rest of
-it is the two SHA-256 passes.
+A copy of many small files was **faster than both reference tools** while it
+still hashed, fsynced and read back every file. The same change measured 1.4×
+and 1.7× faster in two other paired windows (1,559 → 1,116 ms and 750 → 455 ms).
+The single large file improved only 11%, and "Where a copy's time goes" below
+shows that the rest of it is the two SHA-256 passes.
+
+### The durability change, later window
+
+That copy work synced the destination folder once at the end of the job, which
+left the names of a whole job exposed to a power loss. The copy now syncs the
+folders holding unsynced names after at most 32 published names or 100 ms
+(see "Does a crash lose a file that was reported complete?"). Before is
+`8c0d6006` (the copy work, folder synced at job end); after is this change,
+which syncs 200 times instead of once for the same 5,000 files.
+
+| Operation | before | after | Reference | Reference ms | Note |
+| --- | ---: | ---: | --- | ---: | --- |
+| copy 5,000 × 1 KiB | 714 ms | 864 ms | `cp -a` | 779 ms | Listista hashes, fsyncs and reads back every file |
+| copy 5,000 × 1 KiB | 714 ms | 864 ms | `rsync -a` | 528 ms | no verification |
+| copy one 64 MiB file | 172 ms | 197 ms | `cp -a` | 63 ms | 337 MB/s through the verified path |
+
+The window drifted and the copy column is not the cost of the change: the rows
+whose code did not move drifted with it (search 12 → 19 ms, the 64 MiB copy
+172 → 197 ms although it gains only three folder syncs). What the change costs
+is measured inside the job instead: `fsync-dir` went from 0.3 ms to **3.0 ms**
+for the 5,000-file job, 200 folder syncs at 15 µs each, which is 0.5% of the
+job. A tighter comparison of the same two builds settles it: 20 interleaved
+5-round runs on the kept tree gave a copy median of 1,424 ms before and
+1,409 ms after, a difference the machine cannot resolve. The bound is
+free at this size.
 
 ### The rest of the harness, same window
 
 | Operation | before | after | Reference | Reference ms | Note |
 | --- | ---: | ---: | --- | ---: | --- |
-| enumerate 20,000 | 167 ms | 143 ms | `find -printf %f %s %T@` | 119 ms | path unchanged: the control row |
-| search 20,000, name | 188 ms | 14 ms | `find -name` | 21 ms | 20 matches, same set |
-| search 20,000, name | 188 ms | 14 ms | `fd`, 4 threads | 19 ms | 20 matches, same set |
-| list 20,000 (TUI) | 167 ms | 143 ms | `lf` r32 | 640 ms | `lf` frame 609 ms, includes process start |
+| enumerate 20,000 | 147 ms | 148 ms | `find -printf %f %s %T@` | 69 ms | path unchanged: the control row |
+| search 20,000, name | 12 ms | 19 ms | `find -name` | 26 ms | 20 matches, same set |
+| search 20,000, name | 12 ms | 19 ms | `fd`, 4 threads | 21 ms | 20 matches, same set |
+| list 20,000 (TUI) | 147 ms | 148 ms | `lf` r32 | 351 ms | `lf` frame 332 ms, includes process start |
 
-Recursive search is about 1.5× faster than `find` and `fd` in this window and 13×
-faster than before the search work. Enumeration is the control: its code did not
-change and it moved 167 → 143 ms, which is this window's noise.
+Enumeration is the control: its code did not change and it came out even
+(147 → 148 ms). The search row moved 12 → 19 ms in a window where enumeration
+was steady, so treat that pair as noise; the search code did not change since
+the 14 ms recorded an hour earlier. Recursive search is still the fastest name
+search here apart from `fd` at four threads, which is within a few
+milliseconds of it.
 
 Earlier numbers on the same shape of machine, for context: a 100,000-entry
 listing through the model was 672 ms against `lf` 710 ms (`docs/TODO.md`,
@@ -113,7 +143,8 @@ listing through the model was 672 ms against `lf` 710 ms (`docs/TODO.md`,
 
 `FileOps::CopyTiming` (`src/fileops.h`) adds up the time of each phase. A caller
 opts in by putting one in `FileOps::Progress::timing`; nothing in the application
-or the test suite does, so the shipped path pays one pointer test per phase.
+does, so the shipped path pays one pointer test per phase. Only the benchmark
+and the two durability cases in `tests/test_fileops.cpp` set it.
 `tests/bench_workload` passes one for the two copy workloads and prints a
 `PHASE` line per round, so these numbers come from the same rounds as the
 totals. `tools/bench.py` prints the table below on every run.
@@ -143,49 +174,50 @@ few percent: it is the median of sums, not the sum of medians.
 | fsync of the staged file | 4.7 | 1% |
 | SHA-256 of the bytes as they are written | 3.6 | <1% |
 
-**After, 5,000 × 1 KiB (total 840 ms in a slower window, `cp -a` 914 ms):**
+**After, 5,000 × 1 KiB (total 864 ms in the later window, `cp -a` 779 ms):**
 
 | Phase | ms | share |
 | --- | ---: | ---: |
-| unattributed (Qt objects, per-item bookkeeping, close) | 167.3 | 20% |
-| metadata read (`llistxattr` plus the caller's stat) | 136.4 | 16% |
-| metadata apply (one `futimens`, one `chmod`) | 100.0 | 12% |
-| open source and staged file | 91.1 | 11% |
-| source read (one read per chunk, no EOF probe) | 89.5 | 11% |
-| write to the staged file (unbuffered) | 83.8 | 10% |
-| rename | 75.7 | 9% |
-| readback verification (`pread`, exactly the bytes written) | 30.5 | 4% |
-| per-file identity check | 19.2 | 2% |
-| walking the tree to size the job | 18.3 | 2% |
-| fsync of the staged file | 14.3 | 2% |
-| destination folder listing | 7.8 | 1% |
-| SHA-256 of the bytes as they are written | 5.4 | 1% |
-| one folder fsync for the whole job | 0.3 | <1% |
-| per-file flush | 0.4 | <1% |
+| unattributed (Qt objects, per-item bookkeeping, close) | 189.2 | 22% |
+| metadata read (`llistxattr` plus the caller's stat) | 147.2 | 17% |
+| open source and staged file | 92.3 | 11% |
+| source read (one read per chunk, no EOF probe) | 87.9 | 10% |
+| rename | 86.1 | 10% |
+| metadata apply (one `futimens`, one `chmod`) | 84.2 | 10% |
+| write to the staged file (unbuffered) | 73.7 | 9% |
+| readback verification (`pread`, exactly the bytes written) | 32.3 | 4% |
+| per-file identity check | 21.4 | 2% |
+| walking the tree to size the job | 18.9 | 2% |
+| fsync of the staged file | 12.5 | 1% |
+| destination folder listing | 9.2 | 1% |
+| SHA-256 of the bytes as they are written | 5.7 | 1% |
+| **folder syncs: 200 of them, one per 32 published names** | **3.0** | **<1%** |
+| per-file flush | 0.3 | <1% |
 | special-file `lstat` (the caller already knows) | 0.0 | 0% |
 
-**After, one 64 MiB file (total 173 ms):**
+**After, one 64 MiB file (total 197 ms, same window as the 864 ms above):**
 
 | Phase | ms | share |
 | --- | ---: | ---: |
-| readback verification (read 64 MiB, hash it) | 67.7 | 39% |
-| SHA-256 of the bytes as they are written | 50.1 | 29% |
-| write to the staged file | 41.6 | 24% |
-| source read | 19.0 | 11% |
-| open, metadata, rename, folder fsync | 0.4 | <1% |
+| readback verification (read 64 MiB, hash it) | 67.9 | 34% |
+| SHA-256 of the bytes as they are written | 65.8 | 33% |
+| write to the staged file | 46.9 | 24% |
+| source read | 19.2 | 10% |
+| open, metadata, rename, folder sync | 0.7 | <1% |
 
-The two hashing passes are 118 ms of the 173 ms, and the work a copy does
-besides verification is about 55 ms, which is **less than `cp -a`'s 90 ms** in
-the same window. The remaining difference from `cp` is the digest check itself:
-SHA-256 of the file once as it is written and once as it is read back. That is
-irreducible here without dropping the guarantee, short of hashing on a second
-core, which would buy about 25 ms on a 64 MiB file at the cost of a worker, a
-queue and a cancellation path through the hot loop. It was not done.
+The two hashing passes are 134 ms of the 197 ms, and the work a copy does
+besides verification is about 63 ms, which is **no more than `cp -a`'s 63 ms**
+in the same window. The remaining difference from `cp` is the digest check
+itself: SHA-256 of the file once as it is written and once as it is read back.
+That is irreducible here without dropping the guarantee, short of hashing on a
+second core, which would buy about 30 ms on a 64 MiB file at the cost of a
+worker, a queue and a cancellation path through the hot loop. It was not done.
 
 ### What was changed, and what each change was worth
 
 | Change | Evidence |
 | --- | --- |
+| Sync the folders that hold unsynced names after at most 32 names or 100 ms, and at the end of the job, instead of once at the end | `fsync-dir` 0.3 → 3.0 ms for 200 syncs; 20 interleaved rounds: 1,424 vs 1,409 ms |
 | Ask whether the destination exists (one `lstat`) before the identity check (`samePath`, canonical paths), not after | identity check 171 → 19 ms, 23% → 2% |
 | One cross-platform existence test becomes one `lstat` on Unix instead of `exists()` + `isSymLink()` | inside the line above; two syscalls become one per file |
 | Sync the destination folder once per job instead of once per file | folder fsync 0.3 ms for the job against about 5 µs × 5,000 files, measured directly by `bench_workload` (`dir-fsync`) |
@@ -199,11 +231,59 @@ queue and a cancellation path through the hot loop. It was not done.
 The guarantee is unchanged: every file is hashed as it is written, fsynced,
 read back, hashed again and compared before its name is published, and a failed
 check removes the staged file and leaves any existing destination untouched.
-One crash window moved: the folder that holds the new names is synced when the
-job finishes instead of after each rename. A crash in the middle can therefore
-lose the directory entries of files that were already published, but no file
-data and no completed job is affected, and the job never reports a file it did
-not verify.
+The name is made durable by syncing the folder that holds it, and that sync is
+batched: a job in flight can have at most 32 published names that no folder
+sync covers yet, and a name never waits longer than 100 ms. The section below
+has the crash test behind that number.
+
+## Does a crash lose a file that was reported complete?
+
+`tools/crashcopy.py` and `tests/copy_job` answer it by running a real bulk copy
+and killing it. `copy_job` passes 5,000 individual files to
+`FileOps::copyAllResult` and prints `DONE` for every item the job reports
+complete; the script reads those lines, sends SIGKILL at 10%, 50% and 90% of
+them, and once after the job printed `JOB-OK`. After every kill it checks, for
+each reported file, that the name exists, the size matches and the SHA-256
+matches the source, then fsyncs each of those files and the folder and checks
+again. It also counts the staged files a kill leaves behind and removes every
+tree it made.
+
+| Build | Kill point | Reported | Missing | Truncated | Different |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `8c0d6006`, folder synced only at job end | 10% | 500 | 0 | 0 | 0 |
+| `8c0d6006`, folder synced only at job end | 50% | 2,500 | 0 | 0 | 0 |
+| `8c0d6006`, folder synced only at job end | 90% | 4,500 | 0 | 0 | 0 |
+| `8c0d6006`, folder synced only at job end | after `JOB-OK` | 5,000 | 0 | 0 | 0 |
+| This commit, folder synced every 32 names | 10% | 500 | 0 | 0 | 0 |
+| This commit, folder synced every 32 names | 50% | 2,500 | 0 | 0 | 0 |
+| This commit, folder synced every 32 names | 90% | 4,500 | 0 | 0 | 0 |
+| This commit, folder synced every 32 names | after `JOB-OK` | 5,000 | 0 | 0 | 0 |
+
+So a killed job loses no file it reported complete, on both builds. That is not
+luck: every file is fsynced before its rename, and `rename` is atomic, so the
+name either points at the old file or at the complete new one. The kill test
+does **not** show more than that, and it is important to say why: SIGKILL ends
+the process, not the machine. The pages it wrote and the directory entries it
+renamed are still in the page cache and in the filesystem, so a test on a
+machine that stays up cannot observe an unsynced name.
+
+What is left is a power loss or a kernel crash, which no test on this host can
+produce. There the difference between the two builds is real: `8c0d6006` left
+the names of the whole job unsynced until the end, and this commit leaves at
+most 32 of them unsynced, for at most 100 ms, and always syncs them before the
+job returns. The bound is measured by the job itself (`PHASE … dir-syncs`,
+`PHASE … unsynced-max`), it is held by two cases in `tests/test_fileops.cpp`
+(`copySyncsTheDestinationFolderWithinTheBound` and
+`copySyncsAFolderWhoseNamesWaited`), and it has a price measured above: 3.0 ms
+of folder syncs for a 5,000-file job.
+
+Repeat it with:
+
+```sh
+cmake --build build --target copy_job
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/crashcopy.py --files 5000 \
+    --binary build/tests/copy_job
+```
 
 Repeat a breakdown with:
 

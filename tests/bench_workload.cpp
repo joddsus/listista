@@ -86,6 +86,10 @@ void reportPhases(const char *caseName, const FileOps::CopyTiming &timing)
     for (const auto &phase : phases)
         qInfo("PHASE %s %s ms=%.3f", caseName, phase.name, double(phase.ns) / 1.0e6);
     qInfo("PHASE %s files=%d", caseName, timing.files);
+    // The durability bound: how often the job synced a folder, and the largest
+    // number of published names a power loss could have taken at once.
+    qInfo("PHASE %s dir-syncs=%d", caseName, timing.dirSyncs);
+    qInfo("PHASE %s unsynced-max=%d", caseName, timing.maxUnsynced);
 }
 
 } // namespace

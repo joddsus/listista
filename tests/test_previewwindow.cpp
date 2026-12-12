@@ -6,9 +6,11 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QAbstractButton>
 #include <QImage>
 #include <QInputDialog>
 #include <QLabel>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QPixmap>
 #include <QSettings>
@@ -26,6 +28,7 @@
 #include "mainwindow.h"
 #include "panel.h"
 #include "rawname.h"
+#include "recoverybin.h"
 #include "testplatform.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -94,6 +97,23 @@ void answerNextRename(const QString &name)
             if (auto *dialog = qobject_cast<QInputDialog *>(widget)) {
                 dialog->setTextValue(name);
                 dialog->accept();
+                return;
+            }
+        }
+    });
+}
+
+// The empty-trash and empty-bin commands ask a yes/no question first. This
+// answers it from inside the question's own event loop.
+void answerNextQuestion()
+{
+    QTimer::singleShot(0, []() {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (auto *box = qobject_cast<QMessageBox *>(widget)) {
+                if (QAbstractButton *yes = box->button(QMessageBox::Yes))
+                    yes->click();
+                else
+                    box->accept();
                 return;
             }
         }
@@ -172,6 +192,8 @@ private slots:
     void clipboardCutAndPasteMoveARawNameWithUndo();
     void renamingARawNameIsUndoneByItsBytes();
     void renamingAnOrdinaryNameIsUndoneToo();
+    void emptyingTheTrashKeepsARawName();
+    void emptyingTheTrashKeepsAnOrdinaryEntry();
     void damagedRawPayloadPastesNothing();
     void pastingIntoTheSourceFolderLeavesItAlone();
     void draggingARawNameIsRefused();
@@ -219,6 +241,9 @@ void TestPreviewWindow::init()
 void TestPreviewWindow::cleanup()
 {
     QDir(QDir(m_config.path()).filePath(QStringLiteral("Trash"))).removeRecursively();
+    // The bin lives under the same data home, so one case cannot list what an
+    // earlier one left there.
+    QDir(QDir(m_config.path()).filePath(QStringLiteral("listista"))).removeRecursively();
     for (const QString &root : {sourcePath(), destPath()}) {
         const QStringList names
             = QDir(root).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
@@ -905,6 +930,86 @@ void TestPreviewWindow::renamingAnOrdinaryNameIsUndoneToo()
     QFile restored(source);
     QVERIFY(restored.open(QIODevice::ReadOnly));
     QCOMPARE(restored.readAll(), QByteArrayLiteral("plain rename"));
+    window.close();
+}
+
+// Emptying the trash hands each entry to the recovery bin. A raw name is in the
+// entry's .trashinfo record as bytes, so the bin entry carries it; Undo puts the
+// exact name and content back where the file came from.
+void TestPreviewWindow::emptyingTheTrashKeepsARawName()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QByteArray name = QByteArrayLiteral("raw-empty-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("out of the trash")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-empty-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.trash"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 5000);
+
+    const QDir trashFiles(QDir(m_config.path()).filePath(QStringLiteral("Trash/files")));
+    QCOMPARE(trashFiles.entryList(QDir::Files | QDir::NoDotAndDotDot).size(), 1);
+
+    answerNextQuestion();
+    runCommand(QStringLiteral("file.emptyTrash"));
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             10000);
+
+    // The real bin entry, from the record the trash wrote, keeps the bytes.
+    QTRY_COMPARE_WITH_TIMEOUT(RecoveryBin::list().size(), 1, 5000);
+    const RecoveryBin::StoredEntry entry = RecoveryBin::list().first();
+    QVERIFY(entry.restorable);
+    QCOMPARE(entry.item.rawName, name);
+    QCOMPARE(entry.name, RawName::display(name));
+    QCOMPARE(trashFiles.entryList(QDir::Files | QDir::NoDotAndDotDot).size(), 0);
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) == 0, 10000);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("out of the trash"));
+    // The record goes just after the entry moves, on the worker, so wait for it.
+    QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 5000);
+    window.close();
+#endif
+}
+
+// The ordinary entry is emptied and undone exactly as it was: the record's
+// stored name is the one the bin holds, and Undo puts it back in the trash.
+void TestPreviewWindow::emptyingTheTrashKeepsAnOrdinaryEntry()
+{
+    const QString source = QDir(sourcePath()).filePath(QStringLiteral("plain-empty.txt"));
+    QVERIFY(writeFile(source, QByteArrayLiteral("plain trash")));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("plain-empty.txt")));
+
+    runCommand(QStringLiteral("file.trash"));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(source), 5000);
+
+    answerNextQuestion();
+    runCommand(QStringLiteral("file.emptyTrash"));
+    QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().size() == 1, 10000);
+    const RecoveryBin::StoredEntry entry = RecoveryBin::list().first();
+    QVERIFY(entry.restorable);
+    QVERIFY(entry.item.rawName.isEmpty());
+
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             10000);
+    runCommand(QStringLiteral("edit.undo"));
+
+    const QDir trashFiles(QDir(m_config.path()).filePath(QStringLiteral("Trash/files")));
+    QTRY_COMPARE_WITH_TIMEOUT(trashFiles.entryList(QDir::Files | QDir::NoDotAndDotDot).size(), 1,
+                              10000);
+    QVERIFY(!QFile::exists(source));
+    QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 5000);
     window.close();
 }
 

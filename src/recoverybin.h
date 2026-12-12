@@ -70,12 +70,16 @@ QVector<StoredEntry> list(const QString &root = QString());
 TakeResult take(const QStringList &paths, const QString &root,
                 const FileOps::Progress &progress = FileOps::Progress());
 
-// One entry whose leaf has no QString form. `folder` is the ordinary folder it
-// lives in; `name` is its exact leaf bytes.
+// One entry whose leaf has no QString form. `folder` is the ordinary folder the
+// name belongs in and `name` is its exact leaf bytes. `sourcePath` is where the
+// entry is now, when that is not `folder`/`name`: an entry taken out of the
+// trash lives under the trash's stored name, while the name to record and
+// restore is the original one.
 struct RawEntry
 {
     QString folder;
     QByteArray name;
+    QString sourcePath;
 };
 
 // The same take, for entries whose own name is not valid UTF-8. The bytes go

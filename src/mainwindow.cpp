@@ -4161,22 +4161,82 @@ void MainWindow::registerCommands()
                       if (answer != QMessageBox::Yes)
                           return;
 
+                      // The trash holds an entry under a plain stored name and
+                      // keeps the path it came from in its record. A name that
+                      // is not valid UTF-8 is in that record as bytes, so those
+                      // entries are handed to the bin by their recorded folder
+                      // and leaf, not by the trash's stored name. Ordinary ones
+                      // keep the path the trash shows, as before.
+                      struct RawTrashItem
+                      {
+                          QString storedPath;
+                          QString storedName;
+                          QString folder;
+                          QByteArray leaf;
+                      };
                       QStringList paths;
-                      for (const QString &name : names)
-                          paths.append(QDir(filesDir).filePath(name));
+                      QVector<RawTrashItem> rawItems;
+                      const QString infoDir
+                          = QFileInfo(filesDir).absolutePath() + QStringLiteral("/info");
+                      for (const QString &name : names) {
+                          const QString storedPath = QDir(filesDir).filePath(name);
+                          const QByteArray recorded = FileOps::trashRecordedPath(
+                              QDir(infoDir).filePath(name + QStringLiteral(".trashinfo")));
+                          const int slash = recorded.lastIndexOf('/');
+                          const QByteArray leaf = slash >= 0 ? recorded.mid(slash + 1) : recorded;
+                          if (slash > 0 && RawName::isLossy(leaf)
+                              && RawName::isPlainName(leaf)) {
+                              RawTrashItem item;
+                              item.storedPath = storedPath;
+                              item.storedName = name;
+                              item.folder = QFile::decodeName(recorded.left(slash));
+                              item.leaf = leaf;
+                              rawItems.append(item);
+                          } else {
+                              paths.append(storedPath);
+                          }
+                      }
 
                       auto stored = std::make_shared<QVector<RecoveryBin::Item>>();
                       startTask(tr("Emptying the trash"),
-                                [paths, stored](FileOps::Progress &progress, QString *error) {
-                            const RecoveryBin::TakeResult taken = RecoveryBin::take(
-                                paths, RecoveryBin::sessionRoot(), progress);
+                                [paths, rawItems, stored](FileOps::Progress &progress,
+                                                          QString *error) {
+                            RecoveryBin::TakeResult taken;
+                            if (!paths.isEmpty()) {
+                                taken = RecoveryBin::take(paths, RecoveryBin::sessionRoot(),
+                                                          progress);
+                            }
+                            QVector<RecoveryBin::RawEntry> rawEntries;
+                            for (const RawTrashItem &item : rawItems)
+                                rawEntries.append({item.folder, item.leaf, item.storedPath});
+                            if (!rawEntries.isEmpty()) {
+                                const RecoveryBin::TakeResult rawTaken = RecoveryBin::takeRaw(
+                                    rawEntries, RecoveryBin::sessionRoot(), progress);
+                                taken.stored += rawTaken.stored;
+                                taken.failed += rawTaken.failed;
+                                taken.errors += rawTaken.errors;
+                                taken.cancelled = taken.cancelled || rawTaken.cancelled;
+                                if (!rawTaken.error.isEmpty()) {
+                                    taken.error = taken.error.isEmpty()
+                                        ? rawTaken.error
+                                        : taken.error + QLatin1Char('\n') + rawTaken.error;
+                                }
+                            }
                             *stored = taken.stored;
 
                             // The items that left the trash must stop being listed
-                            // there, so their .trashinfo records go too.
+                            // there, so their .trashinfo records go too. The bin
+                            // names a raw entry by its original folder, so those
+                            // are matched through the trash's own stored name.
                             QStringList removed;
-                            for (const RecoveryBin::Item &item : taken.stored)
-                                removed.append(QFileInfo(item.originalPath).fileName());
+                            for (const RecoveryBin::Item &item : taken.stored) {
+                                if (item.rawName.isEmpty())
+                                    removed.append(QFileInfo(item.originalPath).fileName());
+                            }
+                            for (const RawTrashItem &item : rawItems) {
+                                if (!QFile::exists(item.storedPath))
+                                    removed.append(item.storedName);
+                            }
                             QString infoError;
                             if (!removed.isEmpty()
                                 && !FileOps::removeTrashInfo(removed, &infoError)) {

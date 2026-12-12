@@ -3249,6 +3249,11 @@ bool emptyTrash(QString *error)
     return true;
 }
 
+QByteArray trashRecordedPath(const QString &infoPath)
+{
+    return trashOriginalPathBytes(infoPath);
+}
+
 bool removeTrashInfo(const QStringList &fileNames, QString *error)
 {
     const QString infoDir = trashBaseDir() + QStringLiteral("/info");

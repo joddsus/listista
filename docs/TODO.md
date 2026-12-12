@@ -1497,16 +1497,15 @@ Closed now, all by bytes:
 | Undo of a copy or move | pushed no record, so Undo reversed the operation before it — silence, not a refusal | the journal entry carries the byte paths and the SHA-256 the copy verified. Undo of a copy removes the destination only if it still hashes to that digest; Undo of a move moves it back with the same verified copy, and refuses if the entry changed | `TestPreviewWindow::undoOfACopiedRawNameRemovesTheCopy`, `undoOfAMovedRawNamePutsTheBytesBack` (real window, exact bytes and content after the action); `TestRawName::copyReportsTheDigestItVerified` |
 | Undo of a trash, and Restore from the trash | the record's `Path=` was read as text, so a restore would create a second file with replacement characters in its name | `FileOps::restoreFromTrash` reads `Path=` as bytes; when they are not valid UTF-8 it calls `RawName::restoreFromTrash`, which makes the folders, never replaces an existing name (`name (2)`), moves with the verified copy and removes the record. Undo of a trash is that same restore | `TestRawName::restorePutsTheExactBytesBack`, `restoreNeverOverwritesAnExistingName`; `TestPreviewWindow::trashRestorePutsTheExactBytesBack` (the path the Restore command takes), and the undo step inside `TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder` |
 | Rename of a raw name | the command renamed it and then said the old name was lost, because the journal stores QString paths | the journal entry carries both ends as bytes (`rawSources`, `rawDestinations`), and `RawName::renameEntry` renames by `rename(2)` on them, refusing to replace a name that is taken again. Redo repeats it from the same bytes instead of refusing | `TestPreviewWindow::renamingARawNameIsUndoneByItsBytes` (real window: the command runs whole, then Undo restores the exact name and content) and `renamingAnOrdinaryNameIsUndoneToo` (the text path is unchanged) |
-| Recovery bin (a permanent delete) | every record held a QString path, so a raw leaf could not be stored or restored | `RecoveryBin::Item` gained `rawName`, the record writes `raw-name=` as percent-encoded bytes, and `takeRaw` puts the entry in the bin by `rename(2)` on the bytes (a verified copy across filesystems, with the entry put back if its record cannot be written). `restore` rebuilds the original path from the folder and the recorded bytes, `list` shows the escaped name, and `purge` removes it as any other entry. Undo of such a delete is the same `restoreEach`, and redo takes the bytes again | `TestRecoveryBin::takeRawKeepsTheNameAndRestorePutsItBack` (record read back from disk, restore byte-identical), `takeRawRefusesANameThatIsNotOneLeaf`, `purgeAndChangeChecksCoverARawItem` |
+| Recovery bin (a permanent delete) | every record held a QString path, so a raw leaf could not be stored or restored | `RecoveryBin::Item` gained `rawName`, the record writes `raw-name=` as percent-encoded bytes, and `takeRaw` puts the entry in the bin by `rename(2)` on the bytes (a verified copy across filesystems, with the entry put back if its record cannot be written). `restore` rebuilds the original path from the folder and the recorded bytes, `list` shows the escaped name, and `purge` removes it as any other entry. Undo of such a delete is the same `restoreEach`, and redo takes the bytes again. The entry may live somewhere other than the recorded folder when it is taken (a file emptied out of the trash): `RawEntry::sourcePath` names that file, and the record still holds the original folder and name | `TestRecoveryBin::takeRawKeepsTheNameAndRestorePutsItBack` (record read back from disk, restore byte-identical), `takeRawRefusesANameThatIsNotOneLeaf`, `purgeAndChangeChecksCoverARawItem` |
+| Emptying the trash into the bin | the bin took the trash's stored `listista-…` path, so the original bytes in the `.trashinfo` record never reached the bin, and a restore could not give the name back | `FileOps::trashRecordedPath` reads `Path=` as bytes; the empty command hands a raw leaf to `RecoveryBin::takeRaw` as `{recorded folder, recorded leaf, stored path}`, so the bin moves the trash's file and records the original name. The trash record is removed by the stored name, not by the recorded one. Undo of that delete restores the exact name and content; redo takes it again | `TestPreviewWindow::emptyingTheTrashKeepsARawName` (real window: trash, empty, the bin lists `raw-empty-\\xFF.txt`, Undo restores the byte-identical name and content), `emptyingTheTrashKeepsAnOrdinaryEntry` (the text route is unchanged) |
 | Trash | the name could not be trashed at all, and Delete offered to remove it for good | `RawName::trash` puts the bytes in the same freedesktop trash folder (`rename` when it is the same filesystem, a verified copy when it is not) and writes `info/<name>.trashinfo` with the original path percent-encoded, so the record keeps every byte; if the record cannot be written the file goes back | `TestRawName::trashMovesTheEntryAndRecordsWhereItCameFrom` (reads the stored bytes and decodes `Path=` back to the source); `TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder` drives `file.trash` through the real window |
 
-What is still lost, and why: a raw entry that is emptied from the trash into the
-recovery bin goes in under the trash's stored `listista-…` name, because that is
-the path the trash shows. The exact bytes are still in the entry's `.trashinfo`
-record, but the bin does not read it, so a restore from the bin brings back the
-stored name, not the original one. The rest of the bin path is byte-exact. Every
-command that names the file itself (rename, delete, copy, move, trash) now
-keeps the bytes in its record.
+Nothing on the bin route is lost now: a raw entry reaches the bin through the
+rename of the file itself or through the trash record, and its name, content and
+location come back byte for byte. The remaining gaps are not about the bin: they
+are the drag payload, the conflict choice and the non-local destinations, all
+listed below.
 
 Now refused, with the reason, instead of "missing file":
 
@@ -1590,16 +1589,12 @@ destinations that are not local:
 3. **FileOps for a non-local destination.** Copying a raw name to an archive, a
    server or a device needs the remote helper to accept a byte leaf name. Today
    that destination is refused with the shared sentence. About 3–4 days.
-4. **The trash record when its entry is emptied into the bin.** `RecoveryBin::takeRaw`
-   keeps the bytes of a name it is given, but the empty-trash path gives it the
-   trash's stored name. Reading `Path=` from the `.trashinfo` record and passing
-   its leaf as a `RawEntry` closes the last text-only step. About 1 day.
-5. **Tests.** A case for each newly reachable path. About 1 day.
+4. **Tests.** A case for each newly reachable path. About 1 day.
 
 Total: about one week for one person, down from the 1–2 weeks of the previous
-slice and the 2–3 weeks before that. What is left is the remote destinations,
-the drag payload and the trash record, not the local copy, its undo, or the
-names in the journal.
+slice and the 2–3 weeks before that. What is left is the remote destinations and
+the drag payload, not the local copy, its undo, or the names in the journals and
+the bin.
 cost counts were taken on this tree:
 
 ```
@@ -1640,11 +1635,12 @@ job, and this note is only here so nobody reads that red mark as a code fault.
 Seventy-three ctest targets, unchanged in number: `RawName` grew from 10 cases
 to 22 (open, copy with its digest, existing destination, no partial destination,
 move, trash, restore by bytes, restore without overwriting, refusal wording),
-and the real-window suite from 11 to 27 (copy, move, undo of both, trash, undo
+and the real-window suite from 11 to 29 (copy, move, undo of both, trash, undo
 of that trash, restore from the trash, copy/paste of a raw name and of an
 ordinary one, cut/paste with undo, a damaged payload, a paste into the same
-folder, rename of a raw name and of an ordinary one with undo, drag refusal,
-batch-rename and properties refusals, checksums refusal, Flat View note). One old case was edited two slices back:
+folder, rename of a raw name and of an ordinary one with undo, emptying the
+trash into the bin for both kinds, drag refusal, batch-rename and properties
+refusals, checksums refusal, Flat View note). One old case was edited two slices back:
 `TestListingEdge::namesThatAreNotUtf8StillAppear` asserted the U+FFFD display,
 and now asserts that both rows are present, that they differ, and that each
 row's bytes reach the file on disk. It checks more than before, not less. The

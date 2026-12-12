@@ -522,7 +522,9 @@ TakeResult takeRaw(const QVector<RawEntry> &entries, const QString &root,
         Prepared candidate;
         candidate.folder = cleanPath(entry.folder);
         candidate.name = entry.name;
-        candidate.source = RawName::path(QFile::encodeName(candidate.folder), entry.name);
+        candidate.source = entry.sourcePath.isEmpty()
+            ? RawName::path(QFile::encodeName(candidate.folder), entry.name)
+            : QFile::encodeName(cleanPath(entry.sourcePath));
         candidate.display = RawName::display(entry.name);
         if (!RawName::exists(candidate.source)) {
             problems.append(QObject::tr("%1 is no longer there.").arg(candidate.display));

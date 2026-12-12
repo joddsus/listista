@@ -233,4 +233,9 @@ bool emptyTrash(QString *error);
 // folder, so an emptied item does not linger as a broken trash entry.
 bool removeTrashInfo(const QStringList &fileNames, QString *error);
 
+// The original path a .trashinfo record holds, as bytes. A name that is not
+// valid UTF-8 is still there, percent-encoded, so a caller that stores the
+// entry somewhere else can keep every byte of it.
+QByteArray trashRecordedPath(const QString &infoPath);
+
 } // namespace FileOps

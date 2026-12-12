@@ -661,7 +661,10 @@ void TestPreviewWindow::undecodableNamesAreShownApartAndExplained()
 }
 
 // Copy goes through the window's own command, and the destination must carry
-// the same bytes and the same content as the source.
+// the same bytes and the same content as the source. The wait is on the bytes,
+// not on the name: a raw transfer probes the destination name first (an empty
+// file that is removed at once), so a wait on the name can catch the probe and
+// read nothing. The verified copy is the only thing that ever holds the bytes.
 void TestPreviewWindow::copyingARawNameKeepsItsBytes()
 {
 #if !defined(Q_OS_UNIX)
@@ -680,8 +683,8 @@ void TestPreviewWindow::copyingARawNameKeepsItsBytes()
     runCommand(QStringLiteral("file.copy"));
 
     const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
-    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
-    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("bytes through the window"));
+    QTRY_COMPARE_WITH_TIMEOUT(readRawBytes(destination),
+                              QByteArrayLiteral("bytes through the window"), 10000);
     QVERIFY(RawName::isLossy(name));
 
     // The source is still there: a copy is not a move.
@@ -821,7 +824,9 @@ void TestPreviewWindow::undoOfACopiedRawNameRemovesTheCopy()
 
     runCommand(QStringLiteral("file.copy"));
     const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
-    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    // Wait for the verified bytes, not for the name: the name probe is empty.
+    QTRY_COMPARE_WITH_TIMEOUT(readRawBytes(destination), QByteArrayLiteral("copy, then undo"),
+                              10000);
     // The journal entry is pushed when the job reports, so wait for the
     // window's own end-of-job line before undoing.
     QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
@@ -854,7 +859,8 @@ void TestPreviewWindow::undoOfAMovedRawNamePutsTheBytesBack()
 
     runCommand(QStringLiteral("file.move"));
     const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
-    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(readRawBytes(destination), QByteArrayLiteral("move, then undo"),
+                              10000);
     QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
                              5000);
@@ -899,8 +905,8 @@ void TestPreviewWindow::clipboardCopyAndPasteKeepARawName()
     runCommand(QStringLiteral("file.clipboardPaste"));
 
     const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
-    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
-    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("clipboard bytes"));
+    QTRY_COMPARE_WITH_TIMEOUT(readRawBytes(destination), QByteArrayLiteral("clipboard bytes"),
+                              10000);
     QVERIFY2(!window.statusBar()->currentMessage().contains(QStringLiteral("not valid UTF-8")),
              qPrintable(window.statusBar()->currentMessage()));
 
@@ -1104,9 +1110,9 @@ void TestPreviewWindow::clipboardCutAndPasteMoveARawNameWithUndo()
     runCommand(QStringLiteral("file.clipboardPaste"));
 
     const QByteArray destination = RawName::path(QFile::encodeName(destPath()), name);
-    QTRY_VERIFY_WITH_TIMEOUT(::access(destination.constData(), F_OK) == 0, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(readRawBytes(destination), QByteArrayLiteral("cut and paste"),
+                              10000);
     QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 10000);
-    QCOMPARE(readRawBytes(destination), QByteArrayLiteral("cut and paste"));
     QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
                              5000);
 
@@ -1275,8 +1281,7 @@ void TestPreviewWindow::rawConflictKeepBothWritesTheExactName()
     answerNextConflict(QStringLiteral("Keep both"));
     runCommand(QStringLiteral("file.copy"));
 
-    QTRY_VERIFY_WITH_TIMEOUT(::access(kept.constData(), F_OK) == 0, 10000);
-    QCOMPARE(readRawBytes(kept), QByteArrayLiteral("new bytes"));
+    QTRY_COMPARE_WITH_TIMEOUT(readRawBytes(kept), QByteArrayLiteral("new bytes"), 10000);
     QCOMPARE(readRawBytes(destination), QByteArrayLiteral("old bytes"));
 
     // The name on disk, read from the folder itself, is the exact byte string.

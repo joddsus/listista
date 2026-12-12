@@ -1631,6 +1631,71 @@ AddressSanitizer and no UndefinedBehaviorSanitizer report. The real-window case
 `rawConflictKeepBothWritesTheExactName` was run eight times on its own and once
 with three other copies of the suite in parallel, without a failure.
 
+### Two one-off failures, and two more the stress found
+
+(12 December 2026)
+
+Two single failures in earlier runs were left unexplained. Both were chased
+down; one had a cause that reproduces, the other did not. Stress also turned up
+two more, both in the tests themselves.
+
+**`copyingARawNameKeepsItsBytes` read an empty destination.** The case waited
+for the destination *name* and then read it. A raw transfer first probes the
+name with `RawName::destinationAcceptsName`, which creates that name with no
+bytes and removes it at once, so the wait could catch the probe: 3 of 300 runs
+of the case alone failed, each with the name present and
+`readRawBytes(destination)` empty. The product is right — the verified copy is
+staged under a private name and published by one rename — so all five
+raw-transfer cases now wait for the bytes:
+`copyingARawNameKeepsItsBytes`, `undoOfACopiedRawNameRemovesTheCopy`,
+`undoOfAMovedRawNamePutsTheBytesBack`, `clipboardCopyAndPasteKeepARawName` and
+`clipboardCutAndPasteMoveARawNameWithUndo`. `destinationAcceptsName` now says
+in its comment that the name is visible for a moment with no bytes.
+
+**Windows `ArchiveExtract` failed with no message.** The ctest run kept no
+record of it: the failure printed nothing that reached the log, so the case and
+the message were lost. The test itself was not hermetic — it shared one source
+folder across its cases, closed the window as soon as the extracted file
+appeared (while the job could still be finishing), and reported a missing row
+only through `Q_ASSERT`, which a release build compiles out. Every case now
+has its own temporary root, waits for the job's own "Done" line before the
+window closes, and fails at once with the row name when a selection is missing.
+The evidence is kept from now on: every ctest test writes its QTest log beside
+its binary (`-o -,txt -o <test>.log,txt`), and the Windows job prints those
+logs when the Test step fails. 200 runs of the case alone before the change and
+500 after it passed; the Windows failure itself did not reproduce here, so the
+next occurrence, not this note, has to say what it was.
+
+**`WindowUi` deleted another run's screenshot.** With four suites in parallel,
+`preferencesDialogShowsAndPersistsTheCommanderKeyset` failed on "the
+Preferences screenshot is not on disk". It saved the image under a fixed name
+in the working directory, and every suite that shares a build directory wrote
+and removed the same file. The screenshot now goes into the case's own
+temporary folder.
+
+**`TransferPreflight` timed out under load.** The plan-shape case compares half
+the items with all of them; under eight concurrent suites the full run came in
+at 3.04 times the half run, just over the 3.0 bound, on a machine where every
+measurement is inflated. Each size is now timed twice and the faster run is
+used (a busy machine only adds time), and the ratio bound is 3.5 — linear work
+is 2x and the old quadratic plan was 4x.
+
+**A real defect found on the way.** The conflict callback a task worker calls
+was posted to the window with a raw `this`, so a window closed during a copy
+that met an existing destination could be called into after it was destroyed.
+The callback is now built on the window's thread, holds a `QPointer` guard, and
+is posted to the application object; with no window the worker skips the item
+instead of touching freed memory. The conflict cases keep the window open, so
+the closed-window path is source-reviewed, not driven by a test.
+
+Under the changed tests: 1,000 runs of the five raw-transfer cases, 500 runs of
+`ArchiveExtract`, three rounds of four full suites in parallel (eight test
+processes on four cores, one round with `TMPDIR=/dev/shm`) and 100 more runs of
+the two former flaky cases under ASan/UBSan all passed. The suite is 73 of 73
+in the release build and 73 of 73 under ASan/UBSan. The parallel rounds are
+what found the `WindowUi` and `TransferPreflight` cases above; both passed in
+every round after the fix.
+
 One Windows job on this tree stopped before it compiled anything: the
 `msys2/setup-msys2` step could not reach `mirror.msys2.org` ("Operation too
 slow"), exited 1, and skipped every later step. The same code had passed the

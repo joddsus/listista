@@ -237,6 +237,18 @@ jobs:
         # this suite needs more than a couple of seconds.
         timeout-minutes: 25
         run: ctest --test-dir build --output-on-failure --timeout 120
+      # The ctest run writes each test's QTest log beside its binary, so a
+      # failure that printed nothing (no console, or a crash before the flush)
+      # still names its case and its message here.
+      - name: Print the test logs
+        if: failure()
+        run: |
+          cd build/tests
+          for log in *.log; do
+            [ -e "$log" ] || continue
+            echo "=== $log"
+            tail -n 60 "$log"
+          done
       # See the Linux job: the measured listing times for this platform. The
       # binary is named bench_listing, not test_*, so the diagnose loop above
       # neither runs nor times it. A Qt binary on Windows has no console, so its

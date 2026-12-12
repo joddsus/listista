@@ -469,9 +469,12 @@ void TestWindowUi::commanderFunctionKeysAreOptIn()
 void TestWindowUi::preferencesDialogShowsAndPersistsTheCommanderKeyset()
 {
     CommandRegistry &registry = CommandRegistry::instance();
-    const QString imagePath =
-        QDir::current().filePath(QStringLiteral("preferences-commander.png"));
-    QFile::remove(imagePath);
+    // The screenshot goes into this case's own folder. A fixed name in the
+    // working directory was shared by every suite that ran in the same build
+    // directory, and one run removing it made another run's check fail.
+    QTemporaryDir shots;
+    QVERIFY(shots.isValid());
+    const QString imagePath = shots.filePath(QStringLiteral("preferences-commander.png"));
 
     MainWindow window{m_sourceUri};
     window.resize(900, 600);

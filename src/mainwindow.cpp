@@ -5071,21 +5071,16 @@ void MainWindow::startRawTransfer(const QVector<Entry> &entries, const QByteArra
     record->type = moveFiles ? UndoStack::OpType::Move : UndoStack::OpType::Copy;
     auto skipped = std::make_shared<int>(0);
     // The conflict answer belongs to this job, so a queued job never inherits
-    // "Replace All" from the one before it.
+    // "Replace All" from the one before it. The callback is built here, on the
+    // window's thread, and holds a guard: the worker never touches the window.
     auto conflictMode = std::make_shared<int>(0);
+    const auto conflict = workerConflict(conflictMode);
 
-    startTask(title, [this, entries, sourceDir, targetDir, moveFiles, record, skipped,
-                      conflictMode](FileOps::Progress &progress, QString *error) {
+    startTask(title, [entries, sourceDir, targetDir, moveFiles, record, skipped,
+                      conflict](FileOps::Progress &progress, QString *error) {
         // An existing destination is answered by the ordinary transfer's own
-        // question, asked from this worker through the window, with the same
-        // sticky "All" answers for the rest of this job.
-        progress.conflict = [this, conflictMode](const QString &source, const QString &target) {
-            int result = FileOps::ConflictSkip;
-            QMetaObject::invokeMethod(this, [this, &result, source, target, conflictMode]() {
-                result = resolveConflict(source, target, conflictMode.get());
-            }, Qt::BlockingQueuedConnection);
-            return result;
-        };
+        // question, with the same sticky "All" answers for the rest of this job.
+        progress.conflict = conflict;
 
         QStringList failed;
         for (const Entry &entry : entries) {
@@ -5907,15 +5902,10 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
         // The conflict answer belongs to this job, so a queued job never
         // inherits "Replace All" from the one before it.
         auto conflictMode = std::make_shared<int>(0);
-        startTask(title, [this, items, targetDir, moveFiles, conflictMode, skipped,
+        const auto conflict = workerConflict(conflictMode);
+        startTask(title, [items, targetDir, moveFiles, conflict, skipped,
                           movedOut](FileOps::Progress &progress, QString *error) {
-            progress.conflict = [this, conflictMode](const QString &source, const QString &target) {
-                int result = FileOps::ConflictSkip;
-                QMetaObject::invokeMethod(this, [this, &result, source, target, conflictMode]() {
-                    result = resolveConflict(source, target, conflictMode.get());
-                }, Qt::BlockingQueuedConnection);
-                return result;
-            };
+            progress.conflict = conflict;
             const FileOps::Result result
                 = FileOps::copyUrisResult(items, targetDir, moveFiles, error, progress);
             *skipped = result.itemsSkipped;
@@ -5929,17 +5919,11 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
         // Moving between two archives or servers: stage, verify, upload with a
         // read-back check, and remove the original only after that.
         auto remoteConflictMode = std::make_shared<int>(0);
+        const auto remoteConflict = workerConflict(remoteConflictMode);
         auto movedRemote = std::make_shared<QVector<UploadRecord::RemoteMoveItem>>();
-        startTask(title, [this, items, targetUri, skipped, remoteConflictMode,
+        startTask(title, [items, targetUri, skipped, remoteConflict,
                           movedRemote](FileOps::Progress &progress, QString *error) {
-            progress.conflict = [this, remoteConflictMode](const QString &source,
-                                                            const QString &target) {
-                int result = FileOps::ConflictSkip;
-                QMetaObject::invokeMethod(this, [this, &result, source, target, remoteConflictMode]() {
-                    result = resolveConflict(source, target, remoteConflictMode.get());
-                }, Qt::BlockingQueuedConnection);
-                return result;
-            };
+            progress.conflict = remoteConflict;
             const FileOps::Result result
                 = FileOps::moveRemoteToRemoteResult(items, targetUri, error, progress);
             *skipped = result.itemsSkipped;
@@ -5962,17 +5946,12 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
     // VFS. Every uploaded file is read back and compared with its source, and a
     // local source is removed only after that verification.
     auto conflictMode = std::make_shared<int>(0);
+    const auto conflict = workerConflict(conflictMode);
     auto uploadNotes = std::make_shared<QStringList>();
     auto uploaded = std::make_shared<QVector<UploadRecord::Item>>();
-    startTask(title, [this, items, targetUri, moveFiles, skipped, conflictMode, uploadNotes,
+    startTask(title, [items, targetUri, moveFiles, conflict, skipped, uploadNotes,
                       uploaded](FileOps::Progress &progress, QString *error) {
-        progress.conflict = [this, conflictMode](const QString &source, const QString &target) {
-            int result = FileOps::ConflictSkip;
-            QMetaObject::invokeMethod(this, [this, &result, source, target, conflictMode]() {
-                result = resolveConflict(source, target, conflictMode.get());
-            }, Qt::BlockingQueuedConnection);
-            return result;
-        };
+        progress.conflict = conflict;
         const FileOps::Result result
             = FileOps::uploadUrisResult(items, targetUri, moveFiles, error, progress);
         *skipped = result.itemsSkipped;
@@ -6039,6 +6018,24 @@ int MainWindow::resolveConflict(const QString &source, const QString &target, in
         return FileOps::ConflictKeepBoth;
     }
     return FileOps::ConflictAbort;
+}
+
+std::function<int(const QString &, const QString &)> MainWindow::workerConflict(
+    const std::shared_ptr<int> &mode)
+{
+    // The question is posted to the application object, which outlives every
+    // window, and the window is used only while the guard still points at it.
+    // Closing the window during a copy therefore skips the item instead of
+    // calling into a destroyed object from the worker thread.
+    QPointer<MainWindow> guard(this);
+    return [guard, mode](const QString &source, const QString &target) {
+        int result = FileOps::ConflictSkip;
+        QMetaObject::invokeMethod(qApp, [guard, &result, source, target, mode]() {
+            if (guard)
+                result = guard->resolveConflict(source, target, mode.get());
+        }, Qt::BlockingQueuedConnection);
+        return result;
+    };
 }
 
 bool MainWindow::startTask(const QString &title, const FileTask::Job &job,

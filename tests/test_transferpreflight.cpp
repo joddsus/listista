@@ -561,28 +561,43 @@ void TestTransferPreflight::planOfManyItemsIntoLargeFolderStaysFast()
 
     // A wall-clock cap alone is a hostage to a busy machine (this test runs
     // next to three others). The shape of the cost is what the fix is about, so
-    // the same plan is timed at half the items and at all of them, back to back
-    // under the same load. Linear work doubles; the old pairwise comparison
-    // quadruples. The absolute cap is only a backstop for the old code, which
-    // needed minutes.
+    // the same plan is timed at half the items and at all of them under the
+    // same load. Linear work doubles; the old pairwise comparison quadrupled.
+    // Each size runs twice and the faster run is used: a busy machine only adds
+    // time, so the minimum is the closer estimate of the work, and a quadratic
+    // plan cannot hide behind it (its best full run is still about four times
+    // its best half). The ratio and the absolute cap are backstops for the old
+    // code, which needed minutes.
+    auto fastest = [](const auto &planOnce) {
+        qint64 best = qint64(1) << 62;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            QElapsedTimer clock;
+            clock.start();
+            planOnce();
+            best = qMin(best, clock.elapsed());
+        }
+        return best;
+    };
+
     QVector<FileOps::PlanItem> half;
-    QElapsedTimer clock;
-    clock.start();
-    dryRun(items.mid(0, count / 2), destination.path(), FileOps::ConflictKeepBothAll,
-           Destination::Filesystem::Fat32, &half);
-    const qint64 halfMs = clock.elapsed();
+    const qint64 halfMs = fastest([&]() {
+        half.clear();
+        dryRun(items.mid(0, count / 2), destination.path(), FileOps::ConflictKeepBothAll,
+               Destination::Filesystem::Fat32, &half);
+    });
 
     QVector<FileOps::PlanItem> plan;
-    clock.restart();
-    dryRun(items, destination.path(), FileOps::ConflictKeepBothAll,
-           Destination::Filesystem::Fat32, &plan);
-    const qint64 fullMs = clock.elapsed();
+    const qint64 fullMs = fastest([&]() {
+        plan.clear();
+        dryRun(items, destination.path(), FileOps::ConflictKeepBothAll,
+               Destination::Filesystem::Fat32, &plan);
+    });
 
     QCOMPARE(half.size(), count / 2);
     QCOMPARE(plan.size(), count);
     for (const FileOps::PlanItem &item : plan)
         QCOMPARE(item.action, FileOps::PlanItem::Action::Create);
     QVERIFY2(fullMs < 60000, qPrintable(QStringLiteral("took %1 ms").arg(fullMs)));
-    QVERIFY2(fullMs < qMax<qint64>(3000, halfMs * 3),
+    QVERIFY2(fullMs < qMax<qint64>(3000, halfMs * 7 / 2),
              qPrintable(QStringLiteral("half took %1 ms, full took %2 ms").arg(halfMs).arg(fullMs)));
 }

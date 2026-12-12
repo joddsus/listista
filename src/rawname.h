@@ -758,6 +758,8 @@ inline bool isPlainName(const QByteArray &name)
 // file with those bytes, so a copy to a filesystem that rejects the name fails
 // before any data moves. An existing entry counts as acceptable: the copy then
 // refuses with its own "already exists" message, which is the truthful one.
+// The probe holds the destination name for a moment with no bytes, so anything
+// that watches the destination must wait for the content, not for the name.
 inline bool destinationAcceptsName(const QByteArray &dir, const QByteArray &name)
 {
     if (!isPlainName(name))

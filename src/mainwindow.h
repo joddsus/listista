@@ -160,6 +160,11 @@ private:
     void startNextTask();
     void taskFinished(const TaskOutcome &outcome);
     int resolveConflict(const QString &source, const QString &target, int *mode = nullptr);
+    // The same question as a callback a task worker can call. It is built on
+    // the window's own thread and holds a guard, so a window closed while the
+    // copy runs is never called into after it is gone.
+    std::function<int(const QString &, const QString &)>
+    workerConflict(const std::shared_ptr<int> &mode);
     bool undoLast(QString *error = nullptr);
     // Repeats the operation at the top of the redo branch. Uploads and moves
     // between archives/servers go through redoLast's worker path in edit.redo.

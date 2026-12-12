@@ -11,6 +11,8 @@
 #include <QTemporaryDir>
 #include <QUrl>
 
+#include <memory>
+
 #include "command.h"
 #include "dirmodel.h"
 #include "listerview.h"
@@ -39,13 +41,18 @@ QStringList folderNames(const QString &path)
                                 QDir::Name);
 }
 
-void selectOnly(Panel *panel, const QString &name)
+// True when the row was found and selected. A missing row is a failure the
+// case reports at once, instead of a command that quietly runs with nothing
+// selected and a fifteen-second wait for a file that was never asked for.
+bool selectOnly(Panel *panel, const QString &name)
 {
     DirModel *model = panel->model();
     const int row = model->indexOf(name);
-    Q_ASSERT(row >= 0);
+    if (row < 0)
+        return false;
     panel->view()->selectionModel()->setCurrentIndex(model->index(row, 0),
                                                      QItemSelectionModel::ClearAndSelect);
+    return true;
 }
 
 } // namespace
@@ -60,15 +67,21 @@ class TestArchiveExtract : public QObject
 private slots:
     void initTestCase();
     void init();
+    void cleanup();
     void extractCreatesANewFolderAndDoesNotMerge();
     void extractHerePutsMembersNextToTheArchive();
     void aSecondExtractUsesAFreshFolderName();
     void refusingWithoutAnArchiveChangesNothing();
 
 private:
+    QString sourcePath() const { return m_case ? m_case->path() + QStringLiteral("/source") : QString(); }
+    QString destPath() const { return m_case ? m_case->path() + QStringLiteral("/dest") : QString(); }
+
     QTemporaryDir m_config;
-    QTemporaryDir m_sourceFolder;
-    QTemporaryDir m_destFolder;
+    // A fresh root for every case. No case can see a folder, an archive or an
+    // extracted result that an earlier one left, and a handle the previous
+    // window still held cannot block this case's setup.
+    std::unique_ptr<QTemporaryDir> m_case;
     QString m_sourceUri;
     QString m_destUri;
 };
@@ -76,24 +89,6 @@ private:
 void TestArchiveExtract::initTestCase()
 {
     QVERIFY(m_config.isValid());
-    QVERIFY(m_sourceFolder.isValid());
-    QVERIFY(m_destFolder.isValid());
-
-    // A ZIP with one member, built through the same archive backend the app
-    // uses, so the fixture does not depend on an external zip program.
-    const QString staged = m_config.path() + QStringLiteral("/doc.txt");
-    QVERIFY(writeFile(staged, QStringLiteral("hello from the archive")));
-    const QString archivePath = m_sourceFolder.path() + QStringLiteral("/sample.zip");
-    ArchiveBackend backend;
-    const VfsUri root = VfsUri::parse(QStringLiteral("archive://") + archivePath);
-    QString error;
-    QVERIFY(backend.put(root, QStringLiteral("doc.txt"), staged, &error));
-    QVERIFY2(error.isEmpty(), qPrintable(error));
-    QVERIFY(QFileInfo::exists(archivePath));
-
-    QVERIFY(QDir().mkpath(m_destFolder.path() + QStringLiteral("/other")));
-    QVERIFY(writeFile(m_sourceFolder.path() + QStringLiteral("/plain.txt"),
-                      QStringLiteral("not an archive")));
 
     QCoreApplication::setOrganizationName(QStringLiteral("LististaTest"));
     QCoreApplication::setApplicationName(QStringLiteral("ArchiveExtractTest"));
@@ -102,25 +97,31 @@ void TestArchiveExtract::initTestCase()
 
     Vfs::instance().addBackend(std::make_shared<LocalBackend>());
     Vfs::instance().addBackend(std::make_shared<ArchiveBackend>());
-    m_sourceUri = QUrl::fromLocalFile(m_sourceFolder.path()).toString();
-    m_destUri = QUrl::fromLocalFile(m_destFolder.path()).toString();
 }
 
 void TestArchiveExtract::init()
 {
-    // Start each case from the same two-entry source folder.
-    QDir source(m_sourceFolder.path());
-    QVERIFY(source.removeRecursively() || !source.exists());
-    QVERIFY(source.mkpath(m_sourceFolder.path()));
-    const QString staged = m_config.path() + QStringLiteral("/doc.txt");
+    // A ZIP with one member, built through the same archive backend the app
+    // uses, so the fixture does not depend on an external zip program.
+    m_case = std::make_unique<QTemporaryDir>();
+    QVERIFY(m_case->isValid());
+    QVERIFY(QDir().mkpath(sourcePath()));
+    QVERIFY(QDir().mkpath(destPath() + QStringLiteral("/other")));
+
+    const QString staged = m_case->path() + QStringLiteral("/doc.txt");
     QVERIFY(writeFile(staged, QStringLiteral("hello from the archive")));
-    const QString archivePath = m_sourceFolder.path() + QStringLiteral("/sample.zip");
+    const QString archivePath = sourcePath() + QStringLiteral("/sample.zip");
     ArchiveBackend backend;
     const VfsUri root = VfsUri::parse(QStringLiteral("archive://") + archivePath);
     QString error;
-    QVERIFY(backend.put(root, QStringLiteral("doc.txt"), staged, &error));
-    QVERIFY(writeFile(m_sourceFolder.path() + QStringLiteral("/plain.txt"),
+    QVERIFY2(backend.put(root, QStringLiteral("doc.txt"), staged, &error), qPrintable(error));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(QFileInfo::exists(archivePath));
+    QVERIFY(writeFile(sourcePath() + QStringLiteral("/plain.txt"),
                       QStringLiteral("not an archive")));
+
+    m_sourceUri = QUrl::fromLocalFile(sourcePath()).toString();
+    m_destUri = QUrl::fromLocalFile(destPath()).toString();
 
     QSettings settings;
     settings.clear();
@@ -129,6 +130,14 @@ void TestArchiveExtract::init()
     settings.setValue(QStringLiteral("view/showHidden"), false);
     settings.setValue(QStringLiteral("ui/welcomeShown"), true);
     settings.sync();
+}
+
+void TestArchiveExtract::cleanup()
+{
+    // The window of the case is gone by now, so the whole tree can go. A
+    // removal that fails leaves an unused folder in the system temp; the next
+    // case has its own root and is not affected.
+    m_case.reset();
 }
 
 void TestArchiveExtract::extractCreatesANewFolderAndDoesNotMerge()
@@ -145,26 +154,29 @@ void TestArchiveExtract::extractCreatesANewFolderAndDoesNotMerge()
     QCOMPARE(command->category, QStringLiteral("Files"));
     QCOMPARE(command->title, QStringLiteral("Extract to new folder"));
 
-    selectOnly(source, QStringLiteral("sample.zip"));
+    QVERIFY(selectOnly(source, QStringLiteral("sample.zip")));
     CommandContext context;
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.extract"), context));
 
-    const QString resultPath =
-        m_sourceFolder.path() + QStringLiteral("/sample extracted/doc.txt");
+    const QString resultPath = sourcePath() + QStringLiteral("/sample extracted/doc.txt");
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(resultPath), 15000);
     QFile result(resultPath);
     QVERIFY(result.open(QIODevice::ReadOnly));
     QCOMPARE(result.readAll(), QByteArray("hello from the archive"));
 
     // Nothing was merged next to the archive, and the archive itself is intact.
-    QVERIFY(!QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/doc.txt")));
-    QVERIFY(QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/sample.zip")));
+    QVERIFY(!QFileInfo::exists(sourcePath() + QStringLiteral("/doc.txt")));
+    QVERIFY(QFileInfo::exists(sourcePath() + QStringLiteral("/sample.zip")));
 
     // The new folder appears in the panel the extraction was aimed at.
     QTRY_VERIFY_WITH_TIMEOUT(source->model()->indexOf(QStringLiteral("sample extracted")) >= 0,
                              10000);
     QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("extracted"))
             || window.statusBar()->currentMessage().contains(QStringLiteral("Done")));
+    // Let the job report before the window goes away, so the test never
+    // destroys a window while its worker still writes.
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             10000);
     window.close();
 }
 
@@ -184,22 +196,24 @@ void TestArchiveExtract::extractHerePutsMembersNextToTheArchive()
     QCOMPARE(command->category, QStringLiteral("Files"));
     QCOMPARE(command->title, QStringLiteral("Extract here"));
 
-    selectOnly(source, QStringLiteral("sample.zip"));
+    QVERIFY(selectOnly(source, QStringLiteral("sample.zip")));
     CommandContext context;
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.extractHere"), context));
 
-    const QString memberPath = m_sourceFolder.path() + QStringLiteral("/doc.txt");
+    const QString memberPath = sourcePath() + QStringLiteral("/doc.txt");
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(memberPath), 15000);
     QFile member(memberPath);
     QVERIFY(member.open(QIODevice::ReadOnly));
     QCOMPARE(member.readAll(), QByteArray("hello from the archive"));
 
     // No "... extracted" folder was made, and the archive was not consumed.
-    QVERIFY(!QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/sample extracted")));
-    QVERIFY(QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/sample.zip")));
+    QVERIFY(!QFileInfo::exists(sourcePath() + QStringLiteral("/sample extracted")));
+    QVERIFY(QFileInfo::exists(sourcePath() + QStringLiteral("/sample.zip")));
 
     // The member joins the listing of the folder that holds the archive.
     QTRY_VERIFY_WITH_TIMEOUT(source->model()->indexOf(QStringLiteral("doc.txt")) >= 0, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             10000);
     window.close();
 }
 
@@ -211,21 +225,22 @@ void TestArchiveExtract::aSecondExtractUsesAFreshFolderName()
     QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
 
     CommandContext context;
-    selectOnly(source, QStringLiteral("sample.zip"));
+    QVERIFY(selectOnly(source, QStringLiteral("sample.zip")));
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.extract"), context));
     QTRY_VERIFY_WITH_TIMEOUT(
-        QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/sample extracted/doc.txt")),
-        15000);
+        QFileInfo::exists(sourcePath() + QStringLiteral("/sample extracted/doc.txt")), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             10000);
 
-    selectOnly(source, QStringLiteral("sample.zip"));
+    QVERIFY(selectOnly(source, QStringLiteral("sample.zip")));
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.extract"), context));
-    const QString second =
-        m_sourceFolder.path() + QStringLiteral("/sample extracted (2)/doc.txt");
+    const QString second = sourcePath() + QStringLiteral("/sample extracted (2)/doc.txt");
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(second), 15000);
 
     // The first result is untouched rather than silently replaced.
-    QVERIFY(QFileInfo::exists(
-        m_sourceFolder.path() + QStringLiteral("/sample extracted/doc.txt")));
+    QVERIFY(QFileInfo::exists(sourcePath() + QStringLiteral("/sample extracted/doc.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             10000);
     window.close();
 }
 
@@ -238,7 +253,7 @@ void TestArchiveExtract::refusingWithoutAnArchiveChangesNothing()
 
     source->focusLister();
     QWidget *const focusBefore = QApplication::focusWidget();
-    const QStringList namesBefore = folderNames(m_sourceFolder.path());
+    const QStringList namesBefore = folderNames(sourcePath());
     const QStringList settingsBefore = QSettings().allKeys();
     const QStringList historyBefore = source->recentFolders();
     QSignalSpy loaded(source->model(), &DirModel::loaded);
@@ -253,12 +268,12 @@ void TestArchiveExtract::refusingWithoutAnArchiveChangesNothing()
     QCOMPARE(loaded.count(), 0);
 
     // A plain file is not an archive.
-    selectOnly(source, QStringLiteral("plain.txt"));
+    QVERIFY(selectOnly(source, QStringLiteral("plain.txt")));
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.extract"), context));
     QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("Select an archive")));
 
-    QCOMPARE(folderNames(m_sourceFolder.path()), namesBefore);
-    QVERIFY(!QFileInfo::exists(m_sourceFolder.path() + QStringLiteral("/plain extracted")));
+    QCOMPARE(folderNames(sourcePath()), namesBefore);
+    QVERIFY(!QFileInfo::exists(sourcePath() + QStringLiteral("/plain extracted")));
     // No queued job was started for a refused selection either.
     QVERIFY(!window.statusBar()->currentMessage().contains(QStringLiteral("Copying")));
     QCOMPARE(source->recentFolders(), historyBefore);

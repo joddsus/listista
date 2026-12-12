@@ -462,13 +462,15 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
                   const QFileInfo *knownSource = nullptr)
 {
     FileOps::CopyTiming *timing = progress.timing;
+    // The caller's stat already answered this, so the special-file check below
+    // does not ask again. It also decides whether the source size is known.
+    const bool regularFileKnown = knownSource && knownSource->isFile()
+        && !knownSource->isSymLink();
 #if defined(Q_OS_UNIX)
     // A pipe has no bytes to read: opening one waits for another process to
     // write, which would freeze the whole job. It is recreated with the same
     // mode and timestamps instead, and a device or socket, whose contents
     // cannot be copied into an ordinary folder, is reported instead of opened.
-    const bool regularFileKnown = knownSource && knownSource->isFile()
-        && !knownSource->isSymLink();
     struct ::stat special;
     bool specialKnown = regularFileKnown;
     if (!specialKnown) {

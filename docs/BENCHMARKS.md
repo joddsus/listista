@@ -68,35 +68,149 @@ where the trees live, built with Qt 6.12.1 and GCC, `-O2`. The sandbox drifts:
 two identical runs of an untouched path have differed by up to 1.7×, which is
 why the comparison is paired and why the enumeration row below is the control.
 
-## The numbers (12 December 2026)
+## The numbers (12 December 2026, second run)
 
-The before column is the same `bench_workload` built from `64ebc83d`, run on the
-same tree in the same window, with the order of the two builds swapping every
-paired round. Seven pairs, one warm-up round each. The enumeration path was not
-changed, so its row is the noise control.
+The before column is the same `bench_workload` built from `911791cc`, the commit
+before the copy work, run on the same tree in the same window, with the order of
+the two builds swapping every paired round. Seven pairs, one warm-up round each.
+This window was slow for the sandbox: its own `cp -a` took 914 ms here and
+792 ms an hour earlier. Read a row against its own reference, not against
+a number from another table.
 
-| Operation | Listista before | Listista | Reference | Reference ms | Note |
+### Bulk copy against cp and rsync
+
+| Operation | before | after | Reference | Reference ms | Note |
 | --- | ---: | ---: | --- | ---: | --- |
-| enumerate 20,000 | 143 ms | 133 ms | `find -printf %f %s %T@` | 93 ms | same metadata per entry; control |
-| search 20,000, name | 159 ms | **10 ms** | `find -name` | 27 ms | 20 matches, same set |
-| search 20,000, name | 159 ms | **10 ms** | `fd`, 4 threads | 26 ms | 20 matches, same set |
-| copy 5,000 × 1 KiB | 1,130 ms | 1,200 ms | `cp -a` | 792 ms | Listista also hashes and fsyncs |
-| copy 5,000 × 1 KiB | 1,130 ms | 1,200 ms | `rsync -a` | 537 ms | no verification |
-| copy 64 MiB | 182 ms | 161 ms | `cp -a` | 63 ms | 372 MB/s through the verified path |
-| list 20,000 (TUI) | 143 ms | 133 ms | `lf` r32 | 304 ms | `lf` frame 292 ms, includes process start |
+| copy 5,000 × 1 KiB | 1,583 ms | **840 ms** | `cp -a` | 914 ms | Listista hashes, fsyncs and reads back every file |
+| copy 5,000 × 1 KiB | 1,583 ms | **840 ms** | `rsync -a` | 960 ms | no verification |
+| copy one 64 MiB file | 195 ms | 173 ms | `cp -a` | 90 ms | 308 MB/s through the verified path |
 
-Read against the reference: recursive name search is now **about 2.5× faster
-than `find` and `fd`** and 14× faster than it was. Enumeration of 20,000 entries
-with size and date is within the paired noise of the same `find` walk (the
-control row moved 143 → 133 ms on identical code). Copy is 1.5× `cp -a`'s time
-and 2.2× `rsync -a`'s, which is the measured price of the SHA-256 check, the
-fsync and the read-back that a copy does here; dropping them would close the gap
-and lose the guarantee described in `docs/SAFETY_FIXES.md`. Large-file copy
-reaches 372 MB/s.
+A copy of many small files is now **faster than both reference tools** while it
+still hashes, fsyncs and reads back every file. The same change measured 1.4×
+and 1.7× faster in two other paired windows of this sandbox (1,559 → 1,116 ms
+and 750 → 455 ms); the ratio never fell below 1.4×. The single large file
+improves only 11%, and "Where a copy's time goes" below shows that the rest of
+it is the two SHA-256 passes.
+
+### The rest of the harness, same window
+
+| Operation | before | after | Reference | Reference ms | Note |
+| --- | ---: | ---: | --- | ---: | --- |
+| enumerate 20,000 | 167 ms | 143 ms | `find -printf %f %s %T@` | 119 ms | path unchanged: the control row |
+| search 20,000, name | 188 ms | 14 ms | `find -name` | 21 ms | 20 matches, same set |
+| search 20,000, name | 188 ms | 14 ms | `fd`, 4 threads | 19 ms | 20 matches, same set |
+| list 20,000 (TUI) | 167 ms | 143 ms | `lf` r32 | 640 ms | `lf` frame 609 ms, includes process start |
+
+Recursive search is about 1.5× faster than `find` and `fd` in this window and 13×
+faster than before the search work. Enumeration is the control: its code did not
+change and it moved 167 → 143 ms, which is this window's noise.
 
 Earlier numbers on the same shape of machine, for context: a 100,000-entry
 listing through the model was 672 ms against `lf` 710 ms (`docs/TODO.md`,
-"Measured against ranger and lf"). Nothing in this change touches that path.
+"Measured against ranger and lf").
+
+## Where a copy's time goes
+
+`FileOps::CopyTiming` (`src/fileops.h`) adds up the time of each phase. A caller
+opts in by putting one in `FileOps::Progress::timing`; nothing in the application
+or the test suite does, so the shipped path pays one pointer test per phase.
+`tests/bench_workload` passes one for the two copy workloads and prints a
+`PHASE` line per round, so these numbers come from the same rounds as the
+totals. `tools/bench.py` prints the table below on every run.
+
+Each table is one window: the first is the path as it was, measured with the
+same timers before any of the fixes; the second is the path as it ships. Each
+column is the median of its rounds, so a phase can miss the window's total by a
+few percent: it is the median of sums, not the sum of medians.
+
+**Before, 5,000 × 1 KiB (total 741 ms):**
+
+| Phase | ms | share |
+| --- | ---: | ---: |
+| per-file identity check (`samePath` + existence) | 171.0 | 23% |
+| metadata read (`readMetadata`) | 80.4 | 11% |
+| readback verification | 79.8 | 11% |
+| metadata apply (`applyMetadata`) | 78.4 | 11% |
+| rename (each with its own folder fsync) | 77.7 | 10% |
+| unattributed (Qt objects, per-item bookkeeping, close) | 74.5 | 10% |
+| source read (data + the read that finds EOF) | 61.9 | 8% |
+| open source and staged file | 45.1 | 6% |
+| per-file flush | 31.9 | 4% |
+| walking the tree to size the job | 11.1 | 2% |
+| special-file `lstat` | 9.5 | 1% |
+| destination folder listing | 4.2 | 1% |
+| write to the staged file | 7.2 | 1% |
+| fsync of the staged file | 4.7 | 1% |
+| SHA-256 of the bytes as they are written | 3.6 | <1% |
+
+**After, 5,000 × 1 KiB (total 840 ms in a slower window, `cp -a` 914 ms):**
+
+| Phase | ms | share |
+| --- | ---: | ---: |
+| unattributed (Qt objects, per-item bookkeeping, close) | 167.3 | 20% |
+| metadata read (`llistxattr` plus the caller's stat) | 136.4 | 16% |
+| metadata apply (one `futimens`, one `chmod`) | 100.0 | 12% |
+| open source and staged file | 91.1 | 11% |
+| source read (one read per chunk, no EOF probe) | 89.5 | 11% |
+| write to the staged file (unbuffered) | 83.8 | 10% |
+| rename | 75.7 | 9% |
+| readback verification (`pread`, exactly the bytes written) | 30.5 | 4% |
+| per-file identity check | 19.2 | 2% |
+| walking the tree to size the job | 18.3 | 2% |
+| fsync of the staged file | 14.3 | 2% |
+| destination folder listing | 7.8 | 1% |
+| SHA-256 of the bytes as they are written | 5.4 | 1% |
+| one folder fsync for the whole job | 0.3 | <1% |
+| per-file flush | 0.4 | <1% |
+| special-file `lstat` (the caller already knows) | 0.0 | 0% |
+
+**After, one 64 MiB file (total 173 ms):**
+
+| Phase | ms | share |
+| --- | ---: | ---: |
+| readback verification (read 64 MiB, hash it) | 67.7 | 39% |
+| SHA-256 of the bytes as they are written | 50.1 | 29% |
+| write to the staged file | 41.6 | 24% |
+| source read | 19.0 | 11% |
+| open, metadata, rename, folder fsync | 0.4 | <1% |
+
+The two hashing passes are 118 ms of the 173 ms, and the work a copy does
+besides verification is about 55 ms, which is **less than `cp -a`'s 90 ms** in
+the same window. The remaining difference from `cp` is the digest check itself:
+SHA-256 of the file once as it is written and once as it is read back. That is
+irreducible here without dropping the guarantee, short of hashing on a second
+core, which would buy about 25 ms on a 64 MiB file at the cost of a worker, a
+queue and a cancellation path through the hot loop. It was not done.
+
+### What was changed, and what each change was worth
+
+| Change | Evidence |
+| --- | --- |
+| Ask whether the destination exists (one `lstat`) before the identity check (`samePath`, canonical paths), not after | identity check 171 → 19 ms, 23% → 2% |
+| One cross-platform existence test becomes one `lstat` on Unix instead of `exists()` + `isSymLink()` | inside the line above; two syscalls become one per file |
+| Sync the destination folder once per job instead of once per file | folder fsync 0.3 ms for the job against about 5 µs × 5,000 files, measured directly by `bench_workload` (`dir-fsync`) |
+| Write unbuffered and retry a short write, so there is no per-file flush copy | flush 31.9 → 0.4 ms; the write syscall moves into the write phase |
+| Carry metadata through the descriptor the copy still has open, and set both times with one `futimens` | removes an open and a close per file and one time syscall; metadata apply 78.4 → 100.0 ms **in a slower window**, which is why the paired total, not this column, is the claim |
+| Take the source size from the caller's stat, so the last read reaches the end instead of being followed by a read that can only return zero | source read 61.9 → 89.5 ms in the slower window with one syscall per file fewer; a source that ends early now fails the item instead of publishing a short copy |
+| Read the staged file back with `pread` at an offset instead of `seek` then `read` | readback 79.8 → 30.5 ms (two syscalls become one per file) |
+| Read back exactly the bytes written, not one more | inside the readback row |
+| Skip the special-file `lstat` when the caller's `QFileInfo` already says it is a regular file | 9.5 → 0.0 ms |
+
+The guarantee is unchanged: every file is hashed as it is written, fsynced,
+read back, hashed again and compared before its name is published, and a failed
+check removes the staged file and leaves any existing destination untouched.
+One crash window moved: the folder that holds the new names is synced when the
+job finishes instead of after each rename. A crash in the middle can therefore
+lose the directory entries of files that were already published, but no file
+data and no completed job is affected, and the job never reports a file it did
+not verify.
+
+Repeat a breakdown with:
+
+```sh
+cmake --build build --target bench_workload
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench.py --rounds 7 --listista build/tests/bench_workload
+```
 
 ## The gap that was fixed: recursive search stats everything
 

@@ -18,10 +18,17 @@ QString stagingPath(const QString &target, const QString &tag = QStringLiteral("
 // Moves `staged` onto `target`, replacing an existing regular file or symlink.
 // Refuses to replace a directory. On failure the old target is left untouched.
 // `alreadyFlushed` says the caller has fsynced the staged file itself, which a
-// bulk copy does while the file is still open; the directory entry is still
-// synced here either way.
+// bulk copy does while the file is still open. `syncFolder` asks for the
+// directory entry to be made durable here; a bulk job that publishes many files
+// into one folder passes false and calls syncDirectory() once for the folder
+// when the job is done.
 bool publish(const QString &staged, const QString &target, QString *error = nullptr,
-             bool alreadyFlushed = false);
+             bool alreadyFlushed = false, bool syncFolder = true);
+
+// Makes the directory entries of `path` durable, where the platform allows it.
+// A bulk copy publishes many files into one folder, so it can call this once
+// for that folder instead of once per file.
+bool syncDirectory(const QString &path, QString *error = nullptr);
 
 // Writes `data` to `target` through a staged sibling. Keeps the permissions of
 // an existing target when there is one.

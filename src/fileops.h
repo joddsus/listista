@@ -63,6 +63,32 @@ struct PlanItem
     QString reason;      // why it was skipped or rejected
 };
 
+// Where a copy spends its time, in nanoseconds. Filled only when a caller puts
+// one in Progress::timing; the application and the tests pass none, so the copy
+// path does no timing work and its behaviour does not depend on this. It exists
+// so tests/bench_workload can attribute a copy to the phase that pays for it
+// instead of guessing, which is what docs/BENCHMARKS.md records.
+struct CopyTiming
+{
+    qint64 treeWalkNs = 0;  // sizing the job before it starts
+    qint64 planNs = 0;      // refusing a copy onto or into its own source
+    qint64 itemCheckNs = 0; // per item: is the destination already there
+    qint64 listNs = 0;      // reading one source folder
+    qint64 specialStatNs = 0;
+    qint64 openNs = 0;
+    qint64 readNs = 0;
+    qint64 writeNs = 0;
+    qint64 hashNs = 0;      // SHA-256 of the bytes as they are written
+    qint64 flushNs = 0;
+    qint64 fileSyncNs = 0;  // fsync of the staged file
+    qint64 verifyNs = 0;    // read the staged file back and hash it
+    qint64 metaReadNs = 0;
+    qint64 metaApplyNs = 0;
+    qint64 publishNs = 0;   // rename the staged file over the target
+    qint64 dirSyncNs = 0;   // make the destination folder entry durable
+    int files = 0;          // files this timing covers
+};
+
 // How an operation tells the outside world what it is doing. Every callback is
 // optional: pass none and the operation simply runs to completion, which is
 // what the tests and any later scripted API want.
@@ -89,6 +115,9 @@ struct Progress
     // Asked before overwriting an existing destination. Returns a ConflictAction.
     // When null, collisions are auto-renamed (the old behaviour).
     std::function<int(const QString &source, const QString &target)> conflict;
+    // Measurement only: when set, every phase of the copy adds its time here.
+    // Null everywhere except tests/bench_workload.
+    CopyTiming *timing = nullptr;
 };
 
 inline bool cancelled(const Progress &progress)

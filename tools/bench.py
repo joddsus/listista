@@ -125,6 +125,59 @@ def parse_benchworkload(output):
     return results
 
 
+PHASES = ['tree-walk', 'plan', 'item-check', 'list-folders', 'stat', 'open', 'read',
+          'write', 'hash', 'flush', 'fsync-file', 'readback', 'meta-read', 'meta-apply',
+          'rename', 'fsync-dir']
+
+
+def parse_phases(output):
+    """PHASE lines from tests/bench_workload: {case: {phase: [ms, ...]}}."""
+    values = {}
+    for line in output.splitlines():
+        if not line.startswith('PHASE '):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        case, phase = parts[1], parts[2]
+        fields = dict(piece.split('=', 1) for piece in parts[3:] if '=' in piece)
+        if 'ms' in fields:
+            values.setdefault(case, {}).setdefault(phase, []).append(float(fields['ms']))
+    return values
+
+
+def merge_phases(into, more):
+    for case, phases in more.items():
+        for phase, values in phases.items():
+            into.setdefault(case, {}).setdefault(phase, []).extend(values)
+    return into
+
+
+def copy_breakdown(phases, totals):
+    """Per-phase medians for the two copy workloads, plus the unattributed rest."""
+    cases = ('copy-small', 'copy-large')
+    lines = ['| Copy phase | 5,000 x 1 KiB | one 64 MiB file |',
+             '| --- | ---: | ---: |']
+    sums = {case: 0.0 for case in cases}
+    for phase in PHASES:
+        cells = []
+        for case in cases:
+            values = phases.get(case, {}).get(phase)
+            if values:
+                value = median(values)
+                sums[case] += value
+                cells.append('%.1f ms' % value)
+            else:
+                cells.append('—')
+        lines.append('| %s | %s | %s |' % (phase, cells[0], cells[1]))
+    rest = [totals.get(case, 0.0) - sums[case] for case in cases]
+    lines.append('| unattributed (Qt calls, per-item bookkeeping, close) | %.1f ms | %.1f ms |'
+                 % (rest[0], rest[1]))
+    lines.append('| **total** | **%.1f ms** | **%.1f ms** |'
+                 % (totals.get('copy-small', 0.0), totals.get('copy-large', 0.0)))
+    return '\n'.join(lines)
+
+
 def competitor_tui(tool, root, rounds, folder='flat', count=20000, name='file_%06d.dat'):
     """The full-screen listing of a real file manager, when one is available."""
     entries = [(tool, os.path.join(HERE, 'bench_competitors.py'))]
@@ -189,6 +242,7 @@ def main():
             # even: that is the control.
             sample_time = {}
             sample_extra = {}
+            phase_values = {}
             for pair in range(args.rounds):
                 order = ([('before', args.before), ('current', listista)] if pair % 2 == 0
                          else [('current', listista), ('before', args.before)])
@@ -200,16 +254,17 @@ def main():
                         print(completed.stderr, file=sys.stderr)
                         return completed.returncode
                     parsed = parse_benchworkload(completed.stdout + completed.stderr)
+                    merge_phases(phase_values, parse_phases(completed.stdout + completed.stderr))
                     for name, fields in parsed.items():
+                        sample_extra[name] = fields
+                        if 'ms' not in fields:
+                            continue  # a one-off figure, not a timed round
                         sample_time.setdefault(name, {'before': [], 'current': []})[key].append(
                             float(fields['ms']))
-                        sample_extra[name] = fields
-            listista_results = {name: dict(fields, ms='%.1f' % median(values['current']))
-                                for name, fields in sample_extra.items()
-                                for values in [sample_time[name]]}
-            before_results = {name: dict(fields, ms='%.1f' % median(values['before']))
-                              for name, values in sample_time.items()
-                              for fields in [sample_extra[name]]}
+            listista_results = {name: dict(sample_extra[name], ms='%.1f' % median(values['current']))
+                                for name, values in sample_time.items()}
+            before_results = {name: dict(sample_extra[name], ms='%.1f' % median(values['before']))
+                              for name, values in sample_time.items()}
         else:
             completed = subprocess.run([listista, root, str(args.rounds)],
                                        capture_output=True, text=True, timeout=1800)
@@ -219,6 +274,7 @@ def main():
                 return completed.returncode
             # qInfo writes to stderr, so both streams carry measurement lines.
             listista_results = parse_benchworkload(completed.stdout + completed.stderr)
+            phase_values = parse_phases(completed.stdout + completed.stderr)
             before_results = {}
 
         rows = []
@@ -322,11 +378,23 @@ def main():
                 result[1], 'first frame %.0f ms; includes process start' % result[0],
                 before_ms(before_results, 'enum-flat'))
 
+        totals = {'copy-small': float(listista_results['copy-small']['ms']),
+                  'copy-large': float(listista_results['copy-large']['ms'])}
+        breakdown = copy_breakdown(phase_values, totals)
+        print()
+        print('Copy cost by phase (median over the rounds above):')
+        print(breakdown)
+        if 'dir-fsync' in listista_results:
+            print('One folder-entry fsync on this filesystem: %s us'
+                  % listista_results['dir-fsync'].get('us', '?'))
         print()
         table = markdown(rows, args.rounds, paired=bool(args.before))
         print(table)
         if args.write:
             with open(args.write, 'w') as handle:
+                handle.write('## Copy cost by phase\n\n' + breakdown + '\n\n'
+                             'One folder-entry fsync on this filesystem: %s us.\n\n## Against '
+                             'the references\n\n' % listista_results.get('dir-fsync', {}).get('us', '?'))
                 handle.write(table)
             print('written: %s' % args.write)
     finally:

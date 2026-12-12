@@ -30,6 +30,30 @@ bool fail(const QString &staged, const QString &message, QString *error)
 
 namespace AtomicFile {
 
+bool syncDirectory(const QString &path, QString *error)
+{
+#if defined(Q_OS_UNIX)
+    QFile handle(path);
+    if (!handle.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QObject::tr("Could not open %1 to sync it").arg(path);
+        return false;
+    }
+    const int descriptor = handle.handle();
+    const bool synced = descriptor >= 0 && ::fsync(descriptor) == 0;
+    handle.close();
+    if (!synced && error)
+        *error = QObject::tr("Could not sync %1").arg(path);
+    return synced;
+#else
+    // No directory flush on this platform; publish() already asked the system
+    // to write the move through where it can.
+    Q_UNUSED(path)
+    Q_UNUSED(error)
+    return true;
+#endif
+}
+
 QString stagingPath(const QString &target, const QString &tag)
 {
     const QString dir = QFileInfo(target).absolutePath();
@@ -37,7 +61,8 @@ QString stagingPath(const QString &target, const QString &tag)
                                   .arg(tag, QUuid::createUuid().toString(QUuid::WithoutBraces)));
 }
 
-bool publish(const QString &staged, const QString &target, QString *error, bool alreadyFlushed)
+bool publish(const QString &staged, const QString &target, QString *error, bool alreadyFlushed,
+             bool syncFolder)
 {
     if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink())
         return fail(staged, QObject::tr("The staged copy of %1 is missing").arg(target), error);
@@ -65,16 +90,13 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
     if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) != 0)
         return fail(staged, QObject::tr("Could not replace %1").arg(target), error);
     // Make the directory entry itself durable where the platform allows it.
-    const QString dir = QFileInfo(target).absolutePath();
-    QFile dirHandle(dir);
-    if (dirHandle.open(QIODevice::ReadOnly)) {
-        const int descriptor = dirHandle.handle();
-        if (descriptor >= 0)
-            ::fsync(descriptor);
-        dirHandle.close();
-    }
+    // A bulk copy leaves this to the whole job and syncs each folder once.
+    if (syncFolder)
+        syncDirectory(QFileInfo(target).absolutePath());
     return true;
 #elif defined(Q_OS_WIN)
+    // The move itself is written through by the system call below.
+    Q_UNUSED(syncFolder)
     // MoveFileExW reads only the extended-length form past MAX_PATH (it fails
     // with ERROR_PATH_NOT_FOUND), and Qt builds that form for its own calls, so
     // this one must build it too.
@@ -126,6 +148,7 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
 #else
     // No atomic replacement primitive: keep the old target until the new file
     // has been moved into place under a backup name.
+    Q_UNUSED(syncFolder)
     const QString backup = stagingPath(target, QStringLiteral("backup"));
     const bool hadTarget = QFileInfo::exists(target) || QFileInfo(target).isSymLink();
     if (hadTarget && !QFile::rename(target, backup))

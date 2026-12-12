@@ -31,6 +31,7 @@
 
 #include <algorithm>
 
+#include "atomicfile.h"
 #include "fileops.h"
 #include "searchscan.h"
 #include "vfs.h"
@@ -54,6 +55,37 @@ void report(const char *name, const QVector<double> &rounds, const QString &extr
               extra.isEmpty() ? "" : qPrintable(QStringLiteral(" ") + extra));
     qInfo("MEDIAN %s ms=%.1f%s", name, median(rounds),
           extra.isEmpty() ? "" : qPrintable(QStringLiteral(" ") + extra));
+}
+
+// One line per phase of one copy round: `PHASE <case> <phase> ms=<value>`.
+// tools/bench.py takes the median of the rounds for each phase, so the numbers
+// in docs/BENCHMARKS.md come from the same runs as the total.
+void reportPhases(const char *caseName, const FileOps::CopyTiming &timing)
+{
+    const struct {
+        const char *name;
+        qint64 ns;
+    } phases[] = {
+        {"tree-walk", timing.treeWalkNs},
+        {"plan", timing.planNs},
+        {"item-check", timing.itemCheckNs},
+        {"list-folders", timing.listNs},
+        {"stat", timing.specialStatNs},
+        {"open", timing.openNs},
+        {"read", timing.readNs},
+        {"write", timing.writeNs},
+        {"hash", timing.hashNs},
+        {"flush", timing.flushNs},
+        {"fsync-file", timing.fileSyncNs},
+        {"readback", timing.verifyNs},
+        {"meta-read", timing.metaReadNs},
+        {"meta-apply", timing.metaApplyNs},
+        {"rename", timing.publishNs},
+        {"fsync-dir", timing.dirSyncNs},
+    };
+    for (const auto &phase : phases)
+        qInfo("PHASE %s %s ms=%.3f", caseName, phase.name, double(phase.ns) / 1.0e6);
+    qInfo("PHASE %s files=%d", caseName, timing.files);
 }
 
 } // namespace
@@ -141,12 +173,16 @@ int main(int argc, char **argv)
         QDir(destination).removeRecursively();
         QDir().mkpath(destination);
         QString copyError;
+        FileOps::Progress progress;
+        FileOps::CopyTiming timing;
+        progress.timing = &timing;
         clock.start();
         const FileOps::Result copied
-            = FileOps::copyAllResult({ops}, destination, false, &copyError);
+            = FileOps::copyAllResult({ops}, destination, false, &copyError, progress);
         copyRounds.append(double(clock.elapsed()));
         if (!copyError.isEmpty() || !copied.failed.isEmpty())
             qInfo("copy-small failed: %s", qPrintable(copyError));
+        reportPhases("copy-small", timing);
         QDir(destination).removeRecursively();
     }
     report("copy-small", copyRounds, QStringLiteral("files=5000 bytes=5120000"));
@@ -159,15 +195,31 @@ int main(int argc, char **argv)
         QDir(destination).removeRecursively();
         QDir().mkpath(destination);
         QString copyError;
+        FileOps::Progress progress;
+        FileOps::CopyTiming timing;
+        progress.timing = &timing;
         clock.start();
         const FileOps::Result copied
-            = FileOps::copyAllResult({big}, destination, false, &copyError);
+            = FileOps::copyAllResult({big}, destination, false, &copyError, progress);
         const double ms = double(clock.elapsed());
         bigRounds.append(ms);
         if (!copyError.isEmpty() || !copied.failed.isEmpty())
             qInfo("copy-large failed: %s", qPrintable(copyError));
+        reportPhases("copy-large", timing);
         QDir(destination).removeRecursively();
     }
+    // The folder-entry fsync on its own. A copy used to sync the destination
+    // folder once per file, so this price per call is part of what the copy
+    // costs; it is measured here rather than inferred from the phases.
+    {
+        const int calls = 200;
+        clock.start();
+        for (int i = 0; i < calls; ++i)
+            AtomicFile::syncDirectory(ops);
+        const qint64 ns = clock.nsecsElapsed();
+        qInfo("MEDIAN dir-fsync us=%.1f calls=%d", double(ns) / 1000.0 / calls, calls);
+    }
+
     const double bigMs = median(bigRounds);
     const double megabytes = 64.0;
     report("copy-large", bigRounds,

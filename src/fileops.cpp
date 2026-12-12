@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
@@ -22,6 +23,8 @@
 #include <QUrl>
 
 #if defined(Q_OS_UNIX)
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 #include <QUuid>
@@ -112,6 +115,30 @@ private:
 // the UI thread in updates.
 constexpr qint64 kCopyChunk = 256 * 1024;
 
+// Adds the time one phase takes to a counter. A null slot is every caller
+// except tests/bench_workload, and then this is one pointer test per phase.
+class TimedPhase
+{
+public:
+    explicit TimedPhase(qint64 *slot)
+        : m_slot(slot)
+    {
+        if (m_slot)
+            m_clock.start();
+    }
+    ~TimedPhase()
+    {
+        if (m_slot)
+            *m_slot += m_clock.nsecsElapsed();
+    }
+    TimedPhase(const TimedPhase &) = delete;
+    TimedPhase &operator=(const TimedPhase &) = delete;
+
+private:
+    qint64 *m_slot;
+    QElapsedTimer m_clock;
+};
+
 bool cancelledNow(const FileOps::Progress &progress)
 {
     return progress.cancelled && progress.cancelled();
@@ -119,10 +146,16 @@ bool cancelledNow(const FileOps::Progress &progress)
 
 // An entry that cannot be stat'ed, notably a dangling symlink, still owns its
 // name. A plain exists() follows the link, so it would miss it and let a later
-// rename quietly replace the link.
+// rename quietly replace the link. One lstat answers both questions on Unix;
+// the Qt pair below asks the filesystem twice for every copied file.
 bool entryExists(const QString &path)
 {
+#if defined(Q_OS_UNIX)
+    struct ::stat info;
+    return ::lstat(QFile::encodeName(path).constData(), &info) == 0;
+#else
     return QFileInfo::exists(path) || QFileInfo(path).isSymLink();
+#endif
 }
 
 void waitIfPaused(const FileOps::Progress &progress)
@@ -250,10 +283,12 @@ QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
     return result;
 }
 
-FileMetadata readMetadata(const QString &path)
+// `known` is the source info a copy already has: the same stat, so a bulk copy
+// of 5,000 files does not ask the filesystem about each one twice.
+FileMetadata readMetadata(const QString &path, const QFileInfo *known = nullptr)
 {
     FileMetadata metadata;
-    const QFileInfo info(path);
+    const QFileInfo info = known ? *known : QFileInfo(path);
     metadata.permissions = info.permissions();
     metadata.modified = info.lastModified();
     metadata.accessed = info.lastRead();
@@ -261,10 +296,10 @@ FileMetadata readMetadata(const QString &path)
     return metadata;
 }
 
-void applyMetadata(const QString &path, const FileMetadata &metadata)
+// Attributes first: they need a writable file, which may stop being the case
+// once a read-only mode has been applied.
+void applyXattrs(const QString &path, const FileMetadata &metadata)
 {
-    // Attributes first: they need a writable file, which may stop being the
-    // case once a read-only mode has been applied.
     for (const auto &attribute : metadata.xattrs) {
 #if defined(LISTISTA_XATTR_LINUX)
         ::lsetxattr(QFile::encodeName(path).constData(), attribute.first.constData(),
@@ -284,6 +319,11 @@ void applyMetadata(const QString &path, const FileMetadata &metadata)
         }
 #endif
     }
+}
+
+void applyMetadata(const QString &path, const FileMetadata &metadata)
+{
+    applyXattrs(path, metadata);
 
     QFile device(path);
     if (device.open(QIODevice::ReadWrite)) {
@@ -294,6 +334,43 @@ void applyMetadata(const QString &path, const FileMetadata &metadata)
         device.close();
     }
 
+    QFile::setPermissions(path, metadata.permissions);
+}
+
+// The same, through the descriptor a copy still has open, so the staged file
+// is not opened and closed a second time only to carry its times over, and the
+// access and modification times go in one call instead of two.
+void applyMetadataToDevice(QFile &device, const QString &path, const FileMetadata &metadata)
+{
+    applyXattrs(path, metadata);
+#if defined(Q_OS_UNIX)
+    const int descriptor = device.handle();
+    if (descriptor >= 0 && (metadata.modified.isValid() || metadata.accessed.isValid())) {
+        const auto toTimespec = [](const QDateTime &value, struct timespec *out) {
+            if (!value.isValid()) {
+                out->tv_sec = 0;
+                out->tv_nsec = UTIME_OMIT;
+                return;
+            }
+            const qint64 ms = value.toMSecsSinceEpoch();
+            out->tv_sec = time_t(ms / 1000);
+            out->tv_nsec = long((ms % 1000) * 1000000);
+            if (out->tv_nsec < 0) {
+                out->tv_sec -= 1;
+                out->tv_nsec += 1000000000;
+            }
+        };
+        struct timespec times[2];
+        toTimespec(metadata.accessed, &times[0]);
+        toTimespec(metadata.modified, &times[1]);
+        ::futimens(descriptor, times);
+    }
+#else
+    if (metadata.modified.isValid())
+        device.setFileTime(metadata.modified, QFileDevice::FileModificationTime);
+    if (metadata.accessed.isValid())
+        device.setFileTime(metadata.accessed, QFileDevice::FileAccessTime);
+#endif
     QFile::setPermissions(path, metadata.permissions);
 }
 
@@ -341,17 +418,64 @@ QStringList metadataDifferences(const QString &source, const QString &target)
     return differences;
 }
 
-bool copyFileData(const QString &source, const QString &target, QString *error,
-                  const FileOps::Progress &progress)
+// The destination folders whose entry still needs a directory sync. A bulk job
+// publishes many files into one folder; syncing it once when the job is done
+// costs one flush instead of one per file, and every file itself was already
+// synced before its rename.
+struct DirectorySyncBatch
 {
+    QSet<QString> folders;
+
+    void add(const QString &filePath) { folders.insert(QFileInfo(filePath).absolutePath()); }
+
+    void flush(FileOps::CopyTiming *timing)
+    {
+        for (const QString &folder : folders) {
+            TimedPhase phase(timing ? &timing->dirSyncNs : nullptr);
+            AtomicFile::syncDirectory(folder);
+        }
+        folders.clear();
+    }
+};
+
+// Syncs what a job published on every way out of it, including a job that
+// stopped early: the files it already renamed are complete and must stay named.
+class DirectorySyncGuard
+{
+public:
+    DirectorySyncGuard(DirectorySyncBatch *batch, FileOps::CopyTiming *timing)
+        : m_batch(batch)
+        , m_timing(timing)
+    {
+    }
+    ~DirectorySyncGuard() { m_batch->flush(m_timing); }
+    DirectorySyncGuard(const DirectorySyncGuard &) = delete;
+    DirectorySyncGuard &operator=(const DirectorySyncGuard &) = delete;
+
+private:
+    DirectorySyncBatch *m_batch;
+    FileOps::CopyTiming *m_timing;
+};
+
+bool copyFileData(const QString &source, const QString &target, QString *error,
+                  const FileOps::Progress &progress, DirectorySyncBatch *dirSync = nullptr,
+                  const QFileInfo *knownSource = nullptr)
+{
+    FileOps::CopyTiming *timing = progress.timing;
 #if defined(Q_OS_UNIX)
     // A pipe has no bytes to read: opening one waits for another process to
     // write, which would freeze the whole job. It is recreated with the same
     // mode and timestamps instead, and a device or socket, whose contents
     // cannot be copied into an ordinary folder, is reported instead of opened.
+    const bool regularFileKnown = knownSource && knownSource->isFile()
+        && !knownSource->isSymLink();
     struct ::stat special;
-    if (::lstat(QFile::encodeName(source).constData(), &special) == 0
-        && !S_ISREG(special.st_mode)) {
+    bool specialKnown = regularFileKnown;
+    if (!specialKnown) {
+        TimedPhase phase(timing ? &timing->specialStatNs : nullptr);
+        specialKnown = ::lstat(QFile::encodeName(source).constData(), &special) == 0;
+    }
+    if (!regularFileKnown && specialKnown && !S_ISREG(special.st_mode)) {
         if (!S_ISFIFO(special.st_mode)) {
             if (error) {
                 *error = QObject::tr("Could not copy %1: it is not a regular file")
@@ -387,29 +511,41 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     }
 #endif
 
-    QFile in(source);
-    if (!in.open(QIODevice::ReadOnly)) {
-        if (error)
-            *error = QObject::tr("Could not read %1").arg(source);
-        return false;
-    }
-
     // Stage the copy in a private temporary sibling so an interrupted or
     // failed write can never destroy a pre-existing destination.
     const QString tempPath = AtomicFile::stagingPath(target, QStringLiteral("copy"));
 
+    QFile in(source);
     // Read-write: the verification below reads the staged file back through
     // this same descriptor instead of opening it a second time.
     QFile out(tempPath);
-    if (!out.open(QIODevice::ReadWrite | QIODevice::Truncate)) {
-        if (error)
-            *error = QObject::tr("Could not write %1").arg(target);
-        return false;
+    {
+        TimedPhase phase(timing ? &timing->openNs : nullptr);
+        if (!in.open(QIODevice::ReadOnly)) {
+            if (error)
+                *error = QObject::tr("Could not read %1").arg(source);
+            return false;
+        }
+        // Unbuffered: these bytes are pushed to the kernel as they are read,
+        // so the flush below has nothing left to do and a small file does not
+        // pay a buffered-copy pass of its own. A short write is retried below.
+        if (!out.open(QIODevice::ReadWrite | QIODevice::Truncate | QIODevice::Unbuffered)) {
+            if (error)
+                *error = QObject::tr("Could not write %1").arg(target);
+            return false;
+        }
     }
 
     QByteArray buffer;
     buffer.resize(int(kCopyChunk));
     bool ok = true;
+    qint64 written = 0;
+
+    // The size the caller already stat'ed bounds the copy, so the last read
+    // reaches the end instead of being followed by another read that can only
+    // return zero. A source that ends early changed under the copy: that is
+    // reported instead of publishing a short file whose digest matches itself.
+    const qint64 expected = knownSource ? knownSource->size() : -1;
 
     // The source digest is taken from the bytes that are written, in the same
     // pass. Re-reading the source afterwards (what this used to do) cost a
@@ -424,30 +560,65 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
             break;
         }
 
-        const qint64 read = in.read(buffer.data(), buffer.size());
+        const qint64 want = expected >= 0
+            ? qMin<qint64>(buffer.size(), expected - written) : buffer.size();
+        if (expected >= 0 && want <= 0)
+            break;
+
+        qint64 read = 0;
+        {
+            TimedPhase phase(timing ? &timing->readNs : nullptr);
+            read = in.read(buffer.data(), want);
+        }
         if (read < 0) {
             if (error)
                 *error = QObject::tr("Could not read %1").arg(source);
             ok = false;
             break;
         }
-        if (read == 0)
-            break;
-
-        if (out.write(buffer.constData(), read) != read) {
-            if (error)
-                *error = QObject::tr("Writing stopped at %1 — is the disk full?").arg(target);
-            ok = false;
+        if (read == 0) {
+            if (expected >= 0) {
+                if (error)
+                    *error = QObject::tr("%1 changed while it was being copied")
+                                 .arg(QFileInfo(source).fileName());
+                ok = false;
+            }
             break;
         }
 
-        sourceDigest.addData(QByteArrayView(buffer.constData(), read));
+        {
+            TimedPhase phase(timing ? &timing->writeNs : nullptr);
+            qint64 put = 0;
+            while (put < read) {
+                const qint64 wrote = out.write(buffer.constData() + put, read - put);
+                if (wrote <= 0) {
+                    if (error)
+                        *error = QObject::tr("Writing stopped at %1 — is the disk full?")
+                                     .arg(target);
+                    ok = false;
+                    break;
+                }
+                put += wrote;
+            }
+            if (!ok)
+                break;
+            written += put;
+        }
+
+        {
+            TimedPhase phase(timing ? &timing->hashNs : nullptr);
+            sourceDigest.addData(QByteArrayView(buffer.constData(), read));
+        }
 
         if (progress.step)
             progress.step(read);
     }
 
-    const bool flushed = out.flush();
+    bool flushed = false;
+    {
+        TimedPhase phase(timing ? &timing->flushNs : nullptr);
+        flushed = out.flush();
+    }
 
     // Push the staged bytes to the disk through the descriptor that is already
     // open, before they are read back: publish() then has nothing left to
@@ -455,6 +626,7 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     bool synced = flushed;
 #ifdef Q_OS_UNIX
     if (synced) {
+        TimedPhase phase(timing ? &timing->fileSyncNs : nullptr);
         const int descriptor = out.handle();
         if (descriptor >= 0 && ::fsync(descriptor) != 0)
             synced = false;
@@ -476,22 +648,65 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     // untouched while this check runs, so a failed verification cannot remove
     // or replace data that was already there.
     QString stagedHex;
-    if (out.seek(0)) {
+    {
+        TimedPhase phase(timing ? &timing->verifyNs : nullptr);
         QCryptographicHash stagedHash(QCryptographicHash::Sha256);
-        for (;;) {
-            const qint64 got = out.read(buffer.data(), buffer.size());
-            if (got < 0) {
-                stagedHash.reset();
-                break;
+        // Exactly the bytes this copy wrote, read at an offset instead of
+        // seeking first and then reading: one syscall per file, not two.
+        qint64 remaining = written;
+        qint64 offset = 0;
+#if defined(Q_OS_UNIX)
+        const int descriptor = out.handle();
+        if (descriptor >= 0) {
+            while (remaining > 0) {
+                const qint64 want = qMin<qint64>(buffer.size(), remaining);
+                const ssize_t got = ::pread(descriptor, buffer.data(), size_t(want),
+                                            off_t(offset));
+                if (got <= 0) {
+                    stagedHash.reset();
+                    break;
+                }
+                stagedHash.addData(QByteArrayView(buffer.constData(), got));
+                remaining -= got;
+                offset += got;
             }
-            if (got == 0)
-                break;
-            stagedHash.addData(QByteArrayView(buffer.constData(), got));
+        } else {
+            stagedHash.reset();
         }
+#else
+        if (out.seek(0)) {
+            while (remaining > 0) {
+                const qint64 want = qMin<qint64>(buffer.size(), remaining);
+                const qint64 got = out.read(buffer.data(), want);
+                if (got <= 0) {
+                    stagedHash.reset();
+                    break;
+                }
+                stagedHash.addData(QByteArrayView(buffer.constData(), got));
+                remaining -= got;
+            }
+        } else {
+            stagedHash.reset();
+        }
+#endif
         const QByteArray stagedResult = stagedHash.result();
         if (stagedResult.size() == 32)
             stagedHex = QString::fromLatin1(stagedResult.toHex());
     }
+
+    {
+        FileMetadata metadata;
+        {
+            TimedPhase phase(timing ? &timing->metaReadNs : nullptr);
+            metadata = readMetadata(source, regularFileKnown ? knownSource : nullptr);
+        }
+        // Through the descriptor that is still open: reopening the staged file
+        // by name only to set its times cost an open and a close per file.
+        TimedPhase phase(timing ? &timing->metaApplyNs : nullptr);
+        applyMetadataToDevice(out, tempPath, metadata);
+    }
+    // Closed before the copy can fail and remove the staged file: Windows will
+    // not delete a file that is still open, and would leave it behind.
     out.close();
     in.close();
 
@@ -508,16 +723,22 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         return false;
     }
 
-    applyMetadata(tempPath, readMetadata(source));
-
     // Atomic replacement: the old target stays in place until the staged file
     // has taken its name, and the name is never missing in between. The file
-    // was already flushed above, so only the directory entry is left to sync.
-    if (!AtomicFile::publish(tempPath, target, error, true)) {
-        QFile::remove(tempPath);
-        return false;
+    // was already flushed above. The folder entry is synced by the job, once
+    // for the folder, instead of once per file.
+    {
+        TimedPhase phase(timing ? &timing->publishNs : nullptr);
+        if (!AtomicFile::publish(tempPath, target, error, true, dirSync == nullptr)) {
+            QFile::remove(tempPath);
+            return false;
+        }
     }
+    if (dirSync)
+        dirSync->add(target);
 
+    if (timing)
+        ++timing->files;
     return true;
 }
 
@@ -608,7 +829,8 @@ bool copiesIntoSource(const QString &source, const QString &targetDir)
 }
 
 FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &target, QString *error,
-                                        const FileOps::Progress &progress, bool conflictResolved)
+                                        const FileOps::Progress &progress, bool conflictResolved,
+                                        DirectorySyncBatch *dirSync = nullptr)
 {
     QString destination = target;
     waitIfPaused(progress);
@@ -624,8 +846,14 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
 
     // Conflict check for an existing destination. A top-level conflict has
     // already been answered by the caller, so it must not ask twice.
-    if (!conflictResolved && !TransferPlan::samePath(source, target) && entryExists(target)
-        && progress.conflict) {
+    bool replacingAnotherEntry = false;
+    {
+        TimedPhase phase(progress.timing ? &progress.timing->itemCheckNs : nullptr);
+        // The cheap question first: a fresh destination name needs no identity
+        // check, and the identity check is what resolves symlinked parents.
+        replacingAnotherEntry = entryExists(target) && !TransferPlan::samePath(source, target);
+    }
+    if (!conflictResolved && replacingAnotherEntry && progress.conflict) {
         const int action = progress.conflict(source, target);
         if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll)
             return FileOps::CopySkipped;
@@ -671,16 +899,19 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
             progress.current(info.fileName());
 
         FileOps::CopyStatus aggregate = FileOps::CopyOk;
-        const QFileInfoList children
-            = QDir(source).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
-                                            | QDir::System,
-                                        QDir::Name);
+        QFileInfoList children;
+        {
+            TimedPhase phase(progress.timing ? &progress.timing->listNs : nullptr);
+            children = QDir(source).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                      | QDir::Hidden | QDir::System,
+                                                  QDir::Name);
+        }
         for (const QFileInfo &child : children) {
             if (cancelledNow(progress))
                 return FileOps::CopyAborted;
             const FileOps::CopyStatus status = copyRecursivelyImpl(
                 child.absoluteFilePath(), QDir(destination).filePath(child.fileName()), error,
-                progress, false);
+                progress, false, dirSync);
             if (status == FileOps::CopyFailed) {
                 aggregate = FileOps::CopyFailed;
                 break;
@@ -706,7 +937,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
     if (progress.current)
         progress.current(info.fileName());
 
-    if (!copyFileData(source, destination, error, progress)) {
+    if (!copyFileData(source, destination, error, progress, dirSync, &info)) {
         if (cancelledNow(progress))
             return FileOps::CopyAborted;
         return FileOps::CopyFailed;
@@ -876,8 +1107,12 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
     // deleting the only copy of a file.
     // A preview plans a folder-into-itself item itself so it can explain the
     // refusal per file; the real job still refuses the whole batch up front.
-    const QStringList problems = TransferPlan::validate(
-        sources, targetDir, moveFiles, progress.planned != nullptr);
+    QStringList problems;
+    {
+        TimedPhase phase(progress.timing ? &progress.timing->planNs : nullptr);
+        problems = TransferPlan::validate(sources, targetDir, moveFiles,
+                                          progress.planned != nullptr);
+    }
     if (!problems.isEmpty()) {
         result.failed = sources;
         result.error = problems.join(QLatin1Char('\n'));
@@ -886,9 +1121,16 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         return result;
     }
 
+    // One folder flush for the whole job, not one per file.
+    DirectorySyncBatch dirSync;
+    DirectorySyncGuard dirSyncGuard(&dirSync, progress.timing);
+
     qint64 totalBytes = 0;
-    for (const QString &source : sources)
-        totalBytes += treeBytes(source);
+    {
+        TimedPhase phase(progress.timing ? &progress.timing->treeWalkNs : nullptr);
+        for (const QString &source : sources)
+            totalBytes += treeBytes(source);
+    }
     result.bytesTotal = totalBytes;
 
     Progress wrapped = progress;
@@ -938,7 +1180,12 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         QString destination = QDir(targetDir).filePath(info.fileName());
 
         // Moving or copying an entry onto itself leaves the original alone.
-        if (TransferPlan::samePath(source, destination)) {
+        bool ontoItself = false;
+        {
+            TimedPhase phase(wrapped.timing ? &wrapped.timing->itemCheckNs : nullptr);
+            ontoItself = TransferPlan::samePath(source, destination);
+        }
+        if (ontoItself) {
             if (wrapped.planned) {
                 FileOps::PlanItem item;
                 item.action = FileOps::PlanItem::Action::Skip;
@@ -954,9 +1201,13 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
 
         const bool intoItself = info.isDir() && !info.isSymLink()
             && copiesIntoSource(source, targetDir);
-        bool destinationExisted = QFileInfo::exists(destination)
-            || QFileInfo(destination).isSymLink()
-            || (wrapped.planned && plannedPaths.contains(destination));
+        bool destinationExisted = false;
+        {
+            TimedPhase phase(wrapped.timing ? &wrapped.timing->itemCheckNs : nullptr);
+            destinationExisted = QFileInfo::exists(destination)
+                || QFileInfo(destination).isSymLink()
+                || (wrapped.planned && plannedPaths.contains(destination));
+        }
         bool skip = false;
         bool keptBoth = false;
 
@@ -1047,7 +1298,7 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
 
         const FileOps::CopyStatus status
             = moveFiles ? moveLocalEntry(source, destination, destinationExisted, error, wrapped)
-                        : copyRecursivelyImpl(source, destination, error, wrapped, true);
+                        : copyRecursivelyImpl(source, destination, error, wrapped, true, &dirSync);
 
         if (status == FileOps::CopyOk) {
             if (!moveFiles)
@@ -1315,6 +1566,10 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
         return result;
     }
 
+    // One folder flush for the whole job, not one per file.
+    DirectorySyncBatch dirSync;
+    DirectorySyncGuard dirSyncGuard(&dirSync, progress.timing);
+
     qint64 totalBytes = 0;
     for (const CopyItem &item : items) {
         const VfsUri parsed = VfsUri::parse(item.uri);
@@ -1507,7 +1762,7 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             const FileOps::CopyStatus localStatus
                 = moveFiles
                       ? moveLocalEntry(parsed.path, target, destinationExisted, error, wrapped)
-                      : copyRecursivelyImpl(parsed.path, target, error, wrapped, true);
+                      : copyRecursivelyImpl(parsed.path, target, error, wrapped, true, &dirSync);
             if (localStatus == FileOps::CopyOk) {
                 if (!moveFiles)
                     ++result.itemsCopied;

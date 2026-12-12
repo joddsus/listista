@@ -2,6 +2,50 @@
 
 Last updated: 2026-12-12.
 
+## A copy's cost, measured and cut (12 December 2026)
+
+The last measurement said a copy of 5,000 small files was 1.5× `cp -a` and
+blamed "hashing, fsync and readback" without measuring that split. It is
+measured now: `FileOps::CopyTiming` (`src/fileops.h`) times every phase of the
+real path, `tests/bench_workload` opts in and prints one line per phase, and
+`tools/bench.py` turns them into the table in `docs/BENCHMARKS.md`. The split
+found three things that were not the guarantee: a per-file identity check
+(`samePath`, canonical paths) that ran before the cheap existence test and cost
+23% of the job, a folder fsync after every file, and a per-file flush from the
+buffered writer.
+
+What changed, all in `src/fileops.cpp` unless noted:
+
+- ask `entryExists` (one `lstat`, one call instead of `exists()` plus
+  `isSymLink()`) before `TransferPlan::samePath`, not after;
+- sync the destination folder once per job (`DirectorySyncBatch`, flushed on
+  every way out of the job) instead of once per file;
+- write unbuffered and retry a short write, so there is no per-file flush;
+- carry metadata through the descriptor the copy still has open, with one
+  `futimens` for both times instead of two `setFileTime` calls;
+- take the size from the caller's `QFileInfo`, so the last read reaches the end
+  and no read follows it, and a source that ends early fails the item instead
+  of publishing a short copy;
+- read the staged file back with `pread` at an offset (one syscall, not `seek`
+  plus `read`) and exactly the bytes written;
+- skip the special-file `lstat` when the caller already knows the source is a
+  regular file;
+- `AtomicFile::publish` gained `syncFolder` and `AtomicFile::syncDirectory`
+  (`src/atomicfile.h`) so the job can batch that flush.
+
+Paired against the previous commit on the same tree, seven rounds: **1,583 →
+840 ms** for 5,000 × 1 KiB, against `cp -a` 914 ms and `rsync -a` 960 ms in the
+same window; two other windows gave 1.4× and 1.7×. The single 64 MiB file went
+195 → 173 ms, and its phase table shows 118 of those 173 ms are the two SHA-256
+passes, with the rest faster than `cp -a`. That part is irreducible without
+dropping verification or hashing on a second core; it was not done.
+
+The integrity guarantee is unchanged: hash while writing, fsync, read back,
+hash again, compare, then publish. The one crash-window change is that the
+folder entry is synced at the end of the job, so a crash mid-job can lose the
+directory entries of files already published, never their data and never a
+completed job. Details and per-phase numbers: `docs/BENCHMARKS.md`.
+
 ## Search no longer stats a tree to look at its names (12 December 2026)
 
 A reproducible benchmark now answers "how fast is Listista against the field"

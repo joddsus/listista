@@ -141,8 +141,12 @@ QString problem(const QString &source, const QString &targetDir, bool moveFiles,
     }
 
     // Moving a file onto itself is a no-op, not a copy followed by a delete of
-    // the file that was just published.
-    if (samePath(source, target))
+    // the file that was just published. A destination name that is not there
+    // cannot be the source, so the symlink-aware comparison, which resolves
+    // both paths, only runs when the name is taken. For a job with a thousand
+    // selected files that comparison was most of the validation.
+    const QFileInfo targetInfo(target);
+    if ((targetInfo.exists() || targetInfo.isSymLink()) && samePath(source, target))
         return QString();
 
     if (!ignoreSelfCopy && info.isDir() && !info.isSymLink()) {
@@ -203,12 +207,19 @@ QStringList validate(const QStringList &sources, const QString &targetDir, bool 
         const QString key = normalised(source);
         if (!key.isEmpty())
             sourcesByPath[key].append(source);
-        const QString canonical = QFileInfo(source).canonicalFilePath();
-        if (!canonical.isEmpty() && canonical != key)
-            sourcesByPath[canonical].append(source);
         QString inode;
-        if (inodeKey(source, &inode))
+        const bool knownByInode = inodeKey(source, &inode);
+        if (knownByInode)
             sourcesByPath[QStringLiteral("inode:") + inode].append(source);
+        // A device and inode pair already answers every route to the same file.
+        // Without them (Windows) the canonical spelling is the only cross-route
+        // identity, so it is resolved there and not on a Unix system, where one
+        // realpath per selected file was most of the validation.
+        if (!knownByInode) {
+            const QString canonical = QFileInfo(source).canonicalFilePath();
+            if (!canonical.isEmpty() && canonical != key)
+                sourcesByPath[canonical].append(source);
+        }
     }
 
     for (const QString &target : targets) {
@@ -216,12 +227,22 @@ QStringList validate(const QStringList &sources, const QString &targetDir, bool 
         if (targetKey.isEmpty())
             continue;
         QStringList candidates = sourcesByPath.value(targetKey);
-        const QString targetCanonical = QFileInfo(target).canonicalFilePath();
-        if (!targetCanonical.isEmpty())
-            candidates += sourcesByPath.value(targetCanonical);
         QString targetInode;
-        if (inodeKey(target, &targetInode))
+        if (inodeKey(target, &targetInode)) {
             candidates += sourcesByPath.value(QStringLiteral("inode:") + targetInode);
+        }
+#ifndef Q_OS_UNIX
+        else {
+            // No device and inode pair on this system, so the canonical
+            // spelling is the only cross-route identity and has to be asked for.
+            const QString targetCanonical = QFileInfo(target).canonicalFilePath();
+            if (!targetCanonical.isEmpty())
+                candidates += sourcesByPath.value(targetCanonical);
+        }
+#endif
+        // On Unix the pair fails only when the target does not exist, and then
+        // there is no canonical spelling to look up; the sources above were
+        // indexed by their pair, not by a path that had to be resolved.
         for (const QString &source : candidates) {
             if (samePath(target, source) && !samePath(source, destinationFor(source, targetDir)))
                 problems.append(QObject::tr("The destination \"%1\" would replace another selected item.")

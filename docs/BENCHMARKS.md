@@ -3,10 +3,10 @@
 Last updated: 2026-12-13.
 
 This is the answer to one question: how does Listista compare with the file
-managers people actually use, on capability and on speed? Every number below
-comes from one command on this machine, `tools/bench.py`, on a tree that command
-builds and removes itself. Every "Listista has" says which class or test in this
-tree has it.
+managers people actually use, on capability and on speed? The numbers below
+come from two commands on this machine, `tools/bench.py` and `tools/bench_copy.py`,
+each on a tree that it builds and removes itself. Every "Listista has" says
+which class or test in this tree has it.
 
 ## How to reproduce
 
@@ -168,6 +168,92 @@ milliseconds of it.
 Earlier numbers on the same shape of machine, for context: a 100,000-entry
 listing through the model was 672 ms against `lf` 710 ms (`docs/TODO.md`,
 "Measured against ranger and lf").
+
+## The copy against cp and rsync: four workloads, verified
+
+`tools/bench_copy.py` copies the same tree four ways and five shapes, through
+the job Listista runs (`tests/copy_job`, which calls `FileOps::copyAllResult`)
+and through `cp -a` and `rsync -a`. Each workload is built fresh in `/dev/shm`,
+the tools run interleaved in the same round, one warm-up round precedes the
+timed ones, and the table holds the median of five rounds. After **every** run
+the destination is compared with the source: file names (not folder names,
+which a copy into an existing folder renames by design), bytes, symlink
+targets, pipe types and modes must match. A fast copy that wrote anything else
+fails the run; nothing is reported as a win unless it passed.
+
+```sh
+cmake --build build --target copy_job
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench_copy.py --rounds 5 \
+    --listista build/tests/copy_job
+```
+
+The `flat` workload is Select All: every one of its 5,000 files is handed to
+the job as its own source, so `cp` and `rsync` get the same 5,000 paths in the
+same round instead of the folder. For a folder copy `cp` is much faster with
+one argument; with 5,000 it stats each one and takes 1,057 ms here.
+
+| Workload | Items | Listista | before | `cp -a` | `rsync -a` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5,000 × 1 KiB in 50 folders | 5,000 | 927 ms | 1,046 ms | 1,093 ms | 771 ms |
+| 5,000 × 1 KiB selected, one folder | 5,000 | 981 ms | 1,513 ms | 1,057 ms | 547 ms |
+| one 256 MiB file | 1 | 778 ms | 771 ms | 250 ms | 836 ms |
+| 120-level tree, 3 files per level | 360 | 144 ms | 279 ms | 91 ms | 1,010 ms |
+| pipes, symlinks, empty and small files | 200 | 50 ms | 68 ms | 26 ms | 76 ms |
+
+`before` is `778ab230`, built in a worktree and given the same `copy_job`
+driver, so only the library code differs. Both binaries run on the same tree in
+the same round; the sandbox drifts by up to 2× between windows, so the
+reference columns in one row are the only numbers to read against each other.
+All five rows passed the correctness check on the shipping build.
+
+What the table says:
+
+- **Small files and Select All are comparable or better.** Listista copies
+  5,000 files in 50 folders faster than `cp -a` (927 vs 1,093 ms) and 1.2×
+  behind `rsync`, while hashing, fsyncing and reading back every byte. Selecting
+  the 5,000 files individually costs 54 ms more than copying the folder (981 vs
+  927 ms), and beats `cp` with the same argument list.
+- **One large file is 3.1× `cp`.** "Where a copy's time goes" below has the
+  breakdown: 134 ms of the 778 ms are the two SHA-256 passes that the
+  verification promises. Removing them is a product decision, not a fix (see
+  the end of this section).
+- **The deep tree is 1.6× `cp` after the fix, down from 3.1×.** `cp` walks 120
+  folders with no per-level path resolution; Listista was resolving the source
+  and destination path for every folder.
+- **The special tree is 1.9× `cp` at 50 ms.** 16 ms of that is process start
+  (`copy_job` against `cp` measured empty: 16.3 vs 8.1 ms), and the rest is the
+  verified path's per-entry work on 200 entries. In absolute terms it is 24 ms.
+
+### The fixes this measurement produced
+
+| Change | Workload | before → after | Why it is safe |
+| --- | --- | ---: | --- |
+| Carry the canonical source and destination paths down a recursive copy instead of resolving them for every folder (`copyRecursivelyImpl` in `src/fileops.cpp`) | deep tree | 279 → 144 ms | The guard answers the same question with one resolution per top-level source plus one for each merged folder; `copyFolderWhoseDestinationLinksInsideIsRefused` covers the merge path |
+| Ask whether the destination name is taken (one `lstat`) before the symlink-aware identity check, in the per-item check and in `TransferPlan::validate` | Select All, small | 1,513 → 981 ms; 1,046 → 927 ms | A name that is not there cannot be the source; the comparison still runs whenever the name exists or is a symlink |
+| Index selected sources by device and inode on Unix and skip the canonical-path lookup, in both directions | Select All | inside the row above | A device/inode pair identifies a file by every route to it; Windows keeps the canonical path, which is its only identity |
+
+Every fix keeps the atomic final-name rule and the verification in place: the
+tests above run against the same code, and `tools/crashcopy.py` still passes.
+The first change also has a new case in `tests/test_fileops.cpp`
+(`copyFolderWhoseDestinationLinksInsideIsRefused`), which merges into a folder
+whose destination links back inside the source and requires the copy to be
+refused.
+
+### The decision left open
+
+Matching `cp -a` on a single 256 MiB file would mean not hashing it twice. The
+job writes a staged file, hashes the bytes as they are written, fsyncs it, reads
+it back, hashes that and compares, and only then renames it into place. That is
+the guarantee `docs/DURABILITY.md` states and the crash test exercises. Two
+options, both product decisions:
+
+- keep the guarantee: 778 ms against 250 ms for `cp -a` on this host, 2.1× the
+  reference throughput;
+- hash once, or read back without hashing: about 640 ms, close to `cp`, but a
+  read error or a torn page that a hash would catch now publishes silently.
+
+A third option, hashing the readback on a second core, would buy about 65 ms on
+this file at the cost of a worker and a queue in the hot loop; it was not done.
 
 ## Where a copy's time goes
 
@@ -340,6 +426,13 @@ Repeat it with:
 cmake --build build --target copy_job
 LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/crashcopy.py --files 5000 \
     --binary build/tests/copy_job
+```
+
+Repeat the copy comparison, including a before build, with:
+
+```sh
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench_copy.py --rounds 5 \
+    --listista build/tests/copy_job --before /tmp/before-build/tests/copy_job
 ```
 
 Repeat a breakdown with:

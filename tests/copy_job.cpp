@@ -1,6 +1,6 @@
 // A copy job that a test can kill: the driver behind tools/crashcopy.py.
 //
-//   copy_job <list-file> <target-folder> [--hold-ms N]
+//   copy_job <list-file> <target-folder> [--hold-ms N] [--quiet] [--timing]
 //
 // The list file holds one source file path per line. Every path becomes its own
 // source of one FileOps::copyAllResult call, so the job is the real bulk copy,
@@ -16,6 +16,11 @@
 //
 //   JOB-OK items=<n> copied=<n> bytes=<n>
 //   JOB-FAIL error=<text>
+//
+// With --quiet only the last line is printed, so a benchmark can time the job
+// without the cost of one line per file. With --timing it also prints the
+// phase table of FileOps::CopyTiming, exactly as tests/bench_workload does, so
+// a slow workload can be attributed to the phase that pays for it.
 //
 // A parent that reads these lines knows exactly which files the job called
 // complete. It can then send SIGKILL, and check the destination on disk. With
@@ -56,9 +61,17 @@ int main(int argc, char **argv)
     const QString listFile = QString::fromLocal8Bit(argv[1]);
     const QString targetDir = QString::fromLocal8Bit(argv[2]);
     int holdMs = 0;
-    for (int i = 3; i + 1 < argc; ++i) {
-        if (QString::fromLocal8Bit(argv[i]) == QStringLiteral("--hold-ms"))
-            holdMs = QString::fromLatin1(argv[i + 1]).toInt();
+    bool quiet = false;
+    bool timed = false;
+    for (int i = 3; i < argc; ++i) {
+        const QString argument = QString::fromLocal8Bit(argv[i]);
+        if (argument == QStringLiteral("--quiet")) {
+            quiet = true;
+        } else if (argument == QStringLiteral("--timing")) {
+            timed = true;
+        } else if (argument == QStringLiteral("--hold-ms") && i + 1 < argc) {
+            holdMs = QString::fromLatin1(argv[++i]).toInt();
+        }
     }
 
     QStringList sources;
@@ -86,12 +99,17 @@ int main(int argc, char **argv)
     // just completed. (A line of the list can also be a folder; the files
     // inside it announce themselves, which is what the line then names.)
     QString currentName;
+    FileOps::CopyTiming timing;
     FileOps::Progress progress;
+    if (timed)
+        progress.timing = &timing;
     progress.current = [&currentName](const QString &name) { currentName = name; };
-    progress.itemDone = [&reported, &currentName]() {
-        reportLine(QStringLiteral("DONE %1 %2")
-                       .arg(reported)
-                       .arg(currentName.isEmpty() ? QStringLiteral("(unknown)") : currentName));
+    progress.itemDone = [&reported, &currentName, quiet]() {
+        if (!quiet) {
+            reportLine(QStringLiteral("DONE %1 %2")
+                           .arg(reported)
+                           .arg(currentName.isEmpty() ? QStringLiteral("(unknown)") : currentName));
+        }
         currentName.clear();
         ++reported;
     };
@@ -110,6 +128,29 @@ int main(int argc, char **argv)
              .arg(sources.size())
              .arg(result.itemsCopied)
              .arg(result.bytesCopied));
+    if (timed) {
+        const struct {
+            const char *name;
+            qint64 ns;
+        } phases[] = {
+            {"tree-walk", timing.treeWalkNs}, {"plan", timing.planNs},
+            {"item-check", timing.itemCheckNs}, {"list-folders", timing.listNs},
+            {"stat", timing.specialStatNs}, {"open", timing.openNs},
+            {"read", timing.readNs}, {"write", timing.writeNs},
+            {"hash", timing.hashNs}, {"flush", timing.flushNs},
+            {"fsync-file", timing.fileSyncNs}, {"readback", timing.verifyNs},
+            {"meta-read", timing.metaReadNs}, {"meta-apply", timing.metaApplyNs},
+            {"rename", timing.publishNs}, {"fsync-dir", timing.dirSyncNs},
+        };
+        for (const auto &phase : phases)
+            reportLine(QStringLiteral("PHASE %1 ms=%2")
+                           .arg(QString::fromLatin1(phase.name))
+                           .arg(double(phase.ns) / 1.0e6, 0, 'f', 3));
+        reportLine(QStringLiteral("PHASE files=%1 dir-syncs=%2 unsynced-max=%3")
+                       .arg(timing.files)
+                       .arg(timing.dirSyncs)
+                       .arg(timing.maxUnsynced));
+    }
 
     // Stay alive so a parent can kill this process after the whole job
     // reported success, with no further writes of its own.

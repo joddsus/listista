@@ -861,15 +861,14 @@ Qt::CaseSensitivity localPathCase()
 #endif
 }
 
-// True when the destination folder is the source folder itself or lives inside
-// it. A recursive copy would otherwise walk the new children it is creating.
-bool copiesIntoSource(const QString &source, const QString &targetDir)
+// True when the destination path is the source path itself or lives inside it,
+// for paths that are already canonical. A recursive copy would otherwise walk
+// the new children it is creating.
+bool pathIsInside(const QString &sourcePath, const QString &targetPath,
+                  Qt::CaseSensitivity pathCase)
 {
-    const QString sourcePath = canonicalLocalPath(source);
-    const QString targetPath = canonicalLocalPath(targetDir);
     if (sourcePath.isEmpty() || targetPath.isEmpty())
         return false;
-    const Qt::CaseSensitivity pathCase = localPathCase();
     if (targetPath.compare(sourcePath, pathCase) == 0)
         return true;
     const QString prefix = sourcePath.endsWith(QLatin1Char('/'))
@@ -877,9 +876,17 @@ bool copiesIntoSource(const QString &source, const QString &targetDir)
     return targetPath.startsWith(prefix, pathCase);
 }
 
+bool copiesIntoSource(const QString &source, const QString &targetDir)
+{
+    return pathIsInside(canonicalLocalPath(source), canonicalLocalPath(targetDir),
+                        localPathCase());
+}
+
 FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &target, QString *error,
                                         const FileOps::Progress &progress, bool conflictResolved,
-                                        DirectorySyncBatch *dirSync = nullptr)
+                                        DirectorySyncBatch *dirSync = nullptr,
+                                        const QString &canonicalSource = QString(),
+                                        const QString &canonicalTarget = QString())
 {
     QString destination = target;
     waitIfPaused(progress);
@@ -887,10 +894,21 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
         return FileOps::CopyAborted;
 
     const QFileInfo info(source);
-    if (info.isDir() && !info.isSymLink() && copiesIntoSource(source, target)) {
-        if (error)
-            *error = QObject::tr("Cannot copy a folder into itself or one of its subfolders");
-        return FileOps::CopyFailed;
+    // The canonical paths of this folder, when it is one. The caller passes
+    // them for a child of a folder it copied: its source is a real directory of
+    // a canonical parent, and a destination folder the copy just created is too.
+    // Computing them here with one realpath per level walked the whole path for
+    // every level, which cost 200 of the 270 ms a 120-level tree took.
+    QString sourcePath;
+    QString targetPath;
+    if (info.isDir() && !info.isSymLink()) {
+        sourcePath = canonicalSource.isEmpty() ? canonicalLocalPath(source) : canonicalSource;
+        targetPath = canonicalTarget.isEmpty() ? canonicalLocalPath(target) : canonicalTarget;
+        if (pathIsInside(sourcePath, targetPath, localPathCase())) {
+            if (error)
+                *error = QObject::tr("Cannot copy a folder into itself or one of its subfolders");
+            return FileOps::CopyFailed;
+        }
     }
 
     // Conflict check for an existing destination. A top-level conflict has
@@ -967,9 +985,17 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
         for (const QFileInfo &child : children) {
             if (cancelledNow(progress))
                 return FileOps::CopyAborted;
+            const QString childPath = QDir(destination).filePath(child.fileName());
+            // A child folder's canonical path is the parent's plus its name,
+            // because it is a real directory (a link is never descended into).
+            // A folder this copy created cannot hold an existing link either.
+            const bool childIsFolder = child.isDir() && !child.isSymLink();
             const FileOps::CopyStatus status = copyRecursivelyImpl(
-                child.absoluteFilePath(), QDir(destination).filePath(child.fileName()), error,
-                progress, false, dirSync);
+                child.absoluteFilePath(), childPath, error, progress, false, dirSync,
+                childIsFolder ? sourcePath + QLatin1Char('/') + child.fileName() : QString(),
+                childIsFolder ? (created ? targetPath + QLatin1Char('/') + child.fileName()
+                                         : canonicalLocalPath(childPath))
+                              : QString());
             if (status == FileOps::CopyFailed) {
                 aggregate = FileOps::CopyFailed;
                 break;
@@ -1237,10 +1263,16 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         QString destination = QDir(targetDir).filePath(info.fileName());
 
         // Moving or copying an entry onto itself leaves the original alone.
+        // A destination name that is not there cannot be the source, so the
+        // symlink-aware comparison, which resolves both paths, only runs when
+        // the name is taken; a job with 5,000 selected files paid it 5,000
+        // times for nothing.
         bool ontoItself = false;
         {
             TimedPhase phase(wrapped.timing ? &wrapped.timing->itemCheckNs : nullptr);
-            ontoItself = TransferPlan::samePath(source, destination);
+            const QFileInfo destinationInfo(destination);
+            ontoItself = (destinationInfo.exists() || destinationInfo.isSymLink())
+                && TransferPlan::samePath(source, destination);
         }
         if (ontoItself) {
             if (wrapped.planned) {

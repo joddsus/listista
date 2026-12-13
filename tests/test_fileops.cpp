@@ -59,6 +59,7 @@ private slots:
     void copyDeepTree();
     void copyUnreadableSourceKeepsTheDestination();
     void copyWhenTheWriteFailsKeepsTheDestination();
+    void copyFolderWhoseDestinationLinksInsideIsRefused();
 };
 
 namespace {
@@ -1276,6 +1277,45 @@ void TestFileOps::copyWhenTheWriteFailsKeepsTheDestination()
 #else
     QSKIP("A file-size limit is a Unix control");
 #endif
+}
+
+// The self-copy guard now carries the canonical paths down from the parent
+// instead of resolving both paths again at every level. It must still refuse a
+// folder whose destination is a link back inside it, which only the per-level
+// check can see: the top-level destination is not inside the source.
+void TestFileOps::copyFolderWhoseDestinationLinksInsideIsRefused()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the case has no meaning here.");
+
+    const QString source = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(source + QStringLiteral("/sub")));
+    writeFile(source + QStringLiteral("/sub/file.txt"), QByteArray("data"));
+    writeFile(source + QStringLiteral("/other.txt"), QByteArray("other"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir + QStringLiteral("/source")));
+    // The destination folder already exists, so the copy merges into it, and
+    // its "sub" points back into the source subtree.
+    QVERIFY(QFile::link(source + QStringLiteral("/sub"),
+                        targetDir + QStringLiteral("/source/sub")));
+
+    // Replace onto the existing folder, so the copy merges into it and reaches
+    // the linked child instead of being auto-renamed to "source (2)".
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(!result.failed.isEmpty(), "a destination that links inside the source must be refused");
+    QVERIFY2(error.contains(QStringLiteral("into itself")), qPrintable(error));
+
+    QFile kept(source + QStringLiteral("/sub/file.txt"));
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("data"));
 }
 
 QTEST_MAIN(TestFileOps)

@@ -185,6 +185,9 @@ fails the run; nothing is reported as a win unless it passed.
 cmake --build build --target copy_job
 LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench_copy.py --rounds 5 \
     --listista build/tests/copy_job
+# and the price of the second hash, measured in the same rounds:
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench_copy.py --rounds 5 \
+    --listista build/tests/copy_job --hash-experiment
 ```
 
 The `flat` workload is Select All: every one of its 5,000 files is handed to
@@ -217,7 +220,8 @@ What the table says:
   same window split it as read 97 ms, write 309 ms, hash as it is written
   170 ms, readback 216 ms (reading and hashing again), and under 1 ms for
   everything else. Hashing is about 290 ms of the 778 ms: it is what the
-  verification promises. Removing it is a product decision, not a fix (see the
+  verification promises. Removing the second hash is a product decision, not a
+  fix; its price was then measured, and it is 226–246 ms of the copy (see the
   end of this section).
 - **The deep tree is 1.6× `cp` after the fix, down from 3.1×.** `cp` walks 120
   folders with no per-level path resolution; Listista was resolving the source
@@ -241,21 +245,55 @@ The first change also has a new case in `tests/test_fileops.cpp`
 whose destination links back inside the source and requires the copy to be
 refused.
 
-### The decision left open
+### What hashing once instead of twice would save, measured
 
-Matching `cp -a` on a single 256 MiB file would mean not hashing it twice. The
-job writes a staged file, hashes the bytes as they are written, fsyncs it, reads
-it back, hashes that and compares, and only then renames it into place. That is
-the guarantee `docs/DURABILITY.md` states and the crash test exercises. Two
-options, both product decisions:
+The job writes a staged file, hashes the bytes as they are written, fsyncs the
+file, reads it back, hashes that and compares, and only then renames it into
+place. That is the guarantee `docs/DURABILITY.md` states and the crash test
+exercises, and it is the one place where the 256 MiB row could get much closer
+to `cp -a`. So the price of the second hash was measured, not estimated.
 
-- keep the guarantee: 778 ms against 250 ms for `cp -a` on this host, 3.1×
-  its time and one third of its throughput;
-- hash once, or read back without hashing: about 600 ms, close to `cp`, but a
-  read error or a torn page that a hash would catch now publishes silently.
+`tools/bench_copy.py --hash-experiment` adds two Listista rows to every round,
+with the same job on the same tree: `Listista once` takes no read-back, and
+`Listista read-back` reads the staged file back without hashing it. The shipped
+row, with both hashes, runs beside them in the same round, and every row is
+still compared with the source byte for byte. The switch is
+`tests/copy_job --readback`; the application cannot reach either extra mode,
+and `FileOps::Progress::readback` defaults to the shipped verification.
 
-A third option, hashing the readback on a second core, would buy about 170 ms on
-this file at the cost of a worker and a queue in the hot loop; it was not done.
+| One 256 MiB file, median of a round of 5 | wall time | against shipped |
+| --- | ---: | ---: |
+| Listista, hashed twice (shipped) | 849 ms | — |
+| Listista, read back without the hash | 661 ms | −188 ms |
+| Listista, hashed once, no read-back | 623 ms | −226 ms |
+| `cp -a`, same round | 431 ms | |
+
+A second window of 7 rounds repeated the result: 823 / 602 / 577 ms with
+`cp -a` at 354 ms. The saving is therefore 27–30% of the copy, 226–246 ms on
+this host. The job's own timers in the same rounds say where it comes from: the
+read-back phase is 218–235 ms with the hash and 21 ms without it, so about
+200 ms is SHA-256 of the second pass and about 21 ms is the read itself.
+
+The other workloads show no repeatable change: on 5,000 small files the three
+rows differ by 13–70 ms in both directions, which is this host's noise, because
+hashing 1 KiB costs less than the read-back call around it.
+
+What this decides:
+
+- Hashing once is a real saving of about a quarter of the copy, and it still
+  does not reach `cp -a`: 577–623 ms against 354–431 ms, 1.4–1.6× its time.
+  About 575 ms of the row is the write path and the first hash, which `cp` does
+  not pay, so the second hash alone cannot close the gap.
+- The gap would need a different write path, not a weaker check. The read-back
+  hash is the only part of the copy that can report a read error or a torn
+  page; without it a damaged file takes its final name silently.
+- Whether that guarantee is worth 226–246 ms on a large file is a product
+  decision. This measurement does not change the code: the shipped path still
+  hashes twice, and `tools/crashcopy.py` still passes.
+
+A third option, hashing the read-back on a second core, would take the read and
+its hash off the job's thread and buy nearly all of the 200 ms, at the cost of a
+worker and a queue in the hot loop; it was not done.
 
 ## Where a copy's time goes
 

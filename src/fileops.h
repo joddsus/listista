@@ -103,6 +103,19 @@ struct CopyTiming
     int files = 0;          // files this timing covers
 };
 
+// What a copy does with the staged file after writing and syncing it. The
+// shipped path is ReadBackAndHash: the bytes are hashed as they are written,
+// the staged file is read back, hashed again and compared, and only a match is
+// published. That is the verification docs/DURABILITY.md promises, and nothing
+// in the application sets any other value. The other two exist only so a
+// measurement can price the second hash instead of guessing it: the 256 MiB
+// row of docs/BENCHMARKS.md spends most of its gap to `cp` there.
+enum class Readback {
+    ReadBackAndHash, // shipped: write-hash, read back, hash again, compare
+    ReadBackOnly,    // read the staged file back, without the second hash
+    None,            // no read-back at all; the fsync still happens first
+};
+
 // How an operation tells the outside world what it is doing. Every callback is
 // optional: pass none and the operation simply runs to completion, which is
 // what the tests and any later scripted API want.
@@ -132,6 +145,10 @@ struct Progress
     // Measurement only: when set, every phase of the copy adds its time here.
     // Null everywhere except tests/bench_workload.
     CopyTiming *timing = nullptr;
+    // Measurement only: the shipped verification is ReadBackAndHash, and the
+    // application never changes it. tools/bench_copy.py sets the others to
+    // measure what the read-back hash costs; see the comment on Readback.
+    Readback readback = Readback::ReadBackAndHash;
 };
 
 inline bool cancelled(const Progress &progress)

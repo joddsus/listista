@@ -1,6 +1,7 @@
 // A copy job that a test can kill: the driver behind tools/crashcopy.py.
 //
 //   copy_job <list-file> <target-folder> [--hold-ms N] [--quiet] [--timing]
+//             [--readback and-hash|read-only|none]
 //
 // The list file holds one source file path per line. Every path becomes its own
 // source of one FileOps::copyAllResult call, so the job is the real bulk copy,
@@ -21,6 +22,11 @@
 // without the cost of one line per file. With --timing it also prints the
 // phase table of FileOps::CopyTiming, exactly as tests/bench_workload does, so
 // a slow workload can be attributed to the phase that pays for it.
+//
+// --readback exists for one measurement only: `none` publishes after the fsync
+// with no read-back hash, and `read-only` reads the staged file back without
+// hashing it, so tools/bench_copy.py can price the shipped second hash. The
+// default is the shipped verification, and the crash harness never passes it.
 //
 // A parent that reads these lines knows exactly which files the job called
 // complete. It can then send SIGKILL, and check the destination on disk. With
@@ -63,6 +69,7 @@ int main(int argc, char **argv)
     int holdMs = 0;
     bool quiet = false;
     bool timed = false;
+    FileOps::Readback readback = FileOps::Readback::ReadBackAndHash;
     for (int i = 3; i < argc; ++i) {
         const QString argument = QString::fromLocal8Bit(argv[i]);
         if (argument == QStringLiteral("--quiet")) {
@@ -71,6 +78,16 @@ int main(int argc, char **argv)
             timed = true;
         } else if (argument == QStringLiteral("--hold-ms") && i + 1 < argc) {
             holdMs = QString::fromLatin1(argv[++i]).toInt();
+        } else if (argument == QStringLiteral("--readback") && i + 1 < argc) {
+            const QString mode = QString::fromLatin1(argv[++i]);
+            if (mode == QStringLiteral("none"))
+                readback = FileOps::Readback::None;
+            else if (mode == QStringLiteral("read-only"))
+                readback = FileOps::Readback::ReadBackOnly;
+            else if (mode != QStringLiteral("and-hash")) {
+                std::fprintf(stderr, "unknown --readback mode %s\n", qPrintable(mode));
+                return 2;
+            }
         }
     }
 
@@ -101,6 +118,7 @@ int main(int argc, char **argv)
     QString currentName;
     FileOps::CopyTiming timing;
     FileOps::Progress progress;
+    progress.readback = readback;
     if (timed)
         progress.timing = &timing;
     progress.current = [&currentName](const QString &name) { currentName = name; };

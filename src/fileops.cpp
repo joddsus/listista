@@ -697,8 +697,13 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     // untouched while this check runs, so a failed verification cannot remove
     // or replace data that was already there.
     QString stagedHex;
-    {
+    // True unless a read-back was asked for and stopped before the last byte.
+    bool stagedReadOk = true;
+    if (progress.readback != FileOps::Readback::None) {
         TimedPhase phase(timing ? &timing->verifyNs : nullptr);
+        // The benchmark's ReadBackOnly mode is this same read without the hash,
+        // so the two numbers differ by the hash alone.
+        const bool hashReadback = progress.readback == FileOps::Readback::ReadBackAndHash;
         QCryptographicHash stagedHash(QCryptographicHash::Sha256);
         // Exactly the bytes this copy wrote, read at an offset instead of
         // seeking first and then reading: one syscall per file, not two.
@@ -713,14 +718,17 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
                                             off_t(offset));
                 if (got <= 0) {
                     stagedHash.reset();
+                    stagedReadOk = false;
                     break;
                 }
-                stagedHash.addData(QByteArrayView(buffer.constData(), got));
+                if (hashReadback)
+                    stagedHash.addData(QByteArrayView(buffer.constData(), got));
                 remaining -= got;
                 offset += got;
             }
         } else {
             stagedHash.reset();
+            stagedReadOk = false;
         }
 #else
         if (out.seek(0)) {
@@ -729,18 +737,23 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
                 const qint64 got = out.read(buffer.data(), want);
                 if (got <= 0) {
                     stagedHash.reset();
+                    stagedReadOk = false;
                     break;
                 }
-                stagedHash.addData(QByteArrayView(buffer.constData(), got));
+                if (hashReadback)
+                    stagedHash.addData(QByteArrayView(buffer.constData(), got));
                 remaining -= got;
             }
         } else {
             stagedHash.reset();
+            stagedReadOk = false;
         }
 #endif
-        const QByteArray stagedResult = stagedHash.result();
-        if (stagedResult.size() == 32)
-            stagedHex = QString::fromLatin1(stagedResult.toHex());
+        if (hashReadback) {
+            const QByteArray stagedResult = stagedHash.result();
+            if (stagedResult.size() == 32)
+                stagedHex = QString::fromLatin1(stagedResult.toHex());
+        }
     }
 
     {
@@ -765,7 +778,13 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     }
 
     const QString sourceHex = QString::fromLatin1(sourceDigest.result().toHex());
-    if (sourceHex.isEmpty() || stagedHex.isEmpty() || sourceHex != stagedHex || !synced) {
+    // The shipped mode requires the two digests to match. The benchmark's other
+    // modes stop the second hash, and then the remaining checks still hold: the
+    // file was written whole, synced, and the read-back reached its last byte.
+    bool verified = stagedReadOk;
+    if (progress.readback == FileOps::Readback::ReadBackAndHash)
+        verified = !stagedHex.isEmpty() && sourceHex == stagedHex;
+    if (sourceHex.isEmpty() || !verified || !synced) {
         QFile::remove(tempPath);
         if (error)
             *error = QObject::tr("Verification failed for %1").arg(QFileInfo(source).fileName());

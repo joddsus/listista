@@ -213,10 +213,12 @@ What the table says:
   behind `rsync`, while hashing, fsyncing and reading back every byte. Selecting
   the 5,000 files individually costs 54 ms more than copying the folder (981 vs
   927 ms), and beats `cp` with the same argument list.
-- **One large file is 3.1× `cp`.** "Where a copy's time goes" below has the
-  breakdown: 134 ms of the 778 ms are the two SHA-256 passes that the
-  verification promises. Removing them is a product decision, not a fix (see
-  the end of this section).
+- **One large file is 3.1× `cp`.** The job's own timers on this file in the
+  same window split it as read 97 ms, write 309 ms, hash as it is written
+  170 ms, readback 216 ms (reading and hashing again), and under 1 ms for
+  everything else. Hashing is about 290 ms of the 778 ms: it is what the
+  verification promises. Removing it is a product decision, not a fix (see the
+  end of this section).
 - **The deep tree is 1.6× `cp` after the fix, down from 3.1×.** `cp` walks 120
   folders with no per-level path resolution; Listista was resolving the source
   and destination path for every folder.
@@ -247,12 +249,12 @@ it back, hashes that and compares, and only then renames it into place. That is
 the guarantee `docs/DURABILITY.md` states and the crash test exercises. Two
 options, both product decisions:
 
-- keep the guarantee: 778 ms against 250 ms for `cp -a` on this host, 2.1× the
-  reference throughput;
-- hash once, or read back without hashing: about 640 ms, close to `cp`, but a
+- keep the guarantee: 778 ms against 250 ms for `cp -a` on this host, 3.1×
+  its time and one third of its throughput;
+- hash once, or read back without hashing: about 600 ms, close to `cp`, but a
   read error or a torn page that a hash would catch now publishes silently.
 
-A third option, hashing the readback on a second core, would buy about 65 ms on
+A third option, hashing the readback on a second core, would buy about 170 ms on
 this file at the cost of a worker and a queue in the hot loop; it was not done.
 
 ## Where a copy's time goes

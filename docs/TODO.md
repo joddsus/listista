@@ -48,13 +48,16 @@ left the names of a whole job exposed to a power loss. A later commit bounds
 that: the job counts the published names no folder sync covers yet and syncs
 their folders after at most 32 names or 100 ms, and always at the end, so a
 power loss can lose at most 32 directory entries and never their data. It costs
-3.0 ms of folder syncs for a 5,000-file job (200 syncs at 15 µs), which the
-interleaved 20-round comparison cannot tell from zero. Two cases in
-`tests/test_fileops.cpp` hold the bound. `tools/crashcopy.py` with
-`tests/copy_job` kills a real 5,000-file copy at 10%, 50%, 90% and after
-success: no reported file was missing, truncated or different, on the previous
-build or this one. That test cannot show a power loss (SIGKILL leaves the page
-cache), which is why the bound is enforced and measured rather than argued.
+3.0 ms of folder syncs for a 5,000-file job (200 syncs at 15 µs), which two
+copy-only interleaved comparisons of the two builds (`tools/compare_copy.py`)
+cannot tell from zero: +17 and −38 ms, while the row the change does not touch
+moved by +10 and +2 ms. Two cases in `tests/test_fileops.cpp` hold the bound.
+`tools/crashcopy.py` with `tests/copy_job` kills a real 5,000-file copy at 10%,
+50%, 90% and after success, and three times inside the write of a 64 MiB file:
+no reported file was missing, truncated or different, and the 64 MiB name was
+absent at all three mid-write kills (a kill after `JOB-OK` left it complete).
+That test cannot show a power loss (SIGKILL leaves the page cache), which is
+why the bound is enforced and measured rather than argued.
 Details and per-phase numbers: `docs/BENCHMARKS.md`.
 
 ## Search no longer stats a tree to look at its names (12 December 2026)

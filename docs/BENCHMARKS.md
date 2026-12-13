@@ -1,6 +1,6 @@
 # Measured against the field: capability and speed
 
-Last updated: 2026-12-12.
+Last updated: 2026-12-13.
 
 This is the answer to one question: how does Listista compare with the file
 managers people actually use, on capability and on speed? Every number below
@@ -24,6 +24,14 @@ its `add_executable` block into it, build `bench_workload`) and pass it:
 ```sh
 LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench.py --rounds 7 \
     --listista build/tests/bench_workload --before /tmp/before-build/tests/bench_workload
+```
+
+The copy-only comparison of the same two builds, which the durability section
+records instead of the paired window:
+
+```sh
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/compare_copy.py \
+    --before /tmp/before-build/tests/bench_workload --runs 20 --rounds 5
 ```
 
 The script builds a fresh tree in a new temporary root (`/dev/shm` when it is
@@ -68,7 +76,7 @@ where the trees live, built with Qt 6.12.1 and GCC, `-O2`. The sandbox drifts:
 two identical runs of an untouched path have differed by up to 1.7×, which is
 why the comparison is paired and why the enumeration row below is the control.
 
-## The numbers (12 December 2026)
+## The numbers (13 December 2026)
 
 Two paired comparisons of the copy, in the order they were made. Each has its
 before column built from a named commit, runs both builds on the same tree in
@@ -94,7 +102,7 @@ and 1.7× faster in two other paired windows (1,559 → 1,116 ms and 750 → 455
 The single large file improved only 11%, and "Where a copy's time goes" below
 shows that the rest of it is the two SHA-256 passes.
 
-### The durability change, later window
+### The durability change: what it costs
 
 That copy work synced the destination folder once at the end of the job, which
 left the names of a whole job exposed to a power loss. The copy now syncs the
@@ -103,21 +111,43 @@ folders holding unsynced names after at most 32 published names or 100 ms
 `8c0d6006` (the copy work, folder synced at job end); after is this change,
 which syncs 200 times instead of once for the same 5,000 files.
 
+The full paired harness is the wrong place to read that cost, because its
+window drifts and moves rows whose code did not change. The recorded cost comes
+from a copy-only comparison instead: `tools/compare_copy.py` reads only the two
+copy lines of `tests/bench_workload`, builds the same tree, and alternates the
+two builds on it, 20 runs of each, 5 copies per run in each binary's own
+process. Two such comparisons, run one after the other:
+
+| Copy | Comparison | before | after | difference |
+| --- | --- | ---: | ---: | ---: |
+| 5,000 × 1 KiB | first | 576 ms | 593 ms | +17 ms |
+| 5,000 × 1 KiB | second | 680 ms | 642 ms | −38 ms |
+| one 64 MiB file (control) | first | 170 ms | 180 ms | +10 ms |
+| one 64 MiB file (control) | second | 147 ms | 149 ms | +2 ms |
+
+The 64 MiB row is the control: this change adds three folder syncs there, so
+its difference is noise. The small-file row moves by +17 ms in one comparison
+and by −38 ms in the other, so its sign is not stable either. What the change
+costs is also measured inside the job: `fsync-dir` went from 0.3 ms to
+**3.0 ms** for the 5,000-file job, 200 folder syncs at 15 µs each, which is
+0.5% of the job. The bound is free at this size.
+
+### The window the paired comparison ran in
+
+The paired harness ran in the window below, and the phase tables and the rest
+of the harness table further down come from it. It is kept for that reason
+only: its copy columns drifted, and its own `cp -a` took 779 ms, so they are not
+the cost of this change.
+
 | Operation | before | after | Reference | Reference ms | Note |
 | --- | ---: | ---: | --- | ---: | --- |
 | copy 5,000 × 1 KiB | 714 ms | 864 ms | `cp -a` | 779 ms | Listista hashes, fsyncs and reads back every file |
 | copy 5,000 × 1 KiB | 714 ms | 864 ms | `rsync -a` | 528 ms | no verification |
 | copy one 64 MiB file | 172 ms | 197 ms | `cp -a` | 63 ms | 337 MB/s through the verified path |
 
-The window drifted and the copy column is not the cost of the change: the rows
-whose code did not move drifted with it (search 12 → 19 ms, the 64 MiB copy
-172 → 197 ms although it gains only three folder syncs). What the change costs
-is measured inside the job instead: `fsync-dir` went from 0.3 ms to **3.0 ms**
-for the 5,000-file job, 200 folder syncs at 15 µs each, which is 0.5% of the
-job. A tighter comparison of the same two builds settles it: 20 interleaved
-5-round runs on the kept tree gave a copy median of 1,424 ms before and
-1,409 ms after, a difference the machine cannot resolve. The bound is
-free at this size.
+Rows whose code did not move drifted with it too: search 12 → 19 ms, and the
+64 MiB copy 172 → 197 ms although it gains only three folder syncs. That is why
+this table does not carry the cost.
 
 ### The rest of the harness, same window
 
@@ -174,7 +204,7 @@ few percent: it is the median of sums, not the sum of medians.
 | fsync of the staged file | 4.7 | 1% |
 | SHA-256 of the bytes as they are written | 3.6 | <1% |
 
-**After, 5,000 × 1 KiB (total 864 ms in the later window, `cp -a` 779 ms):**
+**After, 5,000 × 1 KiB (total 864 ms in the paired window, `cp -a` 779 ms):**
 
 | Phase | ms | share |
 | --- | ---: | ---: |
@@ -217,7 +247,7 @@ worker, a queue and a cancellation path through the hot loop. It was not done.
 
 | Change | Evidence |
 | --- | --- |
-| Sync the folders that hold unsynced names after at most 32 names or 100 ms, and at the end of the job, instead of once at the end | `fsync-dir` 0.3 → 3.0 ms for 200 syncs; 20 interleaved rounds: 1,424 vs 1,409 ms |
+| Sync the folders that hold unsynced names after at most 32 names or 100 ms, and at the end of the job, instead of once at the end | `fsync-dir` 0.3 → 3.0 ms for 200 syncs; copy-only comparison, 20 runs of each build: 576 vs 593 ms and 680 vs 642 ms, with the unchanged 64 MiB row at +10 and +2 ms |
 | Ask whether the destination exists (one `lstat`) before the identity check (`samePath`, canonical paths), not after | identity check 171 → 19 ms, 23% → 2% |
 | One cross-platform existence test becomes one `lstat` on Unix instead of `exists()` + `isSymLink()` | inside the line above; two syscalls become one per file |
 | Sync the destination folder once per job instead of once per file | folder fsync 0.3 ms for the job against about 5 µs × 5,000 files, measured directly by `bench_workload` (`dir-fsync`) |
@@ -242,11 +272,12 @@ has the crash test behind that number.
 and killing it. `copy_job` passes 5,000 individual files to
 `FileOps::copyAllResult` and prints `DONE` for every item the job reports
 complete; the script reads those lines, sends SIGKILL at 10%, 50% and 90% of
-them, and once after the job printed `JOB-OK`. After every kill it checks, for
-each reported file, that the name exists, the size matches and the SHA-256
-matches the source, then fsyncs each of those files and the folder and checks
-again. It also counts the staged files a kill leaves behind and removes every
-tree it made.
+them, once after the job printed `JOB-OK`, and three times inside the write of a
+64 MiB file that the list puts last, so the kill lands in the data path and not
+between two files. After every kill it checks, for each reported file, that the
+name exists, the size matches and the SHA-256 matches the source, then fsyncs
+each of those files and the folder and checks again. It also counts the staged
+files a kill leaves behind and removes every tree it made.
 
 | Build | Kill point | Reported | Missing | Truncated | Different |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -266,6 +297,32 @@ does **not** show more than that, and it is important to say why: SIGKILL ends
 the process, not the machine. The pages it wrote and the directory entries it
 renamed are still in the page cache and in the filesystem, so a test on a
 machine that stays up cannot observe an unsynced name.
+
+### A kill inside a 64 MiB write
+
+The small files are fsynced before their rename, so a kill between them can
+only show the old name or the complete new one. A kill in the middle of a large
+write is the harder case, and the script produces it: after the 5,000 small
+files are reported, it watches the staging file in the destination folder and
+sends SIGKILL when that file reaches 25%, 50% and 75% of the source size. The
+check is not "the name and the contents" but the only two states a reader may
+see: the destination name is **absent**, or it is a complete file whose size and
+SHA-256 match the source. A half-written `.listista-` staging file may stay
+behind, and the script counts it.
+
+| Kill inside the 64 MiB write | Staging file at the kill | Reported files | Their check | Destination name | Staged left |
+| --- | ---: | ---: | --- | --- | ---: |
+| 25% | 16.0 MiB | 5,000 | all exact | absent | 1 |
+| 50% | 33.5 MiB | 5,000 | all exact | absent | 1 |
+| 75% | 49.0 MiB | 5,000 | all exact | absent | 1 |
+
+In all three kills the destination name was absent, which is one of the two
+accepted states; the other appears in the `JOB-OK` run above, where the name was
+there as a complete 64 MiB file with the source's SHA-256 (5,001 of 5,001 items
+reported, none missing, truncated or different). This test was run on this
+build only: the per-file fsync and the atomic rename it exercises did not change
+in this commit, while the small-file table above already covers the earlier
+build.
 
 What is left is a power loss or a kernel crash, which no test on this host can
 produce. There the difference between the two builds is real: `8c0d6006` left

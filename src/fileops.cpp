@@ -551,8 +551,11 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
             }
             return false;
         }
-        if (progress.itemDone)
-            progress.itemDone();
+        // The pipe's name is published by rename like a file's, so it is under
+        // the same folder-sync bound. The caller reports the item complete; a
+        // second itemDone here advanced the progress count twice for one pipe.
+        if (dirSync)
+            dirSync->add(target, progress.timing);
         return true;
     }
 #endif
@@ -915,7 +918,11 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
     }
 
     // A symlink is copied as a symlink: following it would duplicate data and
-    // could loop forever on a directory that points at its own parent.
+    // could loop forever on a directory that points at its own parent. It says
+    // its name first, like a file does, so the window and a scripted job can
+    // tell which link just completed.
+    if (progress.current)
+        progress.current(info.fileName());
     if (info.isSymLink()) {
         if (entryExists(destination) && !QFile::remove(destination)) {
             if (error)
@@ -927,6 +934,11 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
                 *error = QObject::tr("Could not create the link %1").arg(destination);
             return FileOps::CopyFailed;
         }
+        // A link's name is published here, so it needs the same folder sync a
+        // copied file gets; otherwise it waited for the job's last flush and a
+        // power loss could have taken every link name of the job at once.
+        if (dirSync)
+            dirSync->add(destination, progress.timing);
         if (progress.itemDone)
             progress.itemDone();
         return FileOps::CopyOk;
@@ -1190,11 +1202,10 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
             result.bytesCopied += bytes;
             progress.step(bytes);
         };
-    if (progress.itemDone)
-        wrapped.itemDone = [&result, progress]() {
-            ++result.itemsCopied;
-            progress.itemDone();
-        };
+    // itemDone stays a progress notification. Counting in it made one copied
+    // file report two items and a folder report one per file inside it, because
+    // the source is counted once below. `itemsCopied` must be the number of
+    // sources that completed whether or not the caller asked for callbacks.
     if (progress.current)
         wrapped.current = progress.current;
     if (progress.cancelled)
@@ -1347,8 +1358,7 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
                         : copyRecursivelyImpl(source, destination, error, wrapped, true, &dirSync);
 
         if (status == FileOps::CopyOk) {
-            if (!moveFiles)
-                ++result.itemsCopied;
+            ++result.itemsCopied;
             continue;
         }
         if (status == FileOps::CopySkipped) {
@@ -1636,11 +1646,10 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             result.bytesCopied += bytes;
             progress.step(bytes);
         };
-    if (progress.itemDone)
-        wrapped.itemDone = [&result, progress]() {
-            ++result.itemsCopied;
-            progress.itemDone();
-        };
+    // itemDone stays a progress notification. Counting in it made one copied
+    // file report two items and a folder report one per file inside it, because
+    // the source is counted once below. `itemsCopied` must be the number of
+    // sources that completed whether or not the caller asked for callbacks.
     if (progress.current)
         wrapped.current = progress.current;
     if (progress.cancelled)
@@ -1810,8 +1819,7 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
                       ? moveLocalEntry(parsed.path, target, destinationExisted, error, wrapped)
                       : copyRecursivelyImpl(parsed.path, target, error, wrapped, true, &dirSync);
             if (localStatus == FileOps::CopyOk) {
-                if (!moveFiles)
-                    ++result.itemsCopied;
+                ++result.itemsCopied;
                 continue;
             }
             if (localStatus == FileOps::CopyFailed) {

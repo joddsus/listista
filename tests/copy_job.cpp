@@ -80,13 +80,19 @@ int main(int argc, char **argv)
     }
 
     int reported = 0;
+    // The name of the entry being worked on. A job that fails part way through
+    // does not report every source, so counting positions into the list would
+    // label the wrong file; the name the job last announced is the one that
+    // just completed. (A line of the list can also be a folder; the files
+    // inside it announce themselves, which is what the line then names.)
+    QString currentName;
     FileOps::Progress progress;
-    progress.itemDone = [&reported, &sources, &targetDir]() {
-        // Sources are handled in order, so item n is line n of the list.
-        const QString name = reported < sources.size()
-            ? QFileInfo(sources.at(reported)).fileName()
-            : QStringLiteral("(unknown)");
-        reportLine(QStringLiteral("DONE %1 %2").arg(reported).arg(name));
+    progress.current = [&currentName](const QString &name) { currentName = name; };
+    progress.itemDone = [&reported, &currentName]() {
+        reportLine(QStringLiteral("DONE %1 %2")
+                       .arg(reported)
+                       .arg(currentName.isEmpty() ? QStringLiteral("(unknown)") : currentName));
+        currentName.clear();
         ++reported;
     };
 

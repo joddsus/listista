@@ -110,8 +110,9 @@ def run_and_kill(binary, listing, target, kill_after, hold_ms):
     try:
         for line in process.stdout:
             if line.startswith('DONE '):
-                parts = line.split()
-                reported.append((int(parts[1]), parts[2] if len(parts) > 2 else ''))
+                parts = line.split(None, 2)
+                name = parts[2].rstrip('\n') if len(parts) > 2 else ''
+                reported.append((int(parts[1]), name))
                 if kill_after is not None and len(reported) >= kill_after:
                     process.kill()
                     break
@@ -189,8 +190,9 @@ def run_and_kill_big(binary, listing, target, source, name, fraction, hold_ms,
     reported = []
     for line in lines:
         if line.startswith('DONE '):
-            parts = line.split()
-            reported.append((int(parts[1]), parts[2] if len(parts) > 2 else ''))
+            parts = line.split(None, 2)
+            name = parts[2].rstrip('\n') if len(parts) > 2 else ''
+            reported.append((int(parts[1]), name))
     return reported, job_ok, staged_at_kill, seconds
 
 
@@ -220,24 +222,29 @@ def sync_path(path):
 
 
 def verify(source, target, names, reported):
-    """(a) name, (b) size, (c) contents for every reported file."""
+    """(a) name, (b) size, (c) contents for every file the job named.
+
+    The name comes from the job's own DONE line, not from its position in the
+    list: a job that fails an item still reports the ones it copied, and a
+    position would then point at the failed source.
+    """
     missing, truncated, different = [], [], []
     checked = 0
-    for index, _ in reported:
-        if index >= len(names):
-            missing.append('index %d beyond the list' % index)
+    for index, name in reported:
+        if not name:
+            missing.append('the DONE line at %d had no name' % index)
             continue
-        path = os.path.join(target, names[index])
-        origin = os.path.join(source, names[index])
+        path = os.path.join(target, name)
+        origin = os.path.join(source, name)
         checked += 1
         if not os.path.exists(path):
-            missing.append(names[index])
+            missing.append(name)
             continue
         if os.path.getsize(path) != os.path.getsize(origin):
-            truncated.append(names[index])
+            truncated.append(name)
             continue
         if digest(path) != digest(origin):
-            different.append(names[index])
+            different.append(name)
     return checked, missing, truncated, different
 
 
@@ -246,10 +253,10 @@ def sync_tree(target, names, reported):
     again: an unsynced name would only show up after this on a real power loss,
     but the filesystem call itself can also fail, which is worth knowing."""
     errors = []
-    for index, _ in reported:
-        if index >= len(names):
+    for index, name in reported:
+        if not name:
             continue
-        path = os.path.join(target, names[index])
+        path = os.path.join(target, name)
         if not os.path.exists(path):
             continue
         try:
@@ -259,7 +266,7 @@ def sync_tree(target, names, reported):
             finally:
                 os.close(descriptor)
         except OSError as problem:
-            errors.append('%s: %s' % (names[index], problem))
+            errors.append('%s: %s' % (name, problem))
     try:
         descriptor = os.open(target, os.O_RDONLY)
         try:

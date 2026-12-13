@@ -1,6 +1,49 @@
 # Listista TODO
 
-Last updated: 2026-12-12.
+Last updated: 2026-12-13.
+
+## The copy against the conditions users hit (13 December 2026)
+
+A run of the real copy job against the conditions the suite did not cover (a
+volume that fills up, a destination removed or made read-only mid-job, links,
+pipes, an unreadable and an empty source, newline and quote names, a 120-level
+tree, two jobs into one destination) found three reporting and durability
+defects. Each was reproduced against `main` before the fix:
+
+- `Result.itemsCopied` counted one copied file as two whenever the caller asked
+  for `itemDone`, and one per file inside a copied folder: a two-file copy
+  reported four and a folder of two reported three. It now counts each
+  completed source once, with or without callbacks; `itemDone` only reports
+  progress. Held by `copyCountsEachSourceOnce`.
+- A pipe called `itemDone` itself and the caller called it again, so one pipe
+  advanced the progress count twice. The caller reports it now, and the pipe
+  test asserts one completion.
+- A symlink or pipe name was published by rename but never added to the
+  `DirectorySyncBatch`, so the 32-name/100 ms bound did not cover those entries:
+  a job of links left every name unsynced until the end. Both now add their
+  name, and a symlink announces it before it is copied. Held by
+  `copySyncsNamesOfPipes`, which needs four folder syncs for 100 pipes.
+
+What was checked and matched the documented behaviour, with no code change: a
+real 1 MiB tmpfs that runs out of space mid-file fails the item, exits
+non-zero, removes the staged file and keeps an existing destination; so does a
+destination deleted mid-copy (64 MiB into a removed folder: one clean error, no
+crash) and one made read-only mid-job (300 of 2,000 copied, the rest failed, no
+staged litter, every visible file complete). An unreadable source fails without
+touching an existing destination. Empty files, newline, tab, quote and
+trailing-space names, and a 120-level tree copy exactly. Two processes into one
+destination end with every file complete, no staged files and the documented
+keep-both duplicates. New tests hold the unreadable source
+(`copyUnreadableSourceKeepsTheDestination`), the failed write
+(`copyWhenTheWriteFailsKeepsTheDestination`, a file-size limit stands in for a
+full disk), the awkward names (`copyKeepsAwkwardNames`) and the deep tree
+(`copyDeepTree`).
+
+Two limits are unchanged and are not defects in the copy: a hard link is
+copied as its own file (a move renames and keeps the link), and a sparse source
+is copied dense. A name that is not valid UTF-8 cannot be expressed through
+`FileOps::copyAllResult`; the window copies those through
+`startRawTransfer`/`RawName`, which is a separate route and not covered here.
 
 ## A copy's cost, measured and cut (12 December 2026)
 

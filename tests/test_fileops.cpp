@@ -4,6 +4,8 @@
 #include <QTemporaryDir>
 
 #ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #endif
@@ -51,6 +53,12 @@ private slots:
     void caseOnlyRenameKeepsOneFile();
     void copySyncsTheDestinationFolderWithinTheBound();
     void copySyncsAFolderWhoseNamesWaited();
+    void copyCountsEachSourceOnce();
+    void copySyncsNamesOfPipes();
+    void copyKeepsAwkwardNames();
+    void copyDeepTree();
+    void copyUnreadableSourceKeepsTheDestination();
+    void copyWhenTheWriteFailsKeepsTheDestination();
 };
 
 namespace {
@@ -771,10 +779,17 @@ void TestFileOps::copyRecreatesPipeWithoutOpeningIt()
     QCOMPARE(::mkfifo(QFile::encodeName(pipe).constData(), 0640), 0);
 
     // Reading the pipe would wait for a writer that never comes.
+    int done = 0;
+    FileOps::Progress progress;
+    progress.itemDone = [&done]() { ++done; };
     QString error;
     const FileOps::Result result
-        = FileOps::copyAllResult({source}, targetParent, false, &error, FileOps::Progress());
+        = FileOps::copyAllResult({source}, targetParent, false, &error, progress);
     QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 1);
+    // One completion for one pipe: the pipe branch and the caller each called
+    // itemDone, so a window advanced twice for a single entry.
+    QCOMPARE(done, 1);
 
     const QString copiedPipe = targetParent + QStringLiteral("/source/pipe");
     QVERIFY(QFileInfo(copiedPipe).exists());
@@ -1020,6 +1035,243 @@ void TestFileOps::copySyncsAFolderWhoseNamesWaited()
              qPrintable(QStringLiteral("%1 of %2 names were unsynced at once")
                             .arg(timing.maxUnsynced)
                             .arg(files)));
+}
+
+// `itemsCopied` is the number of sources that completed, and it must not depend
+// on whether the caller asked for progress callbacks. Counting inside itemDone
+// made one file report two, and a folder report one per file inside it, because
+// copyAllResult also counts a successful source.
+void TestFileOps::copyCountsEachSourceOnce()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    const QString folder = sourceDir + QStringLiteral("/folder");
+    QVERIFY(QDir().mkpath(folder));
+    const QString first = sourceDir + QStringLiteral("/a.txt");
+    const QString second = sourceDir + QStringLiteral("/b.txt");
+    writeFile(first, QByteArray("a"));
+    writeFile(second, QByteArray("b"));
+    writeFile(folder + QStringLiteral("/c.txt"), QByteArray("c"));
+    writeFile(folder + QStringLiteral("/d.txt"), QByteArray("d"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    int done = 0;
+    FileOps::Progress progress;
+    progress.itemDone = [&done]() { ++done; };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({first, second, folder}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    // The progress still reports every file, which is what the window shows.
+    QCOMPARE(done, 4);
+    // The result counts sources: two files and one folder, not seven.
+    QCOMPARE(result.itemsCopied, 3);
+    QCOMPARE(result.itemsTotal, 3);
+}
+
+// A pipe is published once, so it must be reported once. The pipe branch called
+// itemDone and the caller called it again, which advanced the progress bar and
+// the transferred count twice for one entry.
+void TestFileOps::copySyncsNamesOfPipes()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(sourceDir));
+    const int pipes = 100;
+    for (int i = 0; i < pipes; ++i) {
+        const QString path = sourceDir + QStringLiteral("/pipe_%1").arg(i);
+        QCOMPARE(::mkfifo(QFile::encodeName(path).constData(), 0640), 0);
+    }
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    FileOps::Progress progress;
+    FileOps::CopyTiming timing;
+    progress.timing = &timing;
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({sourceDir}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 1);
+
+    // A pipe's name is published by rename just like a file's, so it is under
+    // the same folder-sync bound. Without that it waited for the job's last
+    // flush, and a power loss could have taken every pipe name at once.
+    const int leastSyncs = (pipes + FileOps::kMaxUnsyncedNames - 1) / FileOps::kMaxUnsyncedNames;
+    QVERIFY2(timing.dirSyncs >= leastSyncs,
+             qPrintable(QStringLiteral("%1 folder syncs for %2 pipes, the bound needs %3")
+                            .arg(timing.dirSyncs)
+                            .arg(pipes)
+                            .arg(leastSyncs)));
+    QVERIFY2(timing.maxUnsynced >= 1 && timing.maxUnsynced <= FileOps::kMaxUnsyncedNames,
+             qPrintable(QStringLiteral("%1 unsynced names at once, the bound is %2")
+                            .arg(timing.maxUnsynced)
+                            .arg(FileOps::kMaxUnsyncedNames)));
+
+    const QString last = targetDir + QStringLiteral("/source/pipe_%1").arg(pipes - 1);
+    QVERIFY(QFileInfo(last).exists());
+    QVERIFY(!QFileInfo(last).isFile());
+#else
+    QSKIP("Pipes are not available on this platform");
+#endif
+}
+
+// A name is bytes between two separators. A newline, a quote, a tab and a
+// trailing space are all legal in it, and a copy must not mangle or skip them.
+void TestFileOps::copyKeepsAwkwardNames()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(sourceDir));
+    const QStringList names = {
+        QStringLiteral("new\nline.txt"),
+        QStringLiteral("quote\"name.txt"),
+        QStringLiteral("tab\tname.txt"),
+        QStringLiteral("trail .txt"),
+        QStringLiteral("empty.bin"),
+    };
+    QStringList sources;
+    for (const QString &name : names) {
+        const QString path = sourceDir + QLatin1Char('/') + name;
+        writeFile(path, name == QStringLiteral("empty.bin") ? QByteArray() : name.toUtf8());
+        sources.append(path);
+    }
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult(sources, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, names.size());
+    for (const QString &name : names) {
+        QFile copy(targetDir + QLatin1Char('/') + name);
+        QVERIFY2(copy.open(QIODevice::ReadOnly), qPrintable(name));
+        QCOMPARE(copy.readAll(), name == QStringLiteral("empty.bin") ? QByteArray()
+                                                                     : name.toUtf8());
+    }
+}
+
+// Recursive descent must survive a tree that is deeper than a windowpane, not
+// only the two or three levels the other cases build.
+void TestFileOps::copyDeepTree()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QString sourceDir = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(sourceDir));
+    const int depth = 120;
+    QString leafDir = sourceDir;
+    QString relative;
+    for (int i = 0; i < depth; ++i) {
+        relative += QStringLiteral("/d%1").arg(i);
+        leafDir = sourceDir + relative;
+        QVERIFY(QDir().mkpath(leafDir));
+    }
+    writeFile(leafDir + QStringLiteral("/leaf.txt"), QByteArray("leaf"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({sourceDir}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QFile copy(targetDir + QStringLiteral("/source") + relative + QStringLiteral("/leaf.txt"));
+    QVERIFY2(copy.open(QIODevice::ReadOnly), "the leaf of a deep tree did not arrive");
+    QCOMPARE(copy.readAll(), QByteArray("leaf"));
+}
+
+// An unreadable source is a failed item, and a destination that was already
+// there must keep every byte: a failed read must not truncate it.
+void TestFileOps::copyUnreadableSourceKeepsTheDestination()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/source.bin");
+    writeFile(source, QByteArray("secret"));
+    QVERIFY(QFile::setPermissions(source, QFileDevice::Permissions()));
+    QFile probe(source);
+    if (probe.open(QIODevice::ReadOnly)) {
+        probe.close();
+        QFile::setPermissions(source, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QSKIP("this user can read a file with no permission bits (root)");
+    }
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/source.bin");
+    writeFile(existing, QByteArray("precious"));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QFile::setPermissions(source, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+
+    QVERIFY2(!result.failed.isEmpty(), "an unreadable source must fail the item");
+    QVERIFY(!error.isEmpty());
+    QFile kept(existing);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("precious"));
+    // And no half-written sibling was left next to it.
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("source.bin")});
+#else
+    QSKIP("Permission bits are not a readable control on this platform");
+#endif
+}
+
+// A volume that runs out of space makes a write stop in the middle of a file,
+// which is the same branch as a file-size limit that refuses more bytes: the
+// write returns no count. The final name must not appear, the staged half must
+// not stay, and an existing destination must keep its bytes.
+void TestFileOps::copyWhenTheWriteFailsKeepsTheDestination()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/source.bin");
+    writeFile(source, QByteArray(4096, 'n'));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/source.bin");
+    writeFile(existing, QByteArray("precious"));
+
+    struct rlimit before = {};
+    if (::getrlimit(RLIMIT_FSIZE, &before) != 0)
+        QSKIP("this process has no file-size limit to make a write fail");
+    if (before.rlim_max != RLIM_INFINITY && before.rlim_max < 512)
+        QSKIP("this process may not lower its file-size limit");
+    ::signal(SIGXFSZ, SIG_IGN);
+    struct rlimit small = before;
+    small.rlim_cur = 512;
+    if (::setrlimit(RLIMIT_FSIZE, &small) != 0)
+        QSKIP("this process may not lower its file-size limit");
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    ::setrlimit(RLIMIT_FSIZE, &before);
+    if (result.failed.isEmpty() && error.isEmpty())
+        QSKIP("this filesystem accepted a write past the process limit");
+
+    QVERIFY2(!result.failed.isEmpty(), "a write that stops must fail the item");
+    QVERIFY(!error.isEmpty());
+    QFile kept(existing);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("precious"));
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("source.bin")});
+#else
+    QSKIP("A file-size limit is a Unix control");
+#endif
 }
 
 QTEST_MAIN(TestFileOps)

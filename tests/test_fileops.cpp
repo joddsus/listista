@@ -1129,13 +1129,17 @@ void TestFileOps::copyKeepsAwkwardNames()
     QVERIFY(tmp.isValid());
     const QString sourceDir = tmp.path() + QStringLiteral("/source");
     QVERIFY(QDir().mkpath(sourceDir));
-    const QStringList names = {
-        QStringLiteral("new\nline.txt"),
-        QStringLiteral("quote\"name.txt"),
-        QStringLiteral("tab\tname.txt"),
+    QStringList names = {
         QStringLiteral("trail .txt"),
         QStringLiteral("empty.bin"),
     };
+#ifndef Q_OS_WIN
+    // The Win32 name rules refuse control characters and a quote, so these
+    // three can exist only on a Unix volume; the copy must keep them there.
+    names.prepend(QStringLiteral("new\nline.txt"));
+    names.prepend(QStringLiteral("quote\"name.txt"));
+    names.prepend(QStringLiteral("tab\tname.txt"));
+#endif
     QStringList sources;
     for (const QString &name : names) {
         const QString path = sourceDir + QLatin1Char('/') + name;

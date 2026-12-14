@@ -1962,6 +1962,18 @@ void TestFileOps::copyIntoAFolderWithoutSearchPermissionKeepsTheDestination()
     writeFile(existing, QByteArray("precious"));
     QVERIFY(QFile::setPermissions(targetDir, QFileDevice::WriteOwner));
 
+    // Not every system refuses a name in a folder without search permission,
+    // and a user that can bypass the mode (root) sees no refusal at all. The
+    // case is only about the refusal, so ask the machine first.
+    QFile probe(targetDir + QStringLiteral("/probe"));
+    if (probe.open(QIODevice::WriteOnly)) {
+        probe.close();
+        QFile::remove(targetDir + QStringLiteral("/probe"));
+        QFile::setPermissions(targetDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                            | QFileDevice::ExeOwner);
+        QSKIP("this system lets a name be created in a folder without search permission");
+    }
+
     FileOps::Progress progress;
     progress.conflict = [](const QString &, const QString &) {
         return FileOps::ConflictReplace;

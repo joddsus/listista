@@ -2,7 +2,8 @@
 """Compare Listista's copy job with `cp -a` and `rsync -a`, and prove each copy.
 
     tools/bench_copy.py [--rounds 5] [--listista PATH] [--before PATH]
-                        [--hash-experiment] [--keep] [--write PATH]
+                        [--workloads small,flat] [--hash-experiment] [--keep]
+                        [--write PATH]
 
 Four workloads, each built once in a fresh temporary root on tmpfs and then
 copied into a new empty destination by every tool:
@@ -32,7 +33,7 @@ item is a file, a link or a pipe; folders are not counted.
 With --before, a copy_job built from an older commit runs too, on the same
 source tree in the same round. That is the honest before/after: the sandbox
 drifts by tens of percent between windows, so a number from another run is not
-a comparison.
+a comparison. With --workloads only the named workloads are built and timed.
 
 With --hash-experiment, two more Listista rows run in every round, through the
 same job whose only difference is what it does with the staged file after the
@@ -250,6 +251,8 @@ def main():
     parser.add_argument('--before', default=None,
                         help='a tests/copy_job built from an older commit: it runs on the '
                              'same tree in the same round, so the change is paired')
+    parser.add_argument('--workloads', default=None,
+                        help='comma-separated workload names to run (default: all)')
     parser.add_argument('--hash-experiment', action='store_true',
                         help='add Listista rows that skip the read-back hash, to price it')
     parser.add_argument('--keep', action='store_true', help='keep the trees')
@@ -267,10 +270,21 @@ def main():
     print('root: %s' % root)
     print('rounds: %d (one warm-up run before each tool)' % args.rounds)
 
+    workloads = WORKLOADS
+    if args.workloads:
+        wanted = [part.strip() for part in args.workloads.split(',') if part.strip()]
+        known = [entry[0] for entry in WORKLOADS]
+        unknown = [part for part in wanted if part not in known]
+        if unknown:
+            print('unknown workload(s): %s; known: %s'
+                  % (', '.join(unknown), ', '.join(known)), file=sys.stderr)
+            return 2
+        workloads = tuple(entry for entry in WORKLOADS if entry[0] in wanted)
+
     rows = []
     failures = []
     try:
-        for name, builder, per_entry in WORKLOADS:
+        for name, builder, per_entry in workloads:
             source, items = builder(root)
             entries = top_level(source)
             list_file = os.path.join(root, name + '-list.txt')
@@ -359,6 +373,22 @@ def main():
                 ours = results.get('Listista')
                 if ours and best:
                     print('  Listista is %.2fx the best reference' % (ours / best))
+                before = results.get('Listista before')
+                if ours and before:
+                    print('  %-19s %+6.0f ms  (%.2fx before)'
+                          % ('vs before', ours - before, ours / before))
+                    # Each round ran both builds on the same tree, so the
+                    # per-round difference is a paired sample: it shows whether
+                    # the change is bigger than the drift of the window.
+                    ours_samples = samples.get('Listista', [])
+                    before_samples = samples.get('Listista before', [])
+                    if len(ours_samples) == len(before_samples) and ours_samples:
+                        deltas = [here - earlier for here, earlier
+                                  in zip(ours_samples, before_samples)]
+                        quicker = sum(1 for delta in deltas if delta < 0)
+                        print('  %-19s %+6.0f ms  (paired median, %d of %d rounds quicker)'
+                              % ('paired difference', statistics.median(deltas),
+                                 quicker, len(deltas)))
                 # Negative means the variant finished sooner than the shipped run.
                 for extra in ('Listista once', 'Listista read-back'):
                     if ours and extra in results:

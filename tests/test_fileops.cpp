@@ -2496,8 +2496,9 @@ bool makeHardLink(const QString &existing, const QString &linkPath)
 #endif
 }
 
-// The filesystem's own answer for which file a name reaches.
-bool fileIdentity(const QString &path, quint64 *device, quint64 *inode)
+// The filesystem's own answer for which file a name reaches, and how many names
+// reach it.
+bool fileIdentity(const QString &path, quint64 *device, quint64 *inode, quint32 *links = nullptr)
 {
 #if defined(Q_OS_WIN)
     const QString native = QDir::toNativeSeparators(path);
@@ -2514,6 +2515,8 @@ bool fileIdentity(const QString &path, quint64 *device, quint64 *inode)
         return false;
     *device = quint64(info.dwVolumeSerialNumber);
     *inode = (quint64(info.nFileIndexHigh) << 32) | quint64(info.nFileIndexLow);
+    if (links)
+        *links = quint32(info.nNumberOfLinks);
     return true;
 #else
     struct stat info = {};
@@ -2521,6 +2524,8 @@ bool fileIdentity(const QString &path, quint64 *device, quint64 *inode)
         return false;
     *device = quint64(info.st_dev);
     *inode = quint64(info.st_ino);
+    if (links)
+        *links = quint32(info.st_nlink);
     return true;
 #endif
 }
@@ -2573,6 +2578,13 @@ void TestFileOps::copyKeepsHardLinkedFilesLinked()
                       source + QStringLiteral("/sub/three.txt")))
         QSKIP("this filesystem cannot make a hard link across folders");
     QCOMPARE(QFileInfo(source + QStringLiteral("/two.txt")).size(), payload.size());
+    // The premise of the case: the two source names really are one file.
+    quint64 sourceDevice = 0;
+    quint64 sourceInode = 0;
+    quint32 sourceLinks = 0;
+    QVERIFY(fileIdentity(source + QStringLiteral("/two.txt"), &sourceDevice, &sourceInode,
+                         &sourceLinks));
+    QVERIFY2(sourceLinks >= 2, "the source names must be one file with more than one name");
     // An independent file keeps the copy from passing by luck.
     writeFile(source + QStringLiteral("/other.txt"), QByteArray("other"));
 

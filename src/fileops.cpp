@@ -531,14 +531,41 @@ struct CopyJob
 };
 
 #if defined(Q_OS_WIN)
-// The identity of an open source file, when it has more than one name. The
-// handle the copy already has answers it, so no extra path call is needed.
+// What Windows knows about one file, from a handle to it.
+bool fileInformation(HANDLE handle, BY_HANDLE_FILE_INFORMATION *info)
+{
+    if (handle == INVALID_HANDLE_VALUE || handle == nullptr)
+        return false;
+    *info = BY_HANDLE_FILE_INFORMATION{};
+    return ::GetFileInformationByHandle(handle, info) != 0;
+}
+
+// The same answer from the name, for a handle that will not give it. This is
+// the call the tests use, so a file it can identify is identified here too.
+bool fileInformationOfPath(const QString &path, BY_HANDLE_FILE_INFORMATION *info)
+{
+    const QString native = WinPath::extended(path);
+    const HANDLE handle = ::CreateFileW(reinterpret_cast<const wchar_t *>(native.utf16()),
+                                        FILE_READ_ATTRIBUTES,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING,
+                                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                        nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    const bool ok = fileInformation(handle, info);
+    ::CloseHandle(handle);
+    return ok;
+}
+
+// The identity of the source file, when it has more than one name.
 bool sourceInodeOf(const QFile &file, SourceInode *identity)
 {
     BY_HANDLE_FILE_INFORMATION info = {};
-    const HANDLE handle = reinterpret_cast<HANDLE>(file.handle());
-    if (handle == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(handle, &info))
+    if (!fileInformation(reinterpret_cast<HANDLE>(file.handle()), &info)
+        && !fileInformationOfPath(file.fileName(), &info)) {
         return false;
+    }
     if (info.nNumberOfLinks < 2)
         return false;
     identity->device = quint64(info.dwVolumeSerialNumber);
@@ -546,12 +573,20 @@ bool sourceInodeOf(const QFile &file, SourceInode *identity)
     return true;
 }
 
+bool makeHardLinkOnce(const QString &existing, const QString &linkPath)
+{
+    return ::CreateHardLinkW(reinterpret_cast<const wchar_t *>(linkPath.utf16()),
+                             reinterpret_cast<const wchar_t *>(existing.utf16()), nullptr) != 0;
+}
+
 bool makeHardLink(const QString &existing, const QString &linkPath)
 {
-    const QString newName = WinPath::extended(linkPath);
-    const QString oldName = WinPath::extended(existing);
-    return ::CreateHardLinkW(reinterpret_cast<const wchar_t *>(newName.utf16()),
-                             reinterpret_cast<const wchar_t *>(oldName.utf16()), nullptr) != 0;
+    if (makeHardLinkOnce(WinPath::extended(existing), WinPath::extended(linkPath)))
+        return true;
+    // The long-path form reaches a name past MAX_PATH; the plain one is what
+    // some builds accept, so it is tried when the first call refuses.
+    return makeHardLinkOnce(QDir::toNativeSeparators(existing),
+                            QDir::toNativeSeparators(linkPath));
 }
 #else
 // Same answer from the descriptor the copy opened: one fstat, no path lookup.

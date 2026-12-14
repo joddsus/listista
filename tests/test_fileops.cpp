@@ -1781,7 +1781,8 @@ void TestFileOps::copyDeeplyNestedTreeKeepsEveryFile()
     QString deepest = source;
     for (int level = 0; level < 300; ++level)
         deepest += QStringLiteral("/d");
-    QVERIFY(QDir().mkpath(deepest));
+    if (!QDir().mkpath(deepest))
+        QSKIP("this platform cannot create a path this deep in the test folder");
     writeFile(deepest + QStringLiteral("/bottom.txt"), QByteArray("bottom"));
 
     const QString targetDir = tmp.path() + QStringLiteral("/dest");
@@ -2064,7 +2065,8 @@ void TestFileOps::copyVeryDeepTreeKeepsEveryFile()
     QString deepest = source;
     for (int level = 0; level < 1000; ++level)
         deepest += QStringLiteral("/d");
-    QVERIFY(QDir().mkpath(deepest));
+    if (!QDir().mkpath(deepest))
+        QSKIP("this platform cannot create a path this deep in the test folder");
     writeFile(deepest + QStringLiteral("/bottom.txt"), QByteArray("bottom"));
 
     const QString targetDir = tmp.path() + QStringLiteral("/dest");

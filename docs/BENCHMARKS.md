@@ -640,3 +640,74 @@ missing feature.
 - `ranger` could not be measured inside the harness in this window (no frame in
   three rounds); its 1,279-1,383 ms comes from the same folder shape driven
   directly.
+
+## Where the copy spent its time (14 December 2026)
+
+The 5,000-file copy was slower than `rsync -a` on `small` (a folder of 50
+folders) and `flat` (Select All: 5,000 separate sources). The per-file identity
+call added for hard links was already measured as noise (about 5 ms per 5,000
+files), so the cost was somewhere else. It was found by measurement, not by
+reading the code:
+
+- **A sampling profile.** `ITIMER_PROF` does not tick in this container
+  (gprof recorded 2 samples of a 2.7 s run), so a small `LD_PRELOAD` library
+  set `ITIMER_REAL` every 100 µs and recorded the interrupted program counter
+  from the signal context, then resolved it against `/proc/self/maps`. 4,000
+  samples over 20,000 files put the time in syscalls reached from
+  `copyFileData` (38%), `TransferPlan::problem` (12%), `copyAllResult` (10%),
+  `readMetadata` (8%), `AtomicFile::publish` (4%), the folder recursion (4%),
+  and the staging-name call (3%).
+- **The phase table** of `copy_job --timing`, medians of seven runs, said the
+  same in milliseconds: `meta-read` 84 ms, `plan` 88 ms, `read` 57 ms,
+  `open` 52 ms, `item-check` 49 ms, `meta-apply` 49 ms, `rename` 44 ms on
+  `flat`.
+- **A syscall micro-benchmark** (3,000 calls each) priced the primitives on this
+  machine: `lstat` 2.0 µs, `open`+`close` 4.6 µs, `open`+`read`+`close` 8.1 µs,
+  `rename` 3.4 µs, `fsync` 3.4 µs, `chmod` 1.7 µs, `llistxattr` 1.9 µs.
+
+The copy made about 22 syscalls per file, and about eight of them asked a
+question the job already had the answer to:
+
+| Asked twice or three times | Now |
+| --- | --- |
+| the destination name, once for "is it the source" and once for "is it taken" | one `lstat`, both answers |
+| the same destination name again inside the folder recursion | the answer is passed down |
+| the source file's own stat in `TransferPlan`, in the job loop and in the recursion | the job's own `QFileInfo` is passed down |
+| the staged file and the target folder on `publish`'s success path | asked only when the rename fails |
+| a failed inode lookup for every destination name of a fresh folder | skipped when no destination exists |
+| a UUID per staged file, and a `QDateTime` round trip per timestamp | a counter plus a per-process salt; raw nanoseconds from the stat the copy already makes |
+
+Two more costs came from the same profile: every file allocated a 256 KiB
+buffer even when it was 1 KiB (1.3 GB of memory traffic for 5 MB of data), and
+the hard-link identity used its own `fstat`. The identity now comes from the
+same `fstat` that also carries the file's times, so the metadata step keeps
+them as integers instead of converting two dates twice. The mode and the
+attributes now go in through the descriptor the copy already has (`fchmod`,
+`flistxattr`) instead of through the path.
+
+`tools/bench_copy.py --rounds 31 --workloads small,flat --before <build of
+138e2091>` on tmpfs, every copy checked byte for byte and link for link:
+
+| Workload | Tool | Median | Items/s | Paired difference | Rounds quicker |
+| --- | --- | ---: | ---: | ---: | --- |
+| small | Listista | 293 ms | 17,050 | −129 ms vs before | 31 of 31 |
+| small | Listista before | 430 ms | 11,635 | | |
+| small | `cp -a` | 387 ms | 12,910 | | |
+| small | `rsync -a` | 336 ms | 14,874 | | |
+| flat | Listista | 338 ms | 14,800 | −195 ms vs before | 31 of 31 |
+| flat | Listista before | 536 ms | 9,325 | | |
+| flat | `cp -a` | 431 ms | 11,608 | | |
+| flat | `rsync -a` | 292 ms | 17,133 | | |
+
+- `small`: Listista is 13% faster than `rsync -a` and 24% faster than `cp -a`.
+- `flat`: Listista is 16% behind `rsync -a` (46 ms of 338) and 22% faster than
+  `cp -a`. The remaining gap is the per-source bookkeeping that only this
+  workload pays, about 31 ms of `plan` for 5,000 separate sources, plus two Qt
+  opens per file. It is also the price of three guarantees `rsync -a` does not
+  give: every file is fsynced before its name is published, read back and
+  hashed against the bytes that were written, and its `user.` attributes are
+  copied.
+- Both workloads still open one hard-link `fstat` per file, and `small` still
+  walks the tree once to size the job (the total the progress bar starts from).
+
+This is a command-line measurement of `tests/copy_job`, not of the window.

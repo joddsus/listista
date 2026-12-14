@@ -188,6 +188,14 @@ qint64 treeBytes(const QString &path)
     return total;
 }
 
+// The source file's own times, taken from the stat the copy already makes to
+// learn its identity. -1 means the copy has no such stat.
+struct SourceTimes
+{
+    qint64 modifiedNs = -1;
+    qint64 accessedNs = -1;
+};
+
 // Metadata that a copy has to carry over. Only the portable "user." extended
 // attributes are copied; system and security namespaces belong to the system.
 struct FileMetadata
@@ -195,21 +203,34 @@ struct FileMetadata
     QFile::Permissions permissions;
     QDateTime modified;
     QDateTime accessed;
+    // The same two times as the source's own stat reports them, in nanoseconds
+    // since the epoch, when the copy already has that stat. Reading and
+    // applying a time through QDateTime converts it to and from the local zone
+    // twice per file, which a bulk copy of 5,000 files paid 80 times a second
+    // for. -1 means the copy has no stat and the dates above are used.
+    qint64 modifiedNs = -1;
+    qint64 accessedNs = -1;
     QVector<QPair<QByteArray, QByteArray>> xattrs;
 };
 
-QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
+// `descriptor` is the source of a copy, already open: asking the descriptor
+// costs less than asking the path, because the path does not have to be looked
+// up again for every file of a bulk job.
+QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path, int descriptor = -1)
 {
     QVector<QPair<QByteArray, QByteArray>> result;
 #if defined(LISTISTA_XATTR_LINUX)
     const QByteArray native = QFile::encodeName(path);
-    const ssize_t size = ::llistxattr(native.constData(), nullptr, 0);
+    const ssize_t size = descriptor >= 0 ? ::flistxattr(descriptor, nullptr, 0)
+                                         : ::llistxattr(native.constData(), nullptr, 0);
     if (size <= 0)
         return result;
 
     QByteArray names;
     names.resize(int(size));
-    const ssize_t read = ::llistxattr(native.constData(), names.data(), size_t(size));
+    const ssize_t read = descriptor >= 0
+        ? ::flistxattr(descriptor, names.data(), size_t(size))
+        : ::llistxattr(native.constData(), names.data(), size_t(size));
     if (read <= 0)
         return result;
 
@@ -220,14 +241,18 @@ QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
         if (!name.startsWith("user."))
             continue;
 
-        const ssize_t valueSize = ::lgetxattr(native.constData(), name.constData(), nullptr, 0);
+        const ssize_t valueSize = descriptor >= 0
+            ? ::fgetxattr(descriptor, name.constData(), nullptr, 0)
+            : ::lgetxattr(native.constData(), name.constData(), nullptr, 0);
         if (valueSize < 0)
             continue;
         QByteArray value;
         value.resize(int(valueSize));
         if (valueSize > 0) {
-            if (::lgetxattr(native.constData(), name.constData(), value.data(), size_t(valueSize))
-                != valueSize) {
+            const ssize_t got = descriptor >= 0
+                ? ::fgetxattr(descriptor, name.constData(), value.data(), size_t(valueSize))
+                : ::lgetxattr(native.constData(), name.constData(), value.data(), size_t(valueSize));
+            if (got != valueSize) {
                 continue;
             }
         }
@@ -288,14 +313,21 @@ QVector<QPair<QByteArray, QByteArray>> readUserXattrs(const QString &path)
 
 // `known` is the source info a copy already has: the same stat, so a bulk copy
 // of 5,000 files does not ask the filesystem about each one twice.
-FileMetadata readMetadata(const QString &path, const QFileInfo *known = nullptr)
+FileMetadata readMetadata(const QString &path, const QFileInfo *known = nullptr,
+                          int descriptor = -1, const SourceTimes *times = nullptr)
 {
     FileMetadata metadata;
     const QFileInfo info = known ? *known : QFileInfo(path);
     metadata.permissions = info.permissions();
-    metadata.modified = info.lastModified();
-    metadata.accessed = info.lastRead();
-    metadata.xattrs = readUserXattrs(path);
+    if (times && times->modifiedNs >= 0)
+        metadata.modifiedNs = times->modifiedNs;
+    else
+        metadata.modified = info.lastModified();
+    if (times && times->accessedNs >= 0)
+        metadata.accessedNs = times->accessedNs;
+    else
+        metadata.accessed = info.lastRead();
+    metadata.xattrs = readUserXattrs(path, descriptor);
     return metadata;
 }
 
@@ -340,6 +372,35 @@ void applyMetadata(const QString &path, const FileMetadata &metadata)
     QFile::setPermissions(path, metadata.permissions);
 }
 
+#if defined(Q_OS_UNIX)
+// QFile::setPermissions asks about the file by its path, which the filesystem
+// has to look up again. A staged copy is still open, so its mode can go in
+// through the descriptor it already has.
+mode_t modeFromPermissions(QFile::Permissions permissions)
+{
+    mode_t mode = 0;
+    if (permissions & QFile::ReadOwner)
+        mode |= S_IRUSR;
+    if (permissions & QFile::WriteOwner)
+        mode |= S_IWUSR;
+    if (permissions & QFile::ExeOwner)
+        mode |= S_IXUSR;
+    if (permissions & QFile::ReadGroup)
+        mode |= S_IRGRP;
+    if (permissions & QFile::WriteGroup)
+        mode |= S_IWGRP;
+    if (permissions & QFile::ExeGroup)
+        mode |= S_IXGRP;
+    if (permissions & QFile::ReadOther)
+        mode |= S_IROTH;
+    if (permissions & QFile::WriteOther)
+        mode |= S_IWOTH;
+    if (permissions & QFile::ExeOther)
+        mode |= S_IXOTH;
+    return mode;
+}
+#endif
+
 // The same, through the descriptor a copy still has open, so the staged file
 // is not opened and closed a second time only to carry its times over, and the
 // access and modification times go in one call instead of two.
@@ -348,8 +409,16 @@ void applyMetadataToDevice(QFile &device, const QString &path, const FileMetadat
     applyXattrs(path, metadata);
 #if defined(Q_OS_UNIX)
     const int descriptor = device.handle();
-    if (descriptor >= 0 && (metadata.modified.isValid() || metadata.accessed.isValid())) {
-        const auto toTimespec = [](const QDateTime &value, struct timespec *out) {
+    if (descriptor >= 0) {
+        bool anyTime = false;
+        const auto toTimespec = [&anyTime](qint64 ns, const QDateTime &value,
+                                           struct timespec *out) {
+            if (ns >= 0) {
+                out->tv_sec = time_t(ns / 1000000000LL);
+                out->tv_nsec = long(ns % 1000000000LL);
+                anyTime = true;
+                return;
+            }
             if (!value.isValid()) {
                 out->tv_sec = 0;
                 out->tv_nsec = UTIME_OMIT;
@@ -362,11 +431,15 @@ void applyMetadataToDevice(QFile &device, const QString &path, const FileMetadat
                 out->tv_sec -= 1;
                 out->tv_nsec += 1000000000;
             }
+            anyTime = true;
         };
         struct timespec times[2];
-        toTimespec(metadata.accessed, &times[0]);
-        toTimespec(metadata.modified, &times[1]);
-        ::futimens(descriptor, times);
+        toTimespec(metadata.accessedNs, metadata.accessed, &times[0]);
+        toTimespec(metadata.modifiedNs, metadata.modified, &times[1]);
+        if (anyTime)
+            ::futimens(descriptor, times);
+        ::fchmod(descriptor, modeFromPermissions(metadata.permissions));
+        return;
     }
 #else
     if (metadata.modified.isValid())
@@ -559,8 +632,11 @@ bool fileInformationOfPath(const QString &path, BY_HANDLE_FILE_INFORMATION *info
 }
 
 // The identity of the source file, when it has more than one name.
-bool sourceInodeOf(const QFile &file, SourceInode *identity)
+bool sourceInodeOf(const QFile &file, SourceInode *identity, SourceTimes *times = nullptr)
 {
+    // Windows reports the times through the file information below; the copy
+    // reads them from QFileInfo there.
+    Q_UNUSED(times)
     BY_HANDLE_FILE_INFORMATION info = {};
     if (!fileInformation(reinterpret_cast<HANDLE>(file.handle()), &info)
         && !fileInformationOfPath(file.fileName(), &info)) {
@@ -590,11 +666,21 @@ bool makeHardLink(const QString &existing, const QString &linkPath)
 }
 #else
 // Same answer from the descriptor the copy opened: one fstat, no path lookup.
-bool sourceInodeOf(const QFile &file, SourceInode *identity)
+// The same stat also carries the file's times, so the metadata step does not
+// have to ask for them again.
+bool sourceInodeOf(const QFile &file, SourceInode *identity, SourceTimes *times = nullptr)
 {
     struct ::stat info = {};
     const int descriptor = file.handle();
-    if (descriptor < 0 || ::fstat(descriptor, &info) != 0 || info.st_nlink < 2)
+    if (descriptor < 0 || ::fstat(descriptor, &info) != 0)
+        return false;
+    if (times) {
+        times->modifiedNs
+            = qint64(info.st_mtim.tv_sec) * 1000000000LL + qint64(info.st_mtim.tv_nsec);
+        times->accessedNs
+            = qint64(info.st_atim.tv_sec) * 1000000000LL + qint64(info.st_atim.tv_nsec);
+    }
+    if (info.st_nlink < 2)
         return false;
     identity->device = quint64(info.st_dev);
     identity->inode = quint64(info.st_ino);
@@ -878,7 +964,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     // and then the full copy below gives the second name the same bytes in a
     // file of its own.
     SourceInode identity;
-    const bool linkable = job && regularFileKnown && sourceInodeOf(in, &identity);
+    SourceTimes sourceTimes;
+    const bool linkable = job && regularFileKnown && sourceInodeOf(in, &identity, &sourceTimes);
     if (linkable) {
         const QString first = job->hardLinks.value(identity);
         if (!first.isEmpty()) {
@@ -935,16 +1022,21 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         }
     }
 
-    QByteArray buffer;
-    buffer.resize(int(kCopyChunk));
-    bool ok = true;
-    qint64 written = 0;
-
     // The size the caller already stat'ed bounds the copy, so the last read
     // reaches the end instead of being followed by another read that can only
     // return zero. A source that ends early changed under the copy: that is
     // reported instead of publishing a short file whose digest matches itself.
     const qint64 expected = knownSource ? knownSource->size() : -1;
+
+    QByteArray buffer;
+    // The buffer is the size of the file when that is known: a 5,000-file copy
+    // of 1 KiB files allocated, touched and freed 256 KiB for every one of
+    // them, which is 1.3 GB of memory traffic for 5 MB of data. A small floor
+    // keeps the allocation out of the noise for tiny files.
+    const qint64 wanted = expected >= 0 ? qMax<qint64>(expected, 4096) : kCopyChunk;
+    buffer.resize(int(qMin<qint64>(wanted, kCopyChunk)));
+    bool ok = true;
+    qint64 written = 0;
 
     // A large file's read-back runs on a second core as the bytes are written;
     // see ReadbackOnSecondCore. The mode still decides whether that read also
@@ -1133,7 +1225,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         FileMetadata metadata;
         {
             TimedPhase phase(timing ? &timing->metaReadNs : nullptr);
-            metadata = readMetadata(source, regularFileKnown ? knownSource : nullptr);
+            metadata = readMetadata(source, regularFileKnown ? knownSource : nullptr,
+                                    in.handle(), &sourceTimes);
         }
         // Through the descriptor that is still open: reopening the staged file
         // by name only to set its times cost an open and a close per file.
@@ -1282,7 +1375,9 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
                                         const FileOps::Progress &progress, bool conflictResolved,
                                         CopyJob *job = nullptr,
                                         const QString &canonicalSource = QString(),
-                                        const QString &canonicalTarget = QString())
+                                        const QString &canonicalTarget = QString(),
+                                        const QFileInfo *knownSource = nullptr,
+                                        int targetExists = -1)
 {
     DirectorySyncBatch *dirSync = job ? &job->dirSync : nullptr;
     QString destination = target;
@@ -1290,7 +1385,11 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
     if (cancelledNow(progress))
         return FileOps::CopyAborted;
 
-    const QFileInfo info(source);
+    // The caller may already hold this source's information: the bulk job stats
+    // every item before it starts, and a folder's children come from the folder
+    // listing that stat'ed them. Asking the filesystem again for the same file
+    // was one syscall of the twenty a copied file costs.
+    const QFileInfo info = knownSource ? *knownSource : QFileInfo(source);
     // The canonical paths of this folder, when it is one. The caller passes
     // them for a child of a folder it copied: its source is a real directory of
     // a canonical parent, and a destination folder the copy just created is too.
@@ -1315,7 +1414,10 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
         TimedPhase phase(progress.timing ? &progress.timing->itemCheckNs : nullptr);
         // The cheap question first: a fresh destination name needs no identity
         // check, and the identity check is what resolves symlinked parents.
-        replacingAnotherEntry = entryExists(target) && !TransferPlan::samePath(source, target);
+        // A caller that has just asked this itself passes the answer in, so the
+        // filesystem is not asked twice for one file.
+        const bool targetPresent = targetExists >= 0 ? targetExists != 0 : entryExists(target);
+        replacingAnotherEntry = targetPresent && !TransferPlan::samePath(source, target);
     }
     if (!conflictResolved && replacingAnotherEntry && progress.conflict) {
         const int action = progress.conflict(source, target);
@@ -1405,7 +1507,8 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
                 childIsFolder ? sourcePath + QLatin1Char('/') + child.fileName() : QString(),
                 childIsFolder ? (created ? targetPath + QLatin1Char('/') + child.fileName()
                                          : canonicalLocalPath(childPath))
-                              : QString());
+                              : QString(),
+                &child, created ? 0 : -1);
             if (status == FileOps::CopyFailed) {
                 aggregate = FileOps::CopyFailed;
                 break;
@@ -1680,13 +1783,16 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         // symlink-aware comparison, which resolves both paths, only runs when
         // the name is taken; a job with 5,000 selected files paid it 5,000
         // times for nothing.
-        bool ontoItself = false;
+        // One question to the filesystem answers both "is the name taken" and
+        // "is it the source itself": a name that is not there cannot be the
+        // source. Every item used to ask twice.
+        bool destinationPresent = false;
         {
             TimedPhase phase(wrapped.timing ? &wrapped.timing->itemCheckNs : nullptr);
-            const QFileInfo destinationInfo(destination);
-            ontoItself = (destinationInfo.exists() || destinationInfo.isSymLink())
-                && TransferPlan::samePath(source, destination);
+            destinationPresent = entryExists(destination);
         }
+        const bool ontoItself = destinationPresent
+            && TransferPlan::samePath(source, destination);
         if (ontoItself) {
             if (wrapped.planned) {
                 FileOps::PlanItem item;
@@ -1703,13 +1809,8 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
 
         const bool intoItself = info.isDir() && !info.isSymLink()
             && copiesIntoSource(source, targetDir);
-        bool destinationExisted = false;
-        {
-            TimedPhase phase(wrapped.timing ? &wrapped.timing->itemCheckNs : nullptr);
-            destinationExisted = QFileInfo::exists(destination)
-                || QFileInfo(destination).isSymLink()
-                || (wrapped.planned && plannedPaths.contains(destination));
-        }
+        bool destinationExisted = destinationPresent
+            || (wrapped.planned && plannedPaths.contains(destination));
         bool skip = false;
         bool keptBoth = false;
 
@@ -1798,9 +1899,14 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         if (!finalName.isEmpty())
             destinationNames.add(finalName);
 
+        // The destination was just checked, and the source's information is in
+        // hand: the copy below starts from those answers instead of asking the
+        // filesystem for them a second time.
         const FileOps::CopyStatus status
             = moveFiles ? moveLocalEntry(source, destination, destinationExisted, error, wrapped)
-                        : copyRecursivelyImpl(source, destination, error, wrapped, true, &job);
+                        : copyRecursivelyImpl(source, destination, error, wrapped, true, &job,
+                                              QString(), QString(), &info,
+                                              destinationExisted ? 1 : 0);
 
         if (status == FileOps::CopyOk) {
             ++result.itemsCopied;

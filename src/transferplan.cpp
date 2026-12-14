@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QObject>
+#include <QVector>
 
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
@@ -26,6 +27,20 @@ bool inodeKey(const QString &path, QString *key)
     Q_UNUSED(path)
     Q_UNUSED(key)
     return false;
+#endif
+}
+
+// One lstat answers "is this name taken" for any entry, including a dangling
+// link that exists() reports as missing. Qt asks the filesystem twice for a
+// name that is not there, which is the answer for every item of a copy into a
+// fresh folder.
+bool entryExists(const QString &path)
+{
+#ifdef Q_OS_UNIX
+    struct ::stat info;
+    return ::lstat(QFile::encodeName(path).constData(), &info) == 0;
+#else
+    return QFileInfo::exists(path) || QFileInfo(path).isSymLink();
 #endif
 }
 
@@ -131,26 +146,31 @@ QString destinationFor(const QString &source, const QString &targetDir)
     return QDir(targetDir).filePath(name);
 }
 
-QString problem(const QString &source, const QString &targetDir, bool moveFiles,
-                bool ignoreSelfCopy)
+namespace {
+
+// The checks for one source. The destination name and whether it is taken are
+// passed in, so a bulk job asks the filesystem once per item instead of once
+// for every question it has about that item.
+QString problemFor(const QString &source, const QString &target, bool targetExists,
+                   const QString &targetDir, bool moveFiles, bool ignoreSelfCopy)
 {
-    const QFileInfo info(source);
-    const QString target = destinationFor(source, targetDir);
-    if (target.isEmpty()) {
+    if (target.isEmpty())
         return QObject::tr("%1 has no usable name.").arg(source);
-    }
 
     // Moving a file onto itself is a no-op, not a copy followed by a delete of
     // the file that was just published. A destination name that is not there
     // cannot be the source, so the symlink-aware comparison, which resolves
     // both paths, only runs when the name is taken. For a job with a thousand
     // selected files that comparison was most of the validation.
-    const QFileInfo targetInfo(target);
-    if ((targetInfo.exists() || targetInfo.isSymLink()) && samePath(source, target))
+    if (targetExists && samePath(source, target))
         return QString();
 
-    if (!ignoreSelfCopy && info.isDir() && !info.isSymLink()) {
-        if (isInside(targetDir, source)) {
+    // The question only matters for a folder, and a destination folder that is
+    // not inside the source cannot be the source's own subfolder. The string
+    // test comes first so the ordinary file is never stat'ed for this.
+    if (!ignoreSelfCopy && isInside(targetDir, source)) {
+        const QFileInfo info(source);
+        if (info.isDir() && !info.isSymLink()) {
             return moveFiles
                 ? QObject::tr("Cannot move the folder \"%1\" into itself.").arg(info.fileName())
                 : QObject::tr("Cannot copy the folder \"%1\" into itself.").arg(info.fileName());
@@ -160,21 +180,39 @@ QString problem(const QString &source, const QString &targetDir, bool moveFiles,
     return QString();
 }
 
+} // namespace
+
+QString problem(const QString &source, const QString &targetDir, bool moveFiles,
+                bool ignoreSelfCopy)
+{
+    const QString target = destinationFor(source, targetDir);
+    const bool targetExists = !target.isEmpty() && entryExists(target);
+    return problemFor(source, target, targetExists, targetDir, moveFiles, ignoreSelfCopy);
+}
+
 QStringList validate(const QStringList &sources, const QString &targetDir, bool moveFiles,
                      bool ignoreSelfCopy)
 {
     QStringList problems;
     QHash<QString, QString> destinations;
     QStringList targets;
+    QVector<bool> targetTaken;
+    bool anyTargetExists = false;
 
     for (const QString &source : sources) {
-        const QString issue = problem(source, targetDir, moveFiles, ignoreSelfCopy);
+        const QString name = QFileInfo(source).fileName();
+        const QString target = name.isEmpty() ? QString() : QDir(targetDir).filePath(name);
+        // One stat of the destination name answers both "is it already there"
+        // and "is it the source itself". A job of 5,000 files used to ask the
+        // filesystem twice per item for the same answer.
+        const bool targetExists = !target.isEmpty() && entryExists(target);
+        const QString issue = problemFor(source, target, targetExists, targetDir, moveFiles,
+                                          ignoreSelfCopy);
         if (!issue.isEmpty()) {
             problems.append(issue);
             continue;
         }
 
-        const QString target = destinationFor(source, targetDir);
         if (target.isEmpty())
             continue;
 
@@ -188,6 +226,8 @@ QStringList validate(const QStringList &sources, const QString &targetDir, bool 
         }
         destinations.insert(key, source);
         targets.append(target);
+        targetTaken.append(targetExists);
+        anyTargetExists = anyTargetExists || targetExists;
     }
 
     if (!problems.isEmpty())
@@ -202,6 +242,15 @@ QStringList validate(const QStringList &sources, const QString &targetDir, bool 
     // indexed by their normalised spelling once instead; a real match is still
     // confirmed with the same full comparison, and the index usually has no
     // match at all.
+    //
+    // A destination name that is not taken cannot be one of the selected files
+    // either, and nothing can be identified by an inode that does not exist, so
+    // the whole pass below is skipped for a copy into a fresh folder: it used
+    // to spell and hash every path of the job twice for an answer that could
+    // not be anything but "no".
+    if (!anyTargetExists)
+        return problems;
+
     QHash<QString, QStringList> sourcesByPath;
     for (const QString &source : sources) {
         const QString key = normalised(source);
@@ -222,13 +271,17 @@ QStringList validate(const QStringList &sources, const QString &targetDir, bool 
         }
     }
 
-    for (const QString &target : targets) {
+    for (int index = 0; index < targets.size(); ++index) {
+        const QString &target = targets.at(index);
         const QString targetKey = normalised(target);
         if (targetKey.isEmpty())
             continue;
         QStringList candidates = sourcesByPath.value(targetKey);
         QString targetInode;
-        if (inodeKey(target, &targetInode)) {
+        bool knownByInode = false;
+        if (targetTaken.at(index))
+            knownByInode = inodeKey(target, &targetInode);
+        if (knownByInode) {
             candidates += sourcesByPath.value(QStringLiteral("inode:") + targetInode);
         }
 #ifndef Q_OS_UNIX

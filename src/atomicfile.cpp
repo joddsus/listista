@@ -6,6 +6,8 @@
 #include <QObject>
 #include <QUuid>
 
+#include <atomic>
+
 #ifdef Q_OS_UNIX
 #include <limits.h>
 #include <unistd.h>
@@ -16,6 +18,17 @@
 #endif
 
 namespace {
+
+// A name of its own for every staged sibling. One random draw per process
+// identifies the run, and a counter tells the siblings of that run apart, so
+// two calls never return the same name without a random draw and a string
+// rewrite in every file of a bulk copy.
+QString stagingSuffix()
+{
+    static const QString salt = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    static std::atomic<quint64> counter{0};
+    return salt + QLatin1Char('-') + QString::number(counter.fetch_add(1, std::memory_order_relaxed) + 1);
+}
 
 // How many bytes a staged sibling's name may have next to `target`. The path
 // limit, not the name limit, is what a deep destination runs out of: the folder
@@ -87,8 +100,7 @@ bool syncDirectory(const QString &path, QString *error)
 QString stagingPath(const QString &target, const QString &tag)
 {
     const QString dir = QFileInfo(target).absolutePath();
-    const QString random = QUuid::createUuid().toString(QUuid::WithoutBraces)
-                               .remove(QLatin1Char('-'));
+    const QString random = stagingSuffix();
     QString name = QStringLiteral(".listista-%1-%2").arg(tag, random);
     const int room = stagingNameRoom(target);
     if (name.size() > room) {
@@ -104,20 +116,16 @@ QString stagingPath(const QString &target, const QString &tag)
 bool publish(const QString &staged, const QString &target, QString *error, bool alreadyFlushed,
              bool syncFolder)
 {
-    if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink())
-        return fail(staged, QObject::tr("The staged copy of %1 is missing").arg(target), error);
-
-    if (QFileInfo(target).isDir() && !QFileInfo(target).isSymLink())
-        return fail(staged,
-                    QObject::tr("%1 is a folder and cannot be replaced by a file").arg(target),
-                    error);
-
+#ifdef Q_OS_UNIX
+    // On Unix the whole publish is one rename, and the two questions above are
+    // asked only when it fails: a bulk copy of 5,000 files paid two extra stats
+    // per file for answers it needed only if something went wrong.
+    //
     // Flush the staged file to disk before it becomes visible under the real
     // name, so a crash right after the rename cannot leave an empty file. A
     // caller that flushed it while it was still open says so, and this pass is
     // skipped: reopening the file just to sync it doubled the file handles a
     // bulk copy needed.
-#ifdef Q_OS_UNIX
     if (!alreadyFlushed) {
         QFile stagedFile(staged);
         if (stagedFile.open(QIODevice::ReadOnly)) {
@@ -127,14 +135,30 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
             stagedFile.close();
         }
     }
-    if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) != 0)
-        return fail(staged, QObject::tr("Could not replace %1").arg(target), error);
-    // Make the directory entry itself durable where the platform allows it.
-    // A bulk copy leaves this to the whole job and syncs each folder once.
-    if (syncFolder)
-        syncDirectory(QFileInfo(target).absolutePath());
-    return true;
-#elif defined(Q_OS_WIN)
+    if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) == 0) {
+        // Make the directory entry itself durable where the platform allows it.
+        // A bulk copy leaves this to the whole job and syncs each folder once.
+        if (syncFolder)
+            syncDirectory(QFileInfo(target).absolutePath());
+        return true;
+    }
+    if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink())
+        return fail(staged, QObject::tr("The staged copy of %1 is missing").arg(target), error);
+    if (QFileInfo(target).isDir() && !QFileInfo(target).isSymLink())
+        return fail(staged,
+                    QObject::tr("%1 is a folder and cannot be replaced by a file").arg(target),
+                    error);
+    return fail(staged, QObject::tr("Could not replace %1").arg(target), error);
+#else
+    if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink())
+        return fail(staged, QObject::tr("The staged copy of %1 is missing").arg(target), error);
+
+    if (QFileInfo(target).isDir() && !QFileInfo(target).isSymLink())
+        return fail(staged,
+                    QObject::tr("%1 is a folder and cannot be replaced by a file").arg(target),
+                    error);
+#endif
+#ifdef Q_OS_WIN
     // The move itself is written through by the system call below.
     Q_UNUSED(syncFolder)
     // MoveFileExW reads only the extended-length form past MAX_PATH (it fails

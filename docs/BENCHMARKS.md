@@ -221,8 +221,8 @@ What the table says:
   170 ms, readback 216 ms (reading and hashing again), and under 1 ms for
   everything else. Hashing is about 290 ms of the 778 ms: it is what the
   verification promises. Removing the second hash is a product decision, not a
-  fix; its price was then measured, and it is 226–246 ms of the copy (see the
-  end of this section).
+  fix; its price was then measured (226–246 ms), and moving it to a second core
+  returned 133–137 ms without dropping it. Both are at the end of this section.
 - **The deep tree is 1.6× `cp` after the fix, down from 3.1×.** `cp` walks 120
   folders with no per-level path resolution; Listista was resolving the source
   and destination path for every folder.
@@ -291,9 +291,71 @@ What this decides:
   decision. This measurement does not change the code: the shipped path still
   hashes twice, and `tools/crashcopy.py` still passes.
 
-A third option, hashing the read-back on a second core, would take the read and
-its hash off the job's thread and buy nearly all of the 200 ms, at the cost of a
-worker and a queue in the hot loop; it was not done.
+### Hashing the read-back on a second core, built and measured
+
+The third option is now the shipped path for a file of 4 MiB or more. The copy
+queues each 256 KiB chunk to a worker thread as it writes it, and the worker
+reads that chunk back and hashes it while the copy writes the next one. The
+copy joins the worker at the end of the file, before the fsync. Both hashes are
+still taken and still compared, and the name is still published only on a
+match; because the read-back now runs behind the write instead of after it, the
+copy stops paying for it. Small files keep the inline read-back: on a 1 KiB
+file the hand-over costs more than the read it removes, and that path is already
+faster than `cp` and `rsync`.
+
+| One 256 MiB file, median of a round | window 1 (5 rounds) | window 2 (7 rounds) |
+| --- | ---: | ---: |
+| Listista, read-back after the write (`b8fbf0c9`) | 447 ms | 489 ms |
+| Listista, read-back on a second core | **310 ms** | **356 ms** |
+| Listista, hashed once, no read-back | 281 ms | 324 ms |
+| Listista, read-back without the hash | 305 ms | 338 ms |
+| `cp -a`, same rounds | 127 ms | 136 ms |
+
+The change returns **137 ms (31%)** in the first window and **133 ms (27%)** in
+the second. The job's own timer says where it went: `PHASE readback` is **0.1
+ms** for the shipped row, and that is the join, not the check — the read and its
+hash ran behind `write` (105 ms) and the write-time `hash` (154 ms) and never
+appear in the copy's thread. In the earlier window the same phase measured the
+inline read-back at 218–235 ms.
+
+The check is the same check, not a weaker one. Every byte written is queued,
+read back through a second handle, hashed in the order it was written and
+compared with the digest of the bytes the copy read from the source. A read
+that comes short fails the item, and the file is still fsynced before its name
+is published. Every row above passed the byte-for-byte compare of the whole
+tree, and the new case `copyVerifiesALargeFileOnASecondCore` in
+`tests/test_fileops.cpp` copies a file just above the threshold and compares all
+its bytes. The read-back is also closed before the rename, because Windows will
+not replace a file another handle has open.
+
+`tools/crashcopy.py` with `tests/copy_job --files 5000` still passes on this
+build: every file the job reported complete was exact after the kills at 10%,
+50% and 90% and after `JOB-OK`, and the 64 MiB name was absent in all three
+kills inside its write. The whole suite (73 tests) passes.
+
+The cost is one worker thread per thread that copies, one queue entry per
+256 KiB, one extra open of the staged file per large file, and a hand-over per
+file over the threshold. Files below it do not enter the path: the 5,000 ×
+1 KiB rows were 400 vs 400 ms in the first window and 452 vs 425 ms in the
+second, in a window where the unchanged references moved the same way (`cp -a`
+386 → 429 ms for the same tree), so the sign is this host's noise.
+
+What is left of the gap is no longer the second hash. The row is now read 40 ms,
+write 128 ms and write-time SHA-256 174 ms; `cp -a` does only the write. Moving
+that first hash to a core of its own is a different change, and it would face
+the same queue.
+
+```sh
+# the shipped path against the copy before this change, same tree, same round
+git worktree add /tmp/before b8fbf0c9
+cmake -S /tmp/before -B /tmp/before-build -DLISTISTA_BUILD_TESTS=ON \
+    -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/before-build --target copy_job --parallel 4
+cmake --build build --target copy_job
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench_copy.py --rounds 5 \
+    --listista build/tests/copy_job --before /tmp/before-build/tests/copy_job \
+    --hash-experiment
+```
 
 ## Where a copy's time goes
 
@@ -365,9 +427,10 @@ The two hashing passes are 134 ms of the 197 ms, and the work a copy does
 besides verification is about 63 ms, which is **no more than `cp -a`'s 63 ms**
 in the same window. The remaining difference from `cp` is the digest check
 itself: SHA-256 of the file once as it is written and once as it is read back.
-That is irreducible here without dropping the guarantee, short of hashing on a
-second core, which would buy about 30 ms on a 64 MiB file at the cost of a
-worker, a queue and a cancellation path through the hot loop. It was not done.
+That table was measured before the read-back moved to a second core; from a file
+size of 4 MiB the second pass now runs behind the write, which took 133–137 ms
+back from the 256 MiB row (see the measurement above). The first pass, over the
+bytes as they are written, is still on the copy's thread.
 
 ### What was changed, and what each change was worth
 

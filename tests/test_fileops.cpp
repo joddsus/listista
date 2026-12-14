@@ -50,6 +50,7 @@ private slots:
     void copyMissingSourceReportsFailure();
     void copyIntoUnwritableTargetReportsFailure();
     void copyKeepsUnicodeName();
+    void copyVerifiesALargeFileOnASecondCore();
     void caseOnlyRenameKeepsOneFile();
     void copySyncsTheDestinationFolderWithinTheBound();
     void copySyncsAFolderWhoseNamesWaited();
@@ -945,6 +946,37 @@ void TestFileOps::copyKeepsUnicodeName()
     QFile copy(targetDir + QLatin1Char('/') + name);
     QVERIFY2(copy.open(QIODevice::ReadOnly), "the copy must keep the name byte for byte");
     QCOMPARE(copy.readAll(), QByteArray("unicode"));
+}
+
+// A file above FileOps::kReadbackOnSecondCoreBytes is read back and hashed on
+// a second core while the copy still writes it. That path must be the same
+// check: the file arrives whole or it is not published at all. A wrong digest
+// on the worker would fail this copy, because only a match is published.
+void TestFileOps::copyVerifiesALargeFileOnASecondCore()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString source = tmp.path() + QStringLiteral("/large.bin");
+
+    QByteArray payload;
+    payload.resize(int(FileOps::kReadbackOnSecondCoreBytes) + 1024 * 1024);
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char((i * 31 + (i >> 9)) & 0xff);
+    QFile file(source);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(payload), qint64(payload.size()));
+    file.close();
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QFile copy(targetDir + QStringLiteral("/large.bin"));
+    QVERIFY(copy.open(QIODevice::ReadOnly));
+    QCOMPARE(copy.readAll(), payload);
 }
 
 // The destination folder is synced while the job runs, not only when it ends,

@@ -93,7 +93,10 @@ struct CopyTiming
     qint64 hashNs = 0;      // SHA-256 of the bytes as they are written
     qint64 flushNs = 0;
     qint64 fileSyncNs = 0;  // fsync of the staged file
-    qint64 verifyNs = 0;    // read the staged file back and hash it
+    // Time the copy spends waiting for the read-back. A large file's read-back
+    // runs on a second core while the bytes are still being written, so this is
+    // the part that was not hidden, not the whole read and hash.
+    qint64 verifyNs = 0;
     qint64 metaReadNs = 0;
     qint64 metaApplyNs = 0;
     qint64 publishNs = 0;   // rename the staged file over the target
@@ -103,13 +106,19 @@ struct CopyTiming
     int files = 0;          // files this timing covers
 };
 
+// From this size on, the read-back check of a copy runs on a second core while
+// the copy still writes the file (see `ReadbackOnSecondCore` in fileops.cpp).
+// Below it the read is shorter than handing it to another core, and a bulk copy
+// of small files must not pay a hand-over for every file.
+constexpr qint64 kReadbackOnSecondCoreBytes = 4 * 1024 * 1024;
+
 // What a copy does with the staged file after writing and syncing it. The
 // shipped path is ReadBackAndHash: the bytes are hashed as they are written,
 // the staged file is read back, hashed again and compared, and only a match is
-// published. That is the verification docs/DURABILITY.md promises, and nothing
-// in the application sets any other value. The other two exist only so a
-// measurement can price the second hash instead of guessing it: the 256 MiB
-// row of docs/BENCHMARKS.md spends most of its gap to `cp` there.
+// published. That is the verification the copy promises, and nothing in the
+// application sets any other value. The other two exist only so a measurement
+// can price the second hash instead of guessing it: the 256 MiB row of
+// docs/BENCHMARKS.md spends most of its gap to `cp` there.
 enum class Readback {
     ReadBackAndHash, // shipped: write-hash, read back, hash again, compare
     ReadBackOnly,    // read the staged file back, without the second hash

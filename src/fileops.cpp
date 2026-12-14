@@ -17,11 +17,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QMutex>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QThread>
 #include <QUrl>
+#include <QWaitCondition>
 
 #if defined(Q_OS_UNIX)
 #include <sys/stat.h>
@@ -501,6 +503,198 @@ private:
     FileOps::CopyTiming *m_timing;
 };
 
+// The read-back hashes of one large file, on a second core.
+//
+// A 256 MiB copy spends about 310 ms writing the staged file and another 220 ms
+// reading it back and hashing it, and the two touch different bytes: a chunk
+// that has been written can be read back while the copy writes the next one.
+// So the copy queues each chunk here as it writes it, and joins the worker
+// before the fsync instead of reading the whole file back afterwards. The
+// hashes are unchanged: the write-time digest covers the bytes written, this
+// one covers the bytes a reader gets back, and the file is published only when
+// they match. The read is the same one the inline path does, through a second
+// handle the worker opens itself, so the copy's descriptor never moves between
+// threads.
+//
+// Small files keep the inline read-back: a wake-up and a wait per 1 KiB file
+// costs more than the read it removes, and that path is already faster than cp.
+class ReadbackOnSecondCore : public QThread
+{
+public:
+    ReadbackOnSecondCore()
+    {
+        m_buffer.resize(int(kCopyChunk));
+        start();
+    }
+
+    ~ReadbackOnSecondCore() override
+    {
+        {
+            QMutexLocker locker(&m_mutex);
+            m_stop = true;
+            m_work.wakeAll();
+        }
+        wait();
+    }
+
+    // Starts one file. `hash` is false only for the benchmark's read-without-
+    // hash mode, which then differs from the shipped check by the hash alone.
+    void beginFile(const QString &path, bool hash)
+    {
+        QMutexLocker locker(&m_mutex);
+        m_queue.clear();
+        m_pending = 0;
+        m_path = path;
+        m_hash = hash;
+        m_readOk = true;
+        m_digest.clear();
+        m_hashObject.reset();
+    }
+
+    // One chunk the copy has finished writing, in the order it was written.
+    void queueChunk(qint64 offset, qint64 length)
+    {
+        QMutexLocker locker(&m_mutex);
+        if (!m_readOk)
+            return;
+        m_queue.append(Chunk{offset, length});
+        ++m_pending;
+        m_work.wakeAll();
+    }
+
+    // Waits until every queued chunk has been read and hashed. Returns the
+    // digest as hex (empty when hashing is off or a read failed) and sets
+    // `readOk` when every read delivered all the bytes asked for. The staged
+    // file is closed before this returns: Windows will not rename or remove a
+    // file another handle still has open.
+    QString finishFile(bool *readOk)
+    {
+        QMutexLocker locker(&m_mutex);
+        while (m_pending > 0)
+            m_idle.wait(&m_mutex);
+        if (readOk)
+            *readOk = m_readOk;
+        const QString digest = m_readOk ? m_digest : QString();
+        if (m_open) {
+            m_release = true;
+            m_work.wakeAll();
+            while (m_release)
+                m_idle.wait(&m_mutex);
+        }
+        return digest;
+    }
+
+protected:
+    void run() override;
+
+private:
+    struct Chunk
+    {
+        qint64 offset;
+        qint64 length;
+    };
+
+    QMutex m_mutex;
+    QWaitCondition m_work;
+    QWaitCondition m_idle;
+    QVector<Chunk> m_queue;
+    int m_pending = 0;
+    QString m_path;
+    bool m_hash = true;
+    bool m_readOk = true;
+    bool m_stop = false;
+    bool m_release = false; // the worker must close the staged file
+    bool m_open = false;    // the worker holds the staged file open
+    QString m_digest;
+    QCryptographicHash m_hashObject{QCryptographicHash::Sha256};
+    QByteArray m_buffer;
+};
+
+void ReadbackOnSecondCore::run()
+{
+    QFile file;
+    QString opened;
+    forever
+    {
+        Chunk chunk;
+        QString path;
+        bool hash = false;
+        {
+            QMutexLocker locker(&m_mutex);
+            while (m_queue.isEmpty() && !m_stop && !m_release)
+                m_work.wait(&m_mutex);
+            if (m_stop)
+                return;
+            if (m_release) {
+                if (file.isOpen())
+                    file.close();
+                opened.clear();
+                m_open = false;
+                m_release = false;
+                m_idle.wakeAll();
+                continue;
+            }
+            chunk = m_queue.takeFirst();
+            path = m_path;
+            hash = m_hash;
+            if (path != opened) {
+                if (file.isOpen())
+                    file.close();
+                file.setFileName(path);
+                opened.clear();
+                if (!file.open(QIODevice::ReadOnly)) {
+                    m_queue.clear();
+                    m_pending = 0;
+                    m_readOk = false;
+                    m_idle.wakeAll();
+                    continue;
+                }
+                opened = path;
+                m_open = true;
+            }
+        }
+
+        // The read happens without the lock, so queueing the next chunk never
+        // waits for this one.
+        bool chunkOk = file.seek(chunk.offset);
+        qint64 done = 0;
+        while (chunkOk && done < chunk.length) {
+            const qint64 got = file.read(m_buffer.data() + done, chunk.length - done);
+            if (got <= 0) {
+                chunkOk = false;
+                break;
+            }
+            if (hash)
+                m_hashObject.addData(QByteArrayView(m_buffer.constData() + done, int(got)));
+            done += got;
+        }
+
+        {
+            QMutexLocker locker(&m_mutex);
+            if (!chunkOk) {
+                m_queue.clear();
+                m_pending = 0;
+                m_readOk = false;
+                m_idle.wakeAll();
+            } else if (--m_pending == 0) {
+                if (hash && m_readOk)
+                    m_digest = QString::fromLatin1(m_hashObject.result().toHex());
+                m_idle.wakeAll();
+            }
+        }
+    }
+}
+
+// One worker per thread that copies: started the first time a file is big
+// enough to gain from it, joined when that thread ends.
+ReadbackOnSecondCore &readbackOnSecondCore()
+{
+    static thread_local std::unique_ptr<ReadbackOnSecondCore> worker;
+    if (!worker)
+        worker = std::make_unique<ReadbackOnSecondCore>();
+    return *worker;
+}
+
 bool copyFileData(const QString &source, const QString &target, QString *error,
                   const FileOps::Progress &progress, DirectorySyncBatch *dirSync = nullptr,
                   const QFileInfo *knownSource = nullptr)
@@ -596,6 +790,17 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     // reported instead of publishing a short file whose digest matches itself.
     const qint64 expected = knownSource ? knownSource->size() : -1;
 
+    // A large file's read-back runs on a second core as the bytes are written;
+    // see ReadbackOnSecondCore. The mode still decides whether that read also
+    // hashes, so the benchmark's numbers stay comparable with the shipped one.
+    const bool hashOnReadback = progress.readback == FileOps::Readback::ReadBackAndHash;
+    ReadbackOnSecondCore *reader = nullptr;
+    if (progress.readback != FileOps::Readback::None
+        && expected >= FileOps::kReadbackOnSecondCoreBytes) {
+        reader = &readbackOnSecondCore();
+        reader->beginFile(tempPath, hashOnReadback);
+    }
+
     // The source digest is taken from the bytes that are written, in the same
     // pass. Re-reading the source afterwards (what this used to do) cost a
     // second open, read and close for every file: 97 ms of the 883 ms a
@@ -651,6 +856,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
             }
             if (!ok)
                 break;
+            if (reader)
+                reader->queueChunk(written, put);
             written += put;
         }
 
@@ -669,9 +876,21 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         flushed = out.flush();
     }
 
+    // Join the second core before the file is synced or closed: every byte has
+    // to be read back and hashed before the name is published, and the worker
+    // must never be left reading a file this copy has removed. A failing copy
+    // joins here too.
+    QString stagedHex;
+    bool stagedReadOk = true;
+    if (reader) {
+        TimedPhase phase(timing ? &timing->verifyNs : nullptr);
+        stagedHex = reader->finishFile(&stagedReadOk);
+    }
+
     // Push the staged bytes to the disk through the descriptor that is already
-    // open, before they are read back: publish() then has nothing left to
-    // flush, and the read-back sees what a later reader would.
+    // open: publish() then has nothing left to flush, and a read that failed or
+    // a write that never reached the disk stops the file here, before its name
+    // is published.
     bool synced = flushed;
 #ifdef Q_OS_UNIX
     if (synced) {
@@ -695,15 +914,13 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     // Verify the staged file before it is published, reading it back through
     // the descriptor the copy wrote through. The existing target is left
     // untouched while this check runs, so a failed verification cannot remove
-    // or replace data that was already there.
-    QString stagedHex;
-    // True unless a read-back was asked for and stopped before the last byte.
-    bool stagedReadOk = true;
-    if (progress.readback != FileOps::Readback::None) {
+    // or replace data that was already there. A large file did this on the
+    // second core already, so only the inline path is left here.
+    if (!reader && progress.readback != FileOps::Readback::None) {
         TimedPhase phase(timing ? &timing->verifyNs : nullptr);
         // The benchmark's ReadBackOnly mode is this same read without the hash,
         // so the two numbers differ by the hash alone.
-        const bool hashReadback = progress.readback == FileOps::Readback::ReadBackAndHash;
+        const bool hashReadback = hashOnReadback;
         QCryptographicHash stagedHash(QCryptographicHash::Sha256);
         // Exactly the bytes this copy wrote, read at an offset instead of
         // seeking first and then reading: one syscall per file, not two.

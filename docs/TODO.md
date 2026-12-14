@@ -81,10 +81,14 @@ Paired against the previous commit on the same tree, seven rounds: **1,583 →
 same window; two other windows gave 1.4× and 1.7×. The single 64 MiB file went
 195 → 173 ms, and its phase table shows 118 of those 173 ms are the two SHA-256
 passes, with the rest faster than `cp -a`. That part is irreducible without
-dropping verification or hashing on a second core; it was not done.
+dropping verification or hashing on a second core; a later change put the
+read-back hash on a second core for files of 4 MiB and over, and it returned
+27–31% of the 256 MiB row (`docs/BENCHMARKS.md`).
 
 The integrity guarantee is unchanged: hash while writing, fsync, read back,
-hash again, compare, then publish.
+hash again, compare, then publish. (The read-back on a second core runs while
+the file is still being written, so it now comes before the fsync; the fsync
+still comes before the name is published.)
 
 That change first synced the destination folder only when the job ended, which
 left the names of a whole job exposed to a power loss. A later commit bounds

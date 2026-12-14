@@ -162,15 +162,6 @@ bool entryExists(const QString &path)
 #endif
 }
 
-void waitIfPaused(const FileOps::Progress &progress)
-{
-    while (progress.paused && progress.paused()) {
-        if (cancelledNow(progress))
-            return;
-        QThread::msleep(50);
-    }
-}
-
 // Bytes that a copy is about to move, so the progress bar can start out honest
 // instead of creeping up on its own.
 qint64 treeBytes(const QString &path)
@@ -3922,6 +3913,7 @@ TrashResult moveToTrashDetailed(const QStringList &paths, const Progress &progre
             progress.itemDone();
     };
     for (const QString &path : paths) {
+        waitIfPaused(progress);
         if (cancelled(progress))
             break;
         const QFileInfo info(path);

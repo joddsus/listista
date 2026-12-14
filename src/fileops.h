@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QVector>
 
 #include <functional>
@@ -163,6 +164,17 @@ struct Progress
 inline bool cancelled(const Progress &progress)
 {
     return progress.cancelled && progress.cancelled();
+}
+
+// Sleeps while the job is paused, and returns at once when it is cancelled, so
+// every long loop answers the same pause button the copy does.
+inline void waitIfPaused(const Progress &progress)
+{
+    while (progress.paused && progress.paused()) {
+        if (cancelled(progress))
+            return;
+        QThread::msleep(50);
+    }
 }
 
 // Structured outcome of a copy/move operation: failed paths, error text and

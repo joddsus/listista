@@ -821,6 +821,7 @@ RecoveryBin::BatchResult runEach(const QVector<RecoveryBin::Item> &items, bool p
     }
 
     for (const RecoveryBin::Item &item : ordered) {
+        FileOps::waitIfPaused(progress);
         if (progress.cancelled && progress.cancelled())
             break;
 

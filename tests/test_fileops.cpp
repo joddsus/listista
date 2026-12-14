@@ -103,6 +103,10 @@ private slots:
     void copyIntoItsOwnFolderThroughALinkIsAlreadyThere();
     void moveMergesIntoAnExistingFolder();
     void conflictAbortStopsTheJobAndKeepsTheDestination();
+    void copyKeepsModeBitsAbovePermissions();
+    void renameRefusesANameThatIsAPath();
+    void renameAcceptsAPathWithATrailingSlash();
+    void trashReportsAnUnwritableFolderInsteadOfCopyingIt();
 };
 
 namespace {
@@ -2717,6 +2721,190 @@ void TestFileOps::copyAtThePathLimitSucceeds()
     child.close();
 #else
     QSKIP("The staged-name overflow this case is about is a Unix path limit");
+#endif
+}
+
+namespace {
+
+#if defined(Q_OS_UNIX)
+// The mode the filesystem stored, including the bits QFile::Permissions cannot
+// express: setuid, setgid and sticky.
+int storedMode(const QString &path)
+{
+    struct stat info = {};
+    if (::lstat(QFile::encodeName(path).constData(), &info) != 0)
+        return -1;
+    return int(info.st_mode & 07777);
+}
+
+// A second filesystem for the cases that must cross one, or an empty string
+// when this machine has only one.
+QString otherFilesystemPath(QTemporaryDir &scratch, const QString &root)
+{
+    if (!scratch.isValid())
+        return QString();
+    struct stat here = {};
+    struct stat there = {};
+    if (::stat(QFile::encodeName(root).constData(), &here) != 0
+        || ::stat(QFile::encodeName(scratch.path()).constData(), &there) != 0
+        || here.st_dev == there.st_dev) {
+        return QString();
+    }
+    return scratch.path();
+}
+#endif
+
+} // namespace
+
+// setuid, setgid and the sticky bit are part of a file's mode. QFile's
+// Permissions only carries read, write and execute for the three classes, so a
+// copy that went through it silently dropped them, while `cp -a` and `rsync -a`
+// keep them.
+void TestFileOps::copyKeepsModeBitsAbovePermissions()
+{
+#ifdef Q_OS_UNIX
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a copy to preserve.");
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QTemporaryDir other(QStringLiteral("/dev/shm/listista-modebits-XXXXXX"));
+    const QString across = otherFilesystemPath(other, tmp.path());
+    if (across.isEmpty())
+        QSKIP("this machine has no second filesystem to copy across");
+
+    const QString source = tmp.path() + QStringLiteral("/marked");
+    QVERIFY(QDir().mkpath(source + QStringLiteral("/shared")));
+    writeFile(source + QStringLiteral("/setuid.bin"), QByteArray("u"));
+    writeFile(source + QStringLiteral("/setgid.bin"), QByteArray("g"));
+    writeFile(source + QStringLiteral("/sticky.bin"), QByteArray("s"));
+    QVERIFY(::chmod(QFile::encodeName(source + QStringLiteral("/setuid.bin")).constData(), 04755) == 0);
+    QVERIFY(::chmod(QFile::encodeName(source + QStringLiteral("/setgid.bin")).constData(), 02755) == 0);
+    QVERIFY(::chmod(QFile::encodeName(source + QStringLiteral("/sticky.bin")).constData(), 01644) == 0);
+    QVERIFY(::chmod(QFile::encodeName(source + QStringLiteral("/shared")).constData(), 01777) == 0);
+    if (storedMode(source + QStringLiteral("/setuid.bin")) != 04755
+        || storedMode(source + QStringLiteral("/shared")) != 01777) {
+        QSKIP("this filesystem does not store the mode bits this case is about");
+    }
+
+    QString error;
+    const FileOps::Result copied
+        = FileOps::copyAllResult({source}, across, false, &error, FileOps::Progress());
+    QVERIFY2(copied.failed.isEmpty(), qPrintable(copied.error));
+    const QString copy = across + QStringLiteral("/marked");
+    QCOMPARE(storedMode(copy + QStringLiteral("/setuid.bin")), 04755);
+    QCOMPARE(storedMode(copy + QStringLiteral("/setgid.bin")), 02755);
+    QCOMPARE(storedMode(copy + QStringLiteral("/sticky.bin")), 01644);
+    QCOMPARE(storedMode(copy + QStringLiteral("/shared")), 01777);
+
+    // A move across the same boundary copies first, so it must keep the same
+    // bits on the copy it publishes.
+    const QString abroad = across + QStringLiteral("/marked-abroad");
+    QVERIFY(QDir().mkpath(abroad));
+    writeFile(abroad + QStringLiteral("/setuid.bin"), QByteArray("u"));
+    QVERIFY(::chmod(QFile::encodeName(abroad + QStringLiteral("/setuid.bin")).constData(), 04755) == 0);
+    const QString moved = tmp.path() + QStringLiteral("/landed");
+    QVERIFY(QDir().mkpath(moved));
+    error.clear();
+    const FileOps::Result carrying
+        = FileOps::copyAllResult({abroad}, moved, true, &error, FileOps::Progress());
+    QVERIFY2(carrying.failed.isEmpty(), qPrintable(carrying.error));
+    QCOMPARE(storedMode(moved + QStringLiteral("/marked-abroad/setuid.bin")), 04755);
+    QVERIFY(!QFileInfo::exists(abroad));
+#else
+    QSKIP("setuid, setgid and sticky bits are a Unix control");
+#endif
+}
+
+// A new name is one entry in the folder the old one lives in. A name that is a
+// path used to move the entry into another folder, out of the one the user was
+// looking at, with no warning.
+void TestFileOps::renameRefusesANameThatIsAPath()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QVERIFY(QDir().mkpath(tmp.path() + QStringLiteral("/sub")));
+    writeFile(tmp.path() + QStringLiteral("/a.txt"), QByteArray("a"));
+
+    QString newPath;
+    QString error;
+    QVERIFY(!FileOps::rename(tmp.path() + QStringLiteral("/a.txt"),
+                             QStringLiteral("sub/a.txt"), &newPath, &error));
+    QVERIFY2(error.contains(QStringLiteral("unsafe")), qPrintable(error));
+    QVERIFY(QFileInfo::exists(tmp.path() + QStringLiteral("/a.txt")));
+    QVERIFY(!QFileInfo::exists(tmp.path() + QStringLiteral("/sub/a.txt")));
+
+    error.clear();
+    newPath.clear();
+    QVERIFY(!FileOps::rename(tmp.path() + QStringLiteral("/a.txt"),
+                             QStringLiteral("../escaped.txt"), &newPath, &error));
+    QVERIFY2(error.contains(QStringLiteral("unsafe")), qPrintable(error));
+    QVERIFY(QFileInfo::exists(tmp.path() + QStringLiteral("/a.txt")));
+    QVERIFY(!QFileInfo::exists(QFileInfo(tmp.path()).absolutePath()
+                               + QStringLiteral("/escaped.txt")));
+}
+
+// A trailing slash is a legal way to spell a folder. It is not part of the
+// name, and it must not turn the rename into a failure that reports no name at
+// all.
+void TestFileOps::renameAcceptsAPathWithATrailingSlash()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QVERIFY(QDir().mkpath(tmp.path() + QStringLiteral("/dir")));
+    writeFile(tmp.path() + QStringLiteral("/dir/inside.txt"), QByteArray("x"));
+
+    QString renamed;
+    QString error;
+    QVERIFY2(FileOps::rename(tmp.path() + QStringLiteral("/dir/"), QStringLiteral("dir2"),
+                             &renamed, &error),
+             qPrintable(error));
+    QCOMPARE(QFileInfo(renamed).fileName(), QStringLiteral("dir2"));
+    QVERIFY(QFileInfo::exists(renamed + QStringLiteral("/inside.txt")));
+    QVERIFY(!QFileInfo::exists(tmp.path() + QStringLiteral("/dir")));
+}
+
+// A folder the user may not write cannot be renamed into the trash: the kernel
+// refuses, and copying the whole tree first only to fail to remove the source
+// costs the work twice and reports a child of the folder instead of the folder.
+void TestFileOps::trashReportsAnUnwritableFolderInsteadOfCopyingIt()
+{
+#ifdef Q_OS_UNIX
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no folder permissions to make the rename fail.");
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    DataHomeGuard guard(home.path());
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    const QString folder = tmp.path() + QStringLiteral("/locked");
+    QVERIFY(QDir().mkpath(folder));
+    writeFile(folder + QStringLiteral("/inside.txt"), QByteArray("kept"));
+    QVERIFY(::chmod(QFile::encodeName(folder).constData(), 0555) == 0);
+
+    const FileOps::TrashResult result = FileOps::moveToTrashDetailed({folder});
+    if (!result.trashed.isEmpty()) {
+        ::chmod(QFile::encodeName(folder).constData(), 0755);
+        QSKIP("this user may rename a folder it cannot write, so nothing is refused");
+    }
+    ::chmod(QFile::encodeName(folder).constData(), 0755);
+
+    QCOMPARE(result.failed.size(), 1);
+    QVERIFY(result.trashed.isEmpty());
+    // Nothing was copied into the trash and nothing was left there.
+    QCOMPARE(QDir(home.path() + QStringLiteral("/Trash/files"))
+                 .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System),
+             QStringList());
+    QCOMPARE(QDir(home.path() + QStringLiteral("/Trash/info"))
+                 .entryList(QDir::Files | QDir::Hidden),
+             QStringList());
+    // The folder and its content are untouched.
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/inside.txt")));
+    // And the message names the entry the user picked, not a child of it.
+    QVERIFY2(result.error.contains(QStringLiteral("locked")), qPrintable(result.error));
+    QVERIFY2(!result.error.contains(QStringLiteral("inside.txt")), qPrintable(result.error));
+#else
+    QSKIP("The rename this case is about is refused by Unix folder permissions");
 #endif
 }
 

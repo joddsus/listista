@@ -330,10 +330,19 @@ FileMetadata readMetadata(const QString &path, const QFileInfo *known = nullptr,
     // One stat answers the mode, the times and the identity of a copied file,
     // so QFileInfo is only asked when the copy has no stat of its own (a folder,
     // or a platform whose identity call reports no mode).
-    if (times && times->mode >= 0)
+    if (times && times->mode >= 0) {
         metadata.rawMode = times->mode;
-    else
+    } else {
         metadata.permissions = info.permissions();
+#if defined(Q_OS_UNIX)
+        // Qt's Permissions cannot name setuid, setgid or the sticky bit, so a
+        // folder copied without a stat of its own asks the filesystem for the
+        // whole mode word. One call per folder, not per file.
+        struct stat stored = {};
+        if (::lstat(QFile::encodeName(path).constData(), &stored) == 0)
+            metadata.rawMode = qint32(stored.st_mode);
+#endif
+    }
     if (times && times->modifiedNs >= 0)
         metadata.modifiedNs = times->modifiedNs;
     else
@@ -384,6 +393,15 @@ void applyMetadata(const QString &path, const FileMetadata &metadata)
         device.close();
     }
 
+#if defined(Q_OS_UNIX)
+    // The stored mode word carries setuid, setgid and the sticky bit, which
+    // QFile::Permissions cannot express; a folder copied with 01777 must not
+    // land as 0777. The permissions are the fallback when the mode is unknown.
+    if (metadata.rawMode >= 0
+        && ::chmod(QFile::encodeName(path).constData(), mode_t(metadata.rawMode & 07777)) == 0) {
+        return;
+    }
+#endif
     QFile::setPermissions(path, metadata.permissions);
 }
 
@@ -455,7 +473,11 @@ void applyMetadataToDevice(QFile &device, const QString &path, const FileMetadat
             ::futimens(descriptor, times);
         // The same bits QFile::setPermissions would set: the read, write and
         // execute flags of the owner, the group and the others.
-        const mode_t mode = metadata.rawMode >= 0 ? mode_t(metadata.rawMode & 0777)
+        // The whole mode word, not only its low nine bits: setuid, setgid and
+        // the sticky bit are part of what a copy has to keep, and both `cp -a`
+        // and `rsync -a` keep them. QFile::Permissions cannot name them, which
+        // is why the stored mode is used when it is known.
+        const mode_t mode = metadata.rawMode >= 0 ? mode_t(metadata.rawMode & 07777)
                                                   : modeFromPermissions(metadata.permissions);
         ::fchmod(descriptor, mode);
         return;
@@ -3331,7 +3353,21 @@ bool sameFileDifferentCase(const QString &a, const QString &b)
 
 bool rename(const QString &path, const QString &newName, QString *newPath, QString *error)
 {
-    const QFileInfo info(path);
+    // A trailing slash is a legal way to spell a folder and is not part of its
+    // name; without this, fileName() comes back empty and the failure reads
+    // "Could not rename " with nothing after it.
+    const QString source = QDir::cleanPath(path);
+    const QFileInfo info(source);
+
+    // The new name is one entry in the folder the old one lives in. A name that
+    // is a path would move the entry into another folder, or out of this one,
+    // which is not what a rename asks for.
+    if (!PathSafety::isSafePathComponent(newName)) {
+        if (error)
+            *error = QObject::tr("That name contains unsafe characters.");
+        return false;
+    }
+
     const QString target = QDir(info.absolutePath()).filePath(newName);
 
     if (target == info.absoluteFilePath()) {
@@ -3343,24 +3379,24 @@ bool rename(const QString &path, const QString &newName, QString *newPath, QStri
     // Finder, Explorer, Dolphin and Thunar all rename `File` to `FILE`. The
     // target of that rename exists on a case-insensitive volume, so only a
     // different file is a collision.
-    if ((QFileInfo::exists(target) && !sameFileDifferentCase(path, target))
+    if ((QFileInfo::exists(target) && !sameFileDifferentCase(source, target))
         || QFileInfo(target).isSymLink()) {
         if (error)
             *error = QObject::tr("%1 already exists").arg(newName);
         return false;
     }
 
-    bool renamed = QFile::rename(path, target);
-    if (!renamed && sameFileDifferentCase(path, target)) {
+    bool renamed = QFile::rename(source, target);
+    if (!renamed && sameFileDifferentCase(source, target)) {
         // Some systems refuse to move a file onto a name that "exists" because
         // it is the same file in another case. A temporary name in the same
         // folder turns the case change into two ordinary renames.
         const QString staged = AtomicFile::stagingPath(target, QStringLiteral("case"));
-        if (QFile::rename(path, staged)) {
+        if (QFile::rename(source, staged)) {
             if (QFile::rename(staged, target))
                 renamed = true;
             else
-                QFile::rename(staged, path); // put the old name back
+                QFile::rename(staged, source); // put the old name back
         }
     }
     if (!renamed) {
@@ -3836,6 +3872,36 @@ QString trashFolderPath()
     return trashBaseDir() + QStringLiteral("/files");
 }
 
+namespace {
+
+// Drops a copy this file made inside the trash. The copy carries the source's
+// modes, so a folder the user may not write is a folder this cannot empty; it
+// is a copy that will not be kept, so adding the owner's write bit is enough to
+// let every child go.
+void discardTrashCopy(const QString &path)
+{
+    const Progress noProgress;
+    if (removeTreeLocal(path, nullptr, noProgress))
+        return;
+#if defined(Q_OS_UNIX)
+    const QFileInfo info(path);
+    if (!info.isSymLink() && info.isDir()) {
+        QDirIterator folders(path,
+                             QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                             QDirIterator::Subdirectories);
+        while (folders.hasNext()) {
+            const QFileInfo folder(folders.next());
+            if (!folder.isSymLink())
+                ::chmod(QFile::encodeName(folder.filePath()).constData(), 0700);
+        }
+        ::chmod(QFile::encodeName(path).constData(), 0700);
+    }
+#endif
+    removeTreeLocal(path, nullptr, noProgress);
+}
+
+} // namespace
+
 TrashResult moveToTrashDetailed(const QStringList &paths)
 {
     TrashResult result;
@@ -3883,6 +3949,20 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
             continue;
         }
 
+        // A folder the user may not write cannot be renamed into the trash: the
+        // kernel refuses because the folder's own ".." entry has to change, and
+        // a copy across would be followed by the same refusal when the original
+        // has to go. Say it once, and name the folder the user picked instead of
+        // one of its children.
+        if (!info.isSymLink() && info.isDir() && !info.isWritable()) {
+            QFile::remove(infoPath);
+            result.failed.append(path);
+            result.errors.append(QObject::tr("Could not move %1 to the trash: it is a folder "
+                                             "that cannot be written")
+                                     .arg(info.fileName()));
+            continue;
+        }
+
         // Different filesystem: copy across, then remove the original. The
         // original is removed only after the copy has been independently
         // verified; a failed or cancelled copy must never take the source.
@@ -3891,7 +3971,7 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
                                                                &copyError, noProgress, true);
         if (copied != FileOps::CopyOk) {
             QFile::remove(infoPath);
-            removeTreeLocal(targetPath, nullptr, noProgress);
+            discardTrashCopy(targetPath);
             result.failed.append(path);
             result.errors.append(copyError.isEmpty()
                                      ? QObject::tr("Could not move %1 to the trash").arg(info.fileName())
@@ -3904,7 +3984,7 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
         const QStringList differences = TreeSnapshot::missing(source, trash);
         if (!differences.isEmpty()) {
             QFile::remove(infoPath);
-            removeTreeLocal(targetPath, nullptr, noProgress);
+            discardTrashCopy(targetPath);
             result.failed.append(path);
             result.errors.append(QObject::tr("Verification failed for %1: %2")
                                      .arg(info.fileName(),
@@ -3913,9 +3993,12 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
         }
 
         if (!removeTreeLocal(info.absoluteFilePath(), &copyError, noProgress)) {
-            // Keep both copies: never claim an item was trashed when its
-            // original is still there.
+            // The item is not trashed, because its original is still there. The
+            // copy that was made for it goes too: an entry with no record can
+            // never be restored, so keeping it would look like a second copy
+            // the user deleted and could only be emptied, not brought back.
             QFile::remove(infoPath);
+            discardTrashCopy(targetPath);
             result.failed.append(path);
             result.errors.append(copyError.isEmpty()
                                      ? QObject::tr("Could not remove %1 after copying it to the trash")

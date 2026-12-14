@@ -503,6 +503,76 @@ private:
     FileOps::CopyTiming *m_timing;
 };
 
+// The identity of one source file on its filesystem. Two names with the same
+// identity are one file with two names, so one copy plus a hard link gives both
+// names in the destination.
+struct SourceInode
+{
+    quint64 device = 0;
+    quint64 inode = 0;
+};
+
+bool operator==(const SourceInode &a, const SourceInode &b)
+{
+    return a.device == b.device && a.inode == b.inode;
+}
+
+inline size_t qHash(const SourceInode &key, size_t seed = 0)
+{
+    return ::qHash(key.device, seed) ^ ::qHash(key.inode, seed + 1);
+}
+
+// What one copy job shares across its files: the folder syncs it still owes,
+// and the first destination of every source inode that has more than one name.
+struct CopyJob
+{
+    DirectorySyncBatch dirSync;
+    QHash<SourceInode, QString> hardLinks;
+};
+
+#if defined(Q_OS_WIN)
+// The identity of an open source file, when it has more than one name. The
+// handle the copy already has answers it, so no extra path call is needed.
+bool sourceInodeOf(const QFile &file, SourceInode *identity)
+{
+    BY_HANDLE_FILE_INFORMATION info = {};
+    const HANDLE handle = reinterpret_cast<HANDLE>(file.handle());
+    if (handle == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(handle, &info))
+        return false;
+    if (info.nNumberOfLinks < 2)
+        return false;
+    identity->device = quint64(info.dwVolumeSerialNumber);
+    identity->inode = (quint64(info.nFileIndexHigh) << 32) | quint64(info.nFileIndexLow);
+    return true;
+}
+
+bool makeHardLink(const QString &existing, const QString &linkPath)
+{
+    const QString newName = WinPath::extended(linkPath);
+    const QString oldName = WinPath::extended(existing);
+    return ::CreateHardLinkW(reinterpret_cast<const wchar_t *>(newName.utf16()),
+                             reinterpret_cast<const wchar_t *>(oldName.utf16()), nullptr) != 0;
+}
+#else
+// Same answer from the descriptor the copy opened: one fstat, no path lookup.
+bool sourceInodeOf(const QFile &file, SourceInode *identity)
+{
+    struct ::stat info = {};
+    const int descriptor = file.handle();
+    if (descriptor < 0 || ::fstat(descriptor, &info) != 0 || info.st_nlink < 2)
+        return false;
+    identity->device = quint64(info.st_dev);
+    identity->inode = quint64(info.st_ino);
+    return true;
+}
+
+bool makeHardLink(const QString &existing, const QString &linkPath)
+{
+    return ::link(QFile::encodeName(existing).constData(),
+                  QFile::encodeName(linkPath).constData()) == 0;
+}
+#endif
+
 // The read-back hashes of one large file, on a second core.
 //
 // A 256 MiB copy spends about 310 ms writing the staged file and another 220 ms
@@ -696,10 +766,11 @@ ReadbackOnSecondCore &readbackOnSecondCore()
 }
 
 bool copyFileData(const QString &source, const QString &target, QString *error,
-                  const FileOps::Progress &progress, DirectorySyncBatch *dirSync = nullptr,
+                  const FileOps::Progress &progress, CopyJob *job = nullptr,
                   const QFileInfo *knownSource = nullptr)
 {
     FileOps::CopyTiming *timing = progress.timing;
+    DirectorySyncBatch *dirSync = job ? &job->dirSync : nullptr;
     // The caller's stat already answered this, so the special-file check below
     // does not ask again. It also decides whether the source size is known.
     const bool regularFileKnown = knownSource && knownSource->isFile()
@@ -754,14 +825,7 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     }
 #endif
 
-    // Stage the copy in a private temporary sibling so an interrupted or
-    // failed write can never destroy a pre-existing destination.
-    const QString tempPath = AtomicFile::stagingPath(target, QStringLiteral("copy"));
-
     QFile in(source);
-    // Read-write: the verification below reads the staged file back through
-    // this same descriptor instead of opening it a second time.
-    QFile out(tempPath);
     {
         TimedPhase phase(timing ? &timing->openNs : nullptr);
         if (!in.open(QIODevice::ReadOnly)) {
@@ -769,10 +833,67 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
                 *error = QObject::tr("Could not read %1").arg(source);
             return false;
         }
-        // Unbuffered: these bytes are pushed to the kernel as they are read,
-        // so the flush below has nothing left to do and a small file does not
-        // pay a buffered-copy pass of its own. A short write is retried below.
-        if (!out.open(QIODevice::ReadWrite | QIODevice::Truncate | QIODevice::Unbuffered)) {
+    }
+
+    // A source file with more than one name is copied once. Its second name
+    // becomes a hard link to the first destination, so the pair stays one file,
+    // when the destination can make one. The link joins two destination names,
+    // so a destination on another filesystem than the source is fine; it fails
+    // only when the destination tree spans filesystems or cannot hold links,
+    // and then the full copy below gives the second name the same bytes in a
+    // file of its own.
+    SourceInode identity;
+    const bool linkable = job && regularFileKnown && sourceInodeOf(in, &identity);
+    if (linkable) {
+        const QString first = job->hardLinks.value(identity);
+        if (!first.isEmpty()) {
+            const QString stagedLink = AtomicFile::stagingPath(target, QStringLiteral("link"));
+            QFile::remove(stagedLink);
+            if (makeHardLink(first, stagedLink)) {
+                TimedPhase phase(timing ? &timing->publishNs : nullptr);
+                if (!AtomicFile::publish(stagedLink, target, error, true, job == nullptr)) {
+                    QFile::remove(stagedLink);
+                    in.close();
+                    return false;
+                }
+                job->dirSync.add(target, timing);
+                in.close();
+                if (timing)
+                    ++timing->files;
+                // The job's total counted this name's bytes. They are the first
+                // copy's bytes, but counting them keeps the progress whole.
+                if (progress.step && knownSource)
+                    progress.step(knownSource->size());
+                return true;
+            }
+        }
+    }
+
+    // Stage the copy in a private temporary sibling so an interrupted or
+    // failed write can never destroy a pre-existing destination. The name is
+    // chosen to fit the platform's path limit; near that limit it is short, so
+    // it is created exclusively and chosen again when it is taken.
+    QString tempPath = AtomicFile::stagingPath(target, QStringLiteral("copy"));
+
+    // Read-write: the verification below reads the staged file back through
+    // this same descriptor instead of opening it a second time.
+    QFile out;
+    {
+        TimedPhase phase(timing ? &timing->openNs : nullptr);
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            out.setFileName(tempPath);
+            // Unbuffered: these bytes are pushed to the kernel as they are read,
+            // so the flush below has nothing left to do and a small file does not
+            // pay a buffered-copy pass of its own. A short write is retried below.
+            if (out.open(QIODevice::ReadWrite | QIODevice::Unbuffered | QIODevice::NewOnly))
+                break;
+            // A taken name is not a failure: ask for another private one.
+            if (!QFileInfo::exists(tempPath))
+                break;
+            tempPath = AtomicFile::stagingPath(target, QStringLiteral("copy"));
+        }
+        if (!out.isOpen()) {
+            in.close();
             if (error)
                 *error = QObject::tr("Could not write %1").arg(target);
             return false;
@@ -1022,6 +1143,10 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     if (dirSync)
         dirSync->add(target, timing);
 
+    // The next name of this same source file links to this destination.
+    if (linkable)
+        job->hardLinks.insert(identity, target);
+
     if (timing)
         ++timing->files;
     return true;
@@ -1120,10 +1245,11 @@ bool copiesIntoSource(const QString &source, const QString &targetDir)
 
 FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &target, QString *error,
                                         const FileOps::Progress &progress, bool conflictResolved,
-                                        DirectorySyncBatch *dirSync = nullptr,
+                                        CopyJob *job = nullptr,
                                         const QString &canonicalSource = QString(),
                                         const QString &canonicalTarget = QString())
 {
+    DirectorySyncBatch *dirSync = job ? &job->dirSync : nullptr;
     QString destination = target;
     waitIfPaused(progress);
     if (cancelledNow(progress))
@@ -1240,7 +1366,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
             // A folder this copy created cannot hold an existing link either.
             const bool childIsFolder = child.isDir() && !child.isSymLink();
             const FileOps::CopyStatus status = copyRecursivelyImpl(
-                child.absoluteFilePath(), childPath, error, progress, false, dirSync,
+                child.absoluteFilePath(), childPath, error, progress, false, job,
                 childIsFolder ? sourcePath + QLatin1Char('/') + child.fileName() : QString(),
                 childIsFolder ? (created ? targetPath + QLatin1Char('/') + child.fileName()
                                          : canonicalLocalPath(childPath))
@@ -1270,7 +1396,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
     if (progress.current)
         progress.current(info.fileName());
 
-    if (!copyFileData(source, destination, error, progress, dirSync, &info)) {
+    if (!copyFileData(source, destination, error, progress, job, &info)) {
         if (cancelledNow(progress))
             return FileOps::CopyAborted;
         return FileOps::CopyFailed;
@@ -1308,8 +1434,11 @@ FileOps::CopyStatus moveLocalEntry(const QString &source, const QString &destina
         return FileOps::CopyFailed;
     }
 
+    // A move across filesystems copies the tree, so the copy keeps the links.
+    CopyJob job;
+    DirectorySyncGuard dirSyncGuard(&job.dirSync, progress.timing);
     const FileOps::CopyStatus copied
-        = copyRecursivelyImpl(source, destination, error, progress, true);
+        = copyRecursivelyImpl(source, destination, error, progress, true, &job);
     if (copied != FileOps::CopyOk)
         return copied;
 
@@ -1455,8 +1584,8 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
     }
 
     // One folder flush for the whole job, not one per file.
-    DirectorySyncBatch dirSync;
-    DirectorySyncGuard dirSyncGuard(&dirSync, progress.timing);
+    CopyJob job;
+    DirectorySyncGuard dirSyncGuard(&job.dirSync, progress.timing);
 
     qint64 totalBytes = 0;
     {
@@ -1636,7 +1765,7 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
 
         const FileOps::CopyStatus status
             = moveFiles ? moveLocalEntry(source, destination, destinationExisted, error, wrapped)
-                        : copyRecursivelyImpl(source, destination, error, wrapped, true, &dirSync);
+                        : copyRecursivelyImpl(source, destination, error, wrapped, true, &job);
 
         if (status == FileOps::CopyOk) {
             ++result.itemsCopied;
@@ -1904,8 +2033,8 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
     }
 
     // One folder flush for the whole job, not one per file.
-    DirectorySyncBatch dirSync;
-    DirectorySyncGuard dirSyncGuard(&dirSync, progress.timing);
+    CopyJob job;
+    DirectorySyncGuard dirSyncGuard(&job.dirSync, progress.timing);
 
     qint64 totalBytes = 0;
     for (const CopyItem &item : items) {
@@ -2098,7 +2227,7 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             const FileOps::CopyStatus localStatus
                 = moveFiles
                       ? moveLocalEntry(parsed.path, target, destinationExisted, error, wrapped)
-                      : copyRecursivelyImpl(parsed.path, target, error, wrapped, true, &dirSync);
+                      : copyRecursivelyImpl(parsed.path, target, error, wrapped, true, &job);
             if (localStatus == FileOps::CopyOk) {
                 ++result.itemsCopied;
                 continue;
@@ -3863,7 +3992,9 @@ bool removeTrashInfo(const QStringList &fileNames, QString *error)
 FileOps::CopyStatus copyRecursively(const QString &source, const QString &target, QString *error,
                      const Progress &progress)
 {
-    return copyRecursivelyImpl(source, target, error, progress, false);
+    CopyJob job;
+    DirectorySyncGuard dirSyncGuard(&job.dirSync, progress.timing);
+    return copyRecursivelyImpl(source, target, error, progress, false, &job);
 }
 
 QStringList copyAll(const QStringList &sources, const QString &targetDir, bool moveFiles,

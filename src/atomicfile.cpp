@@ -7,6 +7,7 @@
 #include <QUuid>
 
 #ifdef Q_OS_UNIX
+#include <limits.h>
 #include <unistd.h>
 #endif
 
@@ -15,6 +16,35 @@
 #endif
 
 namespace {
+
+// How many bytes a staged sibling's name may have next to `target`. The path
+// limit, not the name limit, is what a deep destination runs out of: the folder
+// path is already most of the allowance, so the private name has to shrink to
+// what is left. A name never gets shorter than two bytes, so it stays a real
+// name that is neither "." nor "..".
+int stagingNameRoom(const QString &target)
+{
+    int room = 255; // the usual NAME_MAX
+#if defined(Q_OS_UNIX)
+#if defined(PATH_MAX)
+    const long pathLimit = PATH_MAX;
+#else
+    const long pathLimit = ::pathconf("/", _PC_PATH_MAX);
+#endif
+    if (pathLimit > 0) {
+        // The folder, the separator, and the terminating zero are already used.
+        const long used = long(QFile::encodeName(QFileInfo(target).absolutePath()).size()) + 1;
+        const long left = pathLimit - used - 1;
+        if (left < room)
+            room = int(left < 2 ? 2 : left);
+    }
+#else
+    // Windows reaches a long path through the extended-length form, so only the
+    // name limit applies.
+    Q_UNUSED(target)
+#endif
+    return room;
+}
 
 // A failed publish must not leave the staged copy behind: the caller only knows
 // the error, never the random name the copy was given.
@@ -57,8 +87,18 @@ bool syncDirectory(const QString &path, QString *error)
 QString stagingPath(const QString &target, const QString &tag)
 {
     const QString dir = QFileInfo(target).absolutePath();
-    return QDir(dir).filePath(QStringLiteral(".listista-%1-%2")
-                                  .arg(tag, QUuid::createUuid().toString(QUuid::WithoutBraces)));
+    const QString random = QUuid::createUuid().toString(QUuid::WithoutBraces)
+                               .remove(QLatin1Char('-'));
+    QString name = QStringLiteral(".listista-%1-%2").arg(tag, random);
+    const int room = stagingNameRoom(target);
+    if (name.size() > room) {
+        // No room for the readable private name. Keep a leading dot and as much
+        // of the random part as fits; hex digits are never "." or "..", so the
+        // short form is still a name. The caller opens it with NewOnly and asks
+        // again when it is taken, so it stays private to one copy.
+        name = QLatin1Char('.') + random.left(room - 1);
+    }
+    return QDir(dir).filePath(name);
 }
 
 bool publish(const QString &staged, const QString &target, QString *error, bool alreadyFlushed,
@@ -179,9 +219,20 @@ bool write(const QString &target, const QByteArray &data, QString *error)
         }
     }
 
-    const QString staged = stagingPath(destination, QStringLiteral("save"));
-    QFile out(staged);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QString staged = stagingPath(destination, QStringLiteral("save"));
+    QFile out;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        out.setFileName(staged);
+        // NewOnly: the staged name is this write's own, so a name shortened by
+        // a destination near the path limit can never truncate a file that is
+        // not ours. A short name can be taken, and then another is asked for.
+        if (out.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            break;
+        if (!QFileInfo::exists(staged))
+            break;
+        staged = stagingPath(destination, QStringLiteral("save"));
+    }
+    if (!out.isOpen()) {
         if (error)
             *error = QObject::tr("Could not write %1").arg(target);
         return false;

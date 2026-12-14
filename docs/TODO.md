@@ -2,6 +2,101 @@
 
 Last updated: 2026-12-14.
 
+## The copy at the path limit, and hard links (14 December 2026)
+
+Started from `c59c86e6`, with the two defects the sweep above left open. Each
+one has a regression case that fails on `c59c86e6` with the new test file on
+top, and passes on this head.
+
+### Fixed: a legal destination near `PATH_MAX` failed
+
+The staged sibling was always `.listista-copy-<uuid>`: about fifty bytes added
+to the destination's folder. A destination whose own full path fit the limit
+therefore failed with "Could not write <target>" because the private name did
+not fit, and nothing was published (a clean failure, not data loss).
+
+`AtomicFile::stagingPath` now sizes its name to the room that is left: the path
+limit on Unix (`PATH_MAX`, never shorter than two bytes, never longer than
+`NAME_MAX`) and `NAME_MAX` on Windows. When the full name does not fit, it keeps
+a leading dot and as much of the random part as fits. A short name is not as
+unique as a UUID, so `copyFileData` opens the staged file with
+`QIODevice::NewOnly` and asks for another name when that one is taken; a real
+open failure is still reported. This covers every staged copy: a single file, a
+file inside a copied folder, and the overwrite/replace route, which all go
+through the same function, and `AtomicFile::write` for saved files.
+
+Held by `copyAtThePathLimitSucceeds`, which builds a folder 45 bytes below the
+limit (`/d` per level, ~1,340 levels on Linux), asserts that the destination
+itself fits while the old fifty-byte name did not, then copies a single file
+and a folder into it and reads both back. On `c59c86e6` it fails with
+"Could not write"; here it passes.
+
+### Fixed: hard-linked source files became separate copies
+
+A tree that held one file under two names was copied as two independent files,
+so the destination used twice the space and edits stopped being shared. The
+job now keeps `(device, inode)` of each source file it copies, taken with one
+`fstat` on the descriptor the copy already has (`GetFileInformationByHandle` on
+Windows, only when the file has more than one name). The second name for the
+same inode is not read again: a hard link to the first destination is staged in
+the same private way and published by the same rename, so replacing an existing
+destination works the same. The link joins two names on the destination, so a
+destination on a different filesystem than the source keeps the pair as well.
+If the link cannot be made (a mount point inside the destination tree, or a
+filesystem without links), the copy falls back to the full verified byte copy,
+which gives two identical files. The linked name is counted in the progress and
+in the folder-sync bound like any other published name. The copy phase of a
+move across filesystems uses the same job, so a moved tree keeps its links there
+too; the undo, restore and trash routes pass no job and are unchanged.
+
+Held by two cases:
+
+- `copyKeepsHardLinkedFilesLinked` copies a tree with one file under three names
+  (two in one folder, one in a subfolder) into a fresh destination, checks that
+  all three names hold the bytes and share one device and inode, runs the same
+  copy again so every existing name is replaced, and checks the same. On
+  `c59c86e6` it fails with "/two.txt is a separate copy, not a hard link".
+- `copyHardLinkedFilesToAnotherFilesystem` copies the pair into `/dev/shm`,
+  when that is a different filesystem from the test folder, and checks that the
+  two destination names are still one file there: the link joins two names on
+  the destination, not the source, so a destination on another filesystem than
+  the source keeps the pair.
+
+### Verification on the pushed head
+
+```
+cd /tmp/b3 && ctest -j4
+# 100% tests passed out of 73
+./tests/test_fileops
+# Totals: 73 passed, 0 failed, 1 skipped
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/crashcopy.py --files 5000 \
+    --binary /tmp/b3/tests/copy_job
+# PASS
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench_copy.py --rounds 5 \
+    --listista /tmp/b3/tests/copy_job
+# PASS: every copy matched its source byte for byte, link for link
+```
+
+The skipped case is the read-only-folder refusal, which cannot be seen by a
+user who can write to a read-only folder; on FreeBSD the permission cases skip
+because CI runs as root.
+
+### Limits that remain
+
+- The destination's own full path must still fit the platform limit: the fix
+  makes the private name fit the room that is left, it does not lift the limit.
+  A destination with two bytes of room is copied to a name too short to be
+  private, which is why the staged file is created exclusively and re-chosen.
+- Hard links are kept for names that are part of the same job. A name whose
+  other names are outside the copied set is copied as an ordinary file, and a
+  tree whose destination spans more than one filesystem (a mount point inside
+  it) gives full copies on the other filesystem. Windows keeps links on NTFS and
+  ReFS; a FAT or exFAT destination gets full copies.
+- A sparse file is still copied dense, a name that is not valid UTF-8 still
+  cannot pass through `FileOps::copyAllResult` (the window's `RawName` route
+  handles those), ENOSPC is still simulated with `RLIMIT_FSIZE`, and keep both
+  still falls back to the original name after 9,998 taken candidates.
+
 ## Stabilisation on main, and a defect in the copy (14 December 2026)
 
 Started from `62bf46f4`. The first part was the repository itself, then the
@@ -102,23 +197,20 @@ there and pass here.
 
 ### Still open
 
-- **A destination path within about 50 bytes of `PATH_MAX` fails**, because the
-  staged sibling adds a 50-byte private name: a file copied into a folder whose
-  path is 4,052 bytes fails with "Could not write <target>" although the final
-  name fits. Reproduced with `tests/copy_job` on a 1,345-level tree. It fails
-  cleanly (nothing published, the item is reported), so it is a limit, not data
-  loss. The fix needs a short staged name with an exclusive create, or
-  `openat`/`renameat`, and was not made here.
 - **ENOSPC is still simulated**, not produced: this host has no root, so a
   volume cannot be mounted full. A file-size limit (`RLIMIT_FSIZE`) makes the
   write stop in the same branch, and `copyLargeFileWhoseWriteFailsKeepsTheDestination`
   now covers that branch for a file above the second-core threshold.
-- A hard link is still copied as its own file, a sparse file is copied dense,
-  and a name that is not valid UTF-8 still cannot pass through
-  `FileOps::copyAllResult`; the window copies those through `RawName`.
+- A sparse file is copied dense, and a name that is not valid UTF-8 still cannot
+  pass through `FileOps::copyAllResult`; the window copies those through
+  `RawName`.
 - Keep both falls back to the original name after 9,998 taken candidates, so a
   folder holding ten thousand copies of one name would replace the destination
   instead of keeping both. Not reachable by hand, and not hit by any test.
+
+The two defects this pass opened with — a destination near `PATH_MAX` failing on
+its staged name, and hard-linked files becoming separate copies — are fixed
+above, each with a case that failed on `c59c86e6`.
 
 ## The copy against the conditions users hit (13 December 2026)
 

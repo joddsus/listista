@@ -8,6 +8,7 @@
 
 #ifdef Q_OS_UNIX
 #include <csignal>
+#include <limits.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -93,6 +94,9 @@ private slots:
     void copySkipLeavesTheDestinationAlone();
     void copyUnreadableSubfolderFailsTheParent();
     void copyIntoASymlinkedFolderWorks();
+    void copyKeepsHardLinkedFilesLinked();
+    void copyHardLinkedFilesToAnotherFilesystem();
+    void copyAtThePathLimitSucceeds();
     void moveReplacesAnExistingDestination();
     void moveOntoAFolderKeepsTheSource();
     void copyFolderIntoALinkPointingInsideItIsRefused();
@@ -2474,6 +2478,234 @@ void TestFileOps::conflictAbortStopsTheJobAndKeepsTheDestination()
     QVERIFY(keptFile.open(QIODevice::ReadOnly));
     QCOMPARE(keptFile.readAll(), QByteArray("keep"));
     QVERIFY(QFileInfo::exists(thirdSource));
+}
+
+namespace {
+
+// The platform's own hard-link call: QFile::link makes a symbolic link on Unix.
+bool makeHardLink(const QString &existing, const QString &linkPath)
+{
+#if defined(Q_OS_WIN)
+    const QString newName = QDir::toNativeSeparators(linkPath);
+    const QString oldName = QDir::toNativeSeparators(existing);
+    return ::CreateHardLinkW(reinterpret_cast<const wchar_t *>(newName.utf16()),
+                             reinterpret_cast<const wchar_t *>(oldName.utf16()), nullptr) != 0;
+#else
+    return ::link(QFile::encodeName(existing).constData(),
+                  QFile::encodeName(linkPath).constData()) == 0;
+#endif
+}
+
+// The filesystem's own answer for which file a name reaches.
+bool fileIdentity(const QString &path, quint64 *device, quint64 *inode)
+{
+#if defined(Q_OS_WIN)
+    const QString native = QDir::toNativeSeparators(path);
+    const HANDLE handle = ::CreateFileW(reinterpret_cast<const wchar_t *>(native.utf16()),
+                                        FILE_READ_ATTRIBUTES,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    BY_HANDLE_FILE_INFORMATION info = {};
+    const bool ok = ::GetFileInformationByHandle(handle, &info) != 0;
+    ::CloseHandle(handle);
+    if (!ok)
+        return false;
+    *device = quint64(info.dwVolumeSerialNumber);
+    *inode = (quint64(info.nFileIndexHigh) << 32) | quint64(info.nFileIndexLow);
+    return true;
+#else
+    struct stat info = {};
+    if (::stat(QFile::encodeName(path).constData(), &info) != 0)
+        return false;
+    *device = quint64(info.st_dev);
+    *inode = quint64(info.st_ino);
+    return true;
+#endif
+}
+
+// Empty when every copied name holds the payload and the names of the one
+// source file still reach one file; otherwise what is wrong.
+QString hardLinkProblems(const QString &folder, const QByteArray &payload)
+{
+    const QStringList names{QStringLiteral("/one.txt"), QStringLiteral("/two.txt"),
+                            QStringLiteral("/sub/three.txt")};
+    quint64 device = 0;
+    quint64 inode = 0;
+    for (const QString &name : names) {
+        QFile file(folder + name);
+        if (!file.open(QIODevice::ReadOnly))
+            return QStringLiteral("%1 is missing").arg(name);
+        if (file.readAll() != payload)
+            return QStringLiteral("%1 does not hold the source bytes").arg(name);
+        quint64 otherDevice = 0;
+        quint64 otherInode = 0;
+        if (!fileIdentity(folder + name, &otherDevice, &otherInode))
+            return QStringLiteral("%1 cannot be identified").arg(name);
+        if (name == names.first()) {
+            device = otherDevice;
+            inode = otherInode;
+        } else if (device != otherDevice || inode != otherInode) {
+            return QStringLiteral("%1 is a separate copy, not a hard link").arg(name);
+        }
+    }
+    return QString();
+}
+
+} // namespace
+
+// A tree with one file under several names must keep those names on one file in
+// the destination: a second copy of the bytes is not the same answer, it uses
+// the space twice and the names stop sharing edits. The same must hold on a
+// second run that replaces what the first one published.
+void TestFileOps::copyKeepsHardLinkedFilesLinked()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/tree");
+    QVERIFY(QDir().mkpath(source + QStringLiteral("/sub")));
+    const QByteArray payload(8192, 'h');
+    writeFile(source + QStringLiteral("/one.txt"), payload);
+    if (!makeHardLink(source + QStringLiteral("/one.txt"), source + QStringLiteral("/two.txt")))
+        QSKIP("this filesystem cannot make a hard link");
+    if (!makeHardLink(source + QStringLiteral("/one.txt"),
+                      source + QStringLiteral("/sub/three.txt")))
+        QSKIP("this filesystem cannot make a hard link across folders");
+    QCOMPARE(QFileInfo(source + QStringLiteral("/two.txt")).size(), payload.size());
+    // An independent file keeps the copy from passing by luck.
+    writeFile(source + QStringLiteral("/other.txt"), QByteArray("other"));
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString folder = targetDir + QStringLiteral("/tree");
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) { return FileOps::ConflictReplace; };
+
+    QString error;
+    FileOps::Result result = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QString problems = hardLinkProblems(folder, payload);
+    QVERIFY2(problems.isEmpty(), qPrintable(QStringLiteral("first copy: %1").arg(problems)));
+
+    // Replace: every destination name is written again, and the names of the
+    // same source file must still reach one file afterwards.
+    result = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    problems = hardLinkProblems(folder, payload);
+    QVERIFY2(problems.isEmpty(), qPrintable(QStringLiteral("replaced copy: %1").arg(problems)));
+
+    // One destination name per source name, and no staged file left behind.
+    QCOMPARE(QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size(), 4);
+}
+
+// The link joins two destination names, so a destination on another filesystem
+// than the source still holds one file under both names.
+void TestFileOps::copyHardLinkedFilesToAnotherFilesystem()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QTemporaryDir other(QStringLiteral("/dev/shm/listista-cross-XXXXXX"));
+    if (!other.isValid())
+        QSKIP("this machine has no second filesystem to copy to");
+    struct stat here = {};
+    struct stat there = {};
+    if (::stat(QFile::encodeName(tmp.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0
+        || here.st_dev == there.st_dev) {
+        QSKIP("the scratch folder is on the same filesystem as the test folder");
+    }
+
+    const QString source = tmp.path() + QStringLiteral("/pair");
+    QVERIFY(QDir().mkpath(source));
+    const QByteArray payload(4096, 'x');
+    writeFile(source + QStringLiteral("/a.txt"), payload);
+    if (!makeHardLink(source + QStringLiteral("/a.txt"), source + QStringLiteral("/b.txt")))
+        QSKIP("this filesystem cannot make a hard link");
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, other.path(), false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    const QString copied = other.path() + QStringLiteral("/pair");
+    QFile a(copied + QStringLiteral("/a.txt"));
+    QVERIFY(a.open(QIODevice::ReadOnly));
+    QCOMPARE(a.readAll(), payload);
+    QFile b(copied + QStringLiteral("/b.txt"));
+    QVERIFY(b.open(QIODevice::ReadOnly));
+    QCOMPARE(b.readAll(), payload);
+
+    quint64 device = 0;
+    quint64 inode = 0;
+    quint64 otherDevice = 0;
+    quint64 otherInode = 0;
+    QVERIFY(fileIdentity(copied + QStringLiteral("/a.txt"), &device, &inode));
+    QVERIFY(fileIdentity(copied + QStringLiteral("/b.txt"), &otherDevice, &otherInode));
+    QVERIFY2(device == otherDevice && inode == otherInode,
+             "the destination names must still reach one file");
+#else
+    QSKIP("The cross-filesystem fallback this case is about is a Unix case");
+#endif
+}
+
+// A destination whose own path fits the platform limit must be copied to even
+// when the private staged name would have pushed the path over it.
+void TestFileOps::copyAtThePathLimitSucceeds()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+#if defined(PATH_MAX)
+    const int limit = PATH_MAX;
+#else
+    const int limit = 4096;
+#endif
+    // Stop short of the limit by more than a folder's child needs, and leave
+    // less room than the old fixed fifty-byte staged name took.
+    const int wanted = limit - 45;
+    QString deep = tmp.path();
+    while (int(QFile::encodeName(deep).size()) + 3 <= wanted) {
+        deep += QStringLiteral("/d");
+        if (!QDir().mkdir(deep))
+            QSKIP("this platform cannot make a path this deep in the test folder");
+    }
+    const QString name = QStringLiteral("edge.txt");
+    QVERIFY2(int(QFile::encodeName(deep + QLatin1Char('/') + name).size()) <= limit - 1,
+             "the destination must fit the path limit");
+    QVERIFY2(int(QFile::encodeName(deep).size()) + 1 + 50 > limit - 1,
+             "the old staged name must have overflowed the limit here");
+
+    const QString fileSource = tmp.path() + QStringLiteral("/edge.txt");
+    writeFile(fileSource, QByteArray("edge"));
+    const QString folderSource = tmp.path() + QStringLiteral("/edge-folder");
+    QVERIFY(QDir().mkpath(folderSource));
+    writeFile(folderSource + QStringLiteral("/child.txt"), QByteArray("child"));
+
+    QString error;
+    // A single file item.
+    const FileOps::Result fileResult
+        = FileOps::copyAllResult({fileSource}, deep, false, &error, FileOps::Progress());
+    QVERIFY2(fileResult.failed.isEmpty(), qPrintable(fileResult.error));
+    QFile copied(deep + QLatin1Char('/') + name);
+    QVERIFY2(copied.open(QIODevice::ReadOnly), "the copy at the path limit must be readable");
+    QCOMPARE(copied.readAll(), QByteArray("edge"));
+    copied.close();
+
+    // A folder item, whose child is one more name under the same deep folder.
+    const FileOps::Result folderResult
+        = FileOps::copyAllResult({folderSource}, deep, false, &error, FileOps::Progress());
+    QVERIFY2(folderResult.failed.isEmpty(), qPrintable(folderResult.error));
+    QFile child(deep + QStringLiteral("/edge-folder/child.txt"));
+    QVERIFY2(child.open(QIODevice::ReadOnly), "the folder copy at the path limit must arrive");
+    QCOMPARE(child.readAll(), QByteArray("child"));
+    child.close();
+#else
+    QSKIP("The staged-name overflow this case is about is a Unix path limit");
+#endif
 }
 
 QTEST_MAIN(TestFileOps)

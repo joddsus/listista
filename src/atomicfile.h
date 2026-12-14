@@ -12,7 +12,10 @@
 namespace AtomicFile {
 
 // A unique hidden path next to `target`, so staging and publishing happen on
-// the same filesystem (rename is only atomic within one).
+// the same filesystem (rename is only atomic within one). The name is shortened
+// when the destination sits near the platform's path limit, so a destination
+// whose own full path fits can always be staged: the caller must create it with
+// QIODevice::NewOnly and ask again if the short name is taken.
 QString stagingPath(const QString &target, const QString &tag = QStringLiteral("copy"));
 
 // Moves `staged` onto `target`, replacing an existing regular file or symlink.

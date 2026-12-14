@@ -1,6 +1,102 @@
 # Listista TODO
 
-Last updated: 2026-12-13.
+Last updated: 2026-12-14.
+
+## Stabilisation on main, and a defect in the copy (14 December 2026)
+
+Started from `62bf46f4`. The first part was the repository itself, then the
+operations a user performs were run against this tree rather than read about.
+
+### The repository is one branch
+
+Every other branch holds only commits that are already in `main`:
+`git rev-list --count origin/main..<branch>` is 0 for all four branches that
+were on `origin` (`fix/fileop-p0` and three `freebuff/*`), for the listista
+branches checked out in this worktree, and for `freebuff-base`. There were no
+open pull requests, no tags on `origin` and no stashes. The five stale branches
+on `origin` were deleted, so `main` is the only branch there. The other local
+branches belong to other chats on this shared machine and were left alone.
+
+The tags in this clone (`v0.38.2-1` and the rest) are not stranded listista
+work: they belong to the upstream Haiku project `kambuziarendal/listi`, which
+this clone also fetches, and they are still on that remote. They were not
+merged.
+
+### What was run
+
+32 new cases in `tests/test_fileops.cpp`, each driving the real
+`FileOps::copyAllResult` on a real tree:
+
+- overwrite and conflict: replace over a short, a longer and an empty file, a
+  hard link, a live symlink, a pipe and a 5 MiB file; keep both with the next
+  name taken and on a hidden file; skip; abort mid-job; both directions of a
+  file-versus-folder name clash; a move that replaces; a move that merges into
+  an existing folder; a move onto a folder that must keep its source;
+- permissions: a read-only destination folder, a folder without search
+  permission, an unreadable source file and folder, a read-only destination
+  file, a moved mode on overwrite;
+- shapes: an empty file and an empty folder, a dangling symlink, a socket, a
+  pipe in both directions, a symlinked destination folder, a link into the
+  source, a copy into its own folder through a link, a 254-byte name, 300- and
+  1,000-level trees;
+- cancellation: a bulk copy stopped by the user, and a large copy stopped while
+  its read-back runs on the second core;
+- the large-file verify path: replacing an existing destination, cancelling it,
+  and a write that stops part way through it.
+
+### Found and fixed: an unreadable folder was copied as an empty one
+
+`QDir(source).entryInfoList()` returns an empty list for a folder with no
+entries **and** for a folder this process may not read. The copy took the empty
+list as "nothing to copy": it created the destination folder and reported the
+source as copied. A user copying a folder they cannot read (mode `000`, a
+root-owned backup folder, a folder on a volume with a permission fault) was
+told the copy succeeded and got an empty folder. Nothing was written, but the
+missing files were not reported as missing either.
+
+Reproduced on `62bf46f4` by `copyUnreadableSourceFolderReportsAndLeavesNothing`
+and `copyUnreadableSubfolderFailsTheParent`; both failed there. When the
+listing comes back empty and `QDir::isReadable()` says the folder cannot be
+read, the item now fails with "Could not read the folder <name>", and the
+destination folder this job created for it is removed again, so a refused
+folder leaves nothing behind. Both cases pass now, and a readable empty folder
+still copies as before (`copyEmptyFolderCreatesIt`).
+
+### What matched and needed no change
+
+Every other case above passed on the first run. In particular: a file cannot
+take a folder's name and a folder cannot take a file's, in both copy and move,
+and the entry that was there keeps its bytes; a hard link is not written
+through when its other name is replaced; replacing a symlink replaces the link,
+not its target; an empty file truncates an existing destination; keep both
+picks the next free name and keeps a hidden file hidden; skip counts the item
+and writes nothing; abort stops the job after the copies before it; a move
+merges into an existing folder and removes the source only after every file
+arrived; a socket is refused and publishes nothing; a pipe replaces a file and
+a file replaces a pipe; the copy into a 1,000-level tree is exact; a 254-byte
+name copies; cancellation of a bulk copy and of a large copy leaves no staged
+file and no published half; and the large-file second-core verify survives a
+replaced destination, a cancel and a write that stops at 1 MiB.
+
+### Still open
+
+- **A destination path within about 50 bytes of `PATH_MAX` fails**, because the
+  staged sibling adds a 50-byte private name: a file copied into a folder whose
+  path is 4,052 bytes fails with "Could not write <target>" although the final
+  name fits. Reproduced with `tests/copy_job` on a 1,345-level tree. It fails
+  cleanly (nothing published, the item is reported), so it is a limit, not data
+  loss. The fix needs a short staged name with an exclusive create, or
+  `openat`/`renameat`, and was not made here.
+- **ENOSPC is still simulated**, not produced: this host has no root, so a
+  volume cannot be mounted full. A file-size limit (`RLIMIT_FSIZE`) makes the
+  write stop in the same branch, and `copyLargeFileWhoseWriteFailsKeepsTheDestination`
+  now covers that branch for a file above the second-core threshold.
+- A hard link is still copied as its own file, a sparse file is copied dense,
+  and a name that is not valid UTF-8 still cannot pass through
+  `FileOps::copyAllResult`; the window copies those through `RawName`.
+- Keep both falls back to the original name after 9,998 taken candidates, so a
+  folder holding ten thousand copies of one name would replace the destination
+  instead of keeping both. Not reachable by hand, and not hit by any test.
 
 ## The copy against the conditions users hit (13 December 2026)
 

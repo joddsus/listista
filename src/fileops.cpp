@@ -1218,6 +1218,19 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
                                                       | QDir::Hidden | QDir::System,
                                                   QDir::Name);
         }
+        // A folder this process cannot list returns no entries, which is the
+        // same answer as an empty folder. Reporting it as copied would tell
+        // the user a folder arrived when not one file inside it was even
+        // listed: a silent empty copy. The folder this job created is removed
+        // again, so a refused folder leaves nothing behind.
+        if (children.isEmpty() && !QDir(source).isReadable()) {
+            if (created)
+                QDir().rmdir(destination);
+            if (error)
+                *error = QObject::tr("Could not read the folder %1")
+                             .arg(QFileInfo(source).fileName());
+            return FileOps::CopyFailed;
+        }
         for (const QFileInfo &child : children) {
             if (cancelledNow(progress))
                 return FileOps::CopyAborted;

@@ -1,13 +1,19 @@
 #include <QtTest/QtTest>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QTemporaryDir>
+
+#include <cstring>
 
 #ifdef Q_OS_UNIX
 #include <csignal>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
 #endif
 
 #if defined(__linux__)
@@ -61,6 +67,38 @@ private slots:
     void copyUnreadableSourceKeepsTheDestination();
     void copyWhenTheWriteFailsKeepsTheDestination();
     void copyFolderWhoseDestinationLinksInsideIsRefused();
+    void copyEmptyFileReplacesTheDestination();
+    void copyFileOntoAFolderIsRefusedAndKeepsIt();
+    void copyFolderOntoAFileIsRefusedAndKeepsIt();
+    void copyKeepBothPicksTheNextFreeName();
+    void copyIntoAReadOnlyFolderKeepsTheDestination();
+    void copyLargeFileReplacesTheDestination();
+    void copyOverOneHardLinkKeepsTheOther();
+    void copyOverwriteAppliesTheSourceMode();
+    void copyEmptyFolderCreatesIt();
+    void copyDanglingSymlinkIntoAnEmptyFolder();
+    void copySocketIsRefusedWithoutPublishing();
+    void copyLongNameAtTheFilesystemLimit();
+    void copyDeeplyNestedTreeKeepsEveryFile();
+    void cancelStopsACopyAndLeavesNoStagedFile();
+    void cancelStopsALargeCopyWithoutHanging();
+    void copyPipeReplacesAnExistingFile();
+    void copyFileReplacesAnExistingPipe();
+    void copyIntoAFolderWithoutSearchPermissionKeepsTheDestination();
+    void copyUnreadableSourceFolderReportsAndLeavesNothing();
+    void copyKeepBothOnAHiddenFile();
+    void copyVeryDeepTreeKeepsEveryFile();
+    void copyLargeFileWhoseWriteFailsKeepsTheDestination();
+    void copyOverASymlinkKeepsItsTarget();
+    void copySkipLeavesTheDestinationAlone();
+    void copyUnreadableSubfolderFailsTheParent();
+    void copyIntoASymlinkedFolderWorks();
+    void moveReplacesAnExistingDestination();
+    void moveOntoAFolderKeepsTheSource();
+    void copyFolderIntoALinkPointingInsideItIsRefused();
+    void copyIntoItsOwnFolderThroughALinkIsAlreadyThere();
+    void moveMergesIntoAnExistingFolder();
+    void conflictAbortStopsTheJobAndKeepsTheDestination();
 };
 
 namespace {
@@ -1348,6 +1386,1080 @@ void TestFileOps::copyFolderWhoseDestinationLinksInsideIsRefused()
     QFile kept(source + QStringLiteral("/sub/file.txt"));
     QVERIFY(kept.open(QIODevice::ReadOnly));
     QCOMPARE(kept.readAll(), QByteArray("data"));
+}
+
+// An empty source must replace the destination's bytes with nothing. The
+// read-back of an empty file hashes no bytes, and its digest must still match
+// the write-time digest or a valid empty file would be refused.
+void TestFileOps::copyEmptyFileReplacesTheDestination()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/empty.bin");
+    writeFile(source, QByteArray());
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/empty.bin");
+    writeFile(existing, QByteArray("old contents that must go"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 1);
+    QCOMPARE(QFileInfo(existing).size(), 0);
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("empty.bin")});
+}
+
+// A file cannot take the place of a folder. The refusal must leave the folder
+// and everything in it alone, and must not leave a staged copy beside it.
+void TestFileOps::copyFileOntoAFolderIsRefusedAndKeepsIt()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/blocked.txt");
+    writeFile(source, QByteArray("file's bytes"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir + QStringLiteral("/blocked.txt")));
+    writeFile(targetDir + QStringLiteral("/blocked.txt/inner.txt"), QByteArray("inner"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(!result.failed.isEmpty(), "a file must not replace a folder");
+    const QString folder = targetDir + QStringLiteral("/blocked.txt");
+    QVERIFY(QFileInfo(folder).isDir());
+    QFile inner(folder + QStringLiteral("/inner.txt"));
+    QVERIFY(inner.open(QIODevice::ReadOnly));
+    QCOMPARE(inner.readAll(), QByteArray("inner"));
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("blocked.txt")});
+}
+
+// A folder cannot take the place of a file either. The file keeps its bytes
+// and no staged copy of the folder's contents is left behind.
+void TestFileOps::copyFolderOntoAFileIsRefusedAndKeepsIt()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/thing");
+    QVERIFY(QDir().mkpath(source));
+    writeFile(source + QStringLiteral("/inner.txt"), QByteArray("inner"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/thing");
+    writeFile(existing, QByteArray("keep me"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(!result.failed.isEmpty(), "a folder must not replace a file");
+    QVERIFY(QFileInfo(existing).isFile());
+    QFile kept(existing);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("keep me"));
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("thing")});
+}
+
+// Keep both must not overwrite the name it would have picked. With "a.txt" and
+// "a (2).txt" taken, the copy belongs at "a (3).txt".
+void TestFileOps::copyKeepBothPicksTheNextFreeName()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/a.txt");
+    writeFile(source, QByteArray("new"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    writeFile(targetDir + QStringLiteral("/a.txt"), QByteArray("one"));
+    writeFile(targetDir + QStringLiteral("/a (2).txt"), QByteArray("two"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictKeepBoth;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 1);
+
+    const auto contents = [](const QString &path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return QByteArray("<missing>");
+        return file.readAll();
+    };
+    QCOMPARE(contents(targetDir + QStringLiteral("/a.txt")), QByteArray("one"));
+    QCOMPARE(contents(targetDir + QStringLiteral("/a (2).txt")), QByteArray("two"));
+    QCOMPARE(contents(targetDir + QStringLiteral("/a (3).txt")), QByteArray("new"));
+}
+
+// A folder that refuses new names must fail the item and keep what is already
+// there; the staged copy lives in that folder, so it cannot be created either.
+void TestFileOps::copyIntoAReadOnlyFolderKeepsTheDestination()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("This platform has no folder permissions to make the write fail.");
+    const QString source = tmp.path() + QStringLiteral("/source.txt");
+    writeFile(source, QByteArray("new"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/source.txt");
+    writeFile(existing, QByteArray("precious"));
+    QVERIFY(QFile::setPermissions(targetDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+
+    QFile probe(targetDir + QStringLiteral("/probe"));
+    if (probe.open(QIODevice::WriteOnly)) {
+        probe.close();
+        QFile::remove(targetDir + QStringLiteral("/probe"));
+        QFile::setPermissions(targetDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                            | QFileDevice::ExeOwner);
+        QSKIP("this user can write to a read-only folder, so the refusal cannot be seen");
+    }
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QFile::setPermissions(targetDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                        | QFileDevice::ExeOwner);
+
+    QVERIFY2(!result.failed.isEmpty(), "a read-only folder must fail the copy");
+    QFile kept(existing);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("precious"));
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("source.txt")});
+}
+
+// The large-file path verifies on a second core. Replacing an existing name
+// with it must still publish the whole copy over the old bytes.
+void TestFileOps::copyLargeFileReplacesTheDestination()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/large.bin");
+    QByteArray payload;
+    payload.resize(int(FileOps::kReadbackOnSecondCoreBytes) + 1024 * 1024);
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char((i * 17 + (i >> 7)) & 0xff);
+    writeFile(source, payload);
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/large.bin");
+    writeFile(existing, QByteArray("old bytes"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 1);
+    QFile replaced(existing);
+    QVERIFY(replaced.open(QIODevice::ReadOnly));
+    QCOMPARE(replaced.readAll(), payload);
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("large.bin")});
+}
+
+// Replacing a name must not write through it: a hard link to the same file
+// keeps its own byte-for-byte contents after the copy takes the other name.
+void TestFileOps::copyOverOneHardLinkKeepsTheOther()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/source.txt");
+    writeFile(source, QByteArray("new data"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString first = targetDir + QStringLiteral("/source.txt");
+    const QString second = targetDir + QStringLiteral("/second-link.txt");
+    writeFile(first, QByteArray("old data"));
+    // A real hard link: QFile::link makes a symbolic link on Unix.
+    QCOMPARE(::link(QFile::encodeName(first).constData(), QFile::encodeName(second).constData()), 0);
+    QCOMPARE(QFileInfo(first).size(), QFileInfo(second).size());
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QFile copied(first);
+    QVERIFY(copied.open(QIODevice::ReadOnly));
+    QCOMPARE(copied.readAll(), QByteArray("new data"));
+    QFile untouched(second);
+    QVERIFY(untouched.open(QIODevice::ReadOnly));
+    QCOMPARE(untouched.readAll(), QByteArray("old data"));
+#else
+    QSKIP("Hard links are a Unix control on this platform");
+#endif
+}
+
+// Replacing a file carries the source's permissions over; a copy that kept the
+// spent destination's mode would make a script non-executable.
+void TestFileOps::copyOverwriteAppliesTheSourceMode()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a copy to preserve.");
+    const QString source = tmp.path() + QStringLiteral("/script.sh");
+    writeFile(source, QByteArray("#!/bin/sh\n"));
+    QVERIFY(QFile::setPermissions(source, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                              | QFileDevice::ExeOwner));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/script.sh");
+    writeFile(existing, QByteArray("plain"));
+    QVERIFY(QFile::setPermissions(existing, QFileDevice::ReadOwner));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    const QFileDevice::Permissions mode = QFileInfo(existing).permissions();
+    QVERIFY2((mode & QFileDevice::ExeOwner) != 0, "the copy must keep the executable bit");
+}
+
+void TestFileOps::copyEmptyFolderCreatesIt()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/empty-folder");
+    QVERIFY(QDir().mkpath(source));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    const QString copied = targetDir + QStringLiteral("/empty-folder");
+    QVERIFY(QFileInfo(copied).isDir());
+    QCOMPARE(QDir(copied).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+}
+
+// A link whose target is not there is still a link: the copy recreates it with
+// the same text instead of failing or creating the file it names.
+void TestFileOps::copyDanglingSymlinkIntoAnEmptyFolder()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the case has no meaning here.");
+    const QString source = tmp.path() + QStringLiteral("/broken");
+    QVERIFY(QFile::link(QStringLiteral("nowhere-at-all"), source));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    const QString copied = targetDir + QStringLiteral("/broken");
+    QVERIFY(QFileInfo(copied).isSymLink());
+    QCOMPARE(TreeSnapshot::readLinkTarget(copied), QStringLiteral("nowhere-at-all"));
+    QVERIFY(!QFileInfo::exists(copied));
+}
+
+// A socket cannot be copied as a file. The job must report it and must not
+// publish anything under its name.
+void TestFileOps::copySocketIsRefusedWithoutPublishing()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/folder");
+    QVERIFY(QDir().mkpath(source));
+    writeFile(source + QStringLiteral("/ordinary.txt"), QByteArray("data"));
+
+    const QByteArray socketPath = QFile::encodeName(source + QStringLiteral("/sock"));
+    const int descriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    QVERIFY(descriptor >= 0);
+    struct sockaddr_un address = {};
+    address.sun_family = AF_UNIX;
+    QVERIFY(size_t(socketPath.size()) < sizeof(address.sun_path));
+    std::memcpy(address.sun_path, socketPath.constData(), size_t(socketPath.size()));
+    const bool bound = ::bind(descriptor, reinterpret_cast<struct sockaddr *>(&address),
+                              sizeof(address)) == 0;
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    ::close(descriptor);
+    if (!bound) {
+        QFile::remove(source + QStringLiteral("/sock"));
+        QSKIP("this machine did not bind a Unix socket in the test folder");
+    }
+
+    QVERIFY2(!result.failed.isEmpty(), "a socket must be reported, not copied");
+    QVERIFY(!error.isEmpty());
+    const QString copied = targetDir + QStringLiteral("/folder");
+    QVERIFY(!QFileInfo::exists(copied + QStringLiteral("/sock")));
+    QFile ordinary(copied + QStringLiteral("/ordinary.txt"));
+    QVERIFY(ordinary.open(QIODevice::ReadOnly));
+    QCOMPARE(ordinary.readAll(), QByteArray("data"));
+    QCOMPARE(QDir(copied).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("ordinary.txt")});
+#else
+    QSKIP("Unix sockets are a Unix control");
+#endif
+}
+
+// A name of 254 bytes is the longest most filesystems take. The copy stages the
+// file under a private name, so the long name must reach the destination.
+void TestFileOps::copyLongNameAtTheFilesystemLimit()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString longName = QString(250, QLatin1Char('x')) + QStringLiteral(".dat");
+    const QString source = tmp.path() + QLatin1Char('/') + longName;
+    QFile probe(source);
+    if (!probe.open(QIODevice::WriteOnly)) {
+        QSKIP("this filesystem refuses a 254-byte name, so there is nothing to copy");
+    }
+    probe.write("long name");
+    probe.close();
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    const QString copied = targetDir + QLatin1Char('/') + longName;
+    QVERIFY(QFileInfo::exists(copied));
+    QFile check(copied);
+    QVERIFY(check.open(QIODevice::ReadOnly));
+    QCOMPARE(check.readAll(), QByteArray("long name"));
+}
+
+// Deep nesting is walked by recursion. Three hundred levels must copy whole
+// without exhausting the stack or losing the file at the bottom.
+void TestFileOps::copyDeeplyNestedTreeKeepsEveryFile()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/tree");
+    QVERIFY(QDir().mkpath(source));
+    QString deepest = source;
+    for (int level = 0; level < 300; ++level)
+        deepest += QStringLiteral("/d");
+    QVERIFY(QDir().mkpath(deepest));
+    writeFile(deepest + QStringLiteral("/bottom.txt"), QByteArray("bottom"));
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QString copiedDeepest = targetDir + QStringLiteral("/tree");
+    for (int level = 0; level < 300; ++level)
+        copiedDeepest += QStringLiteral("/d");
+    QFile bottom(copiedDeepest + QStringLiteral("/bottom.txt"));
+    QVERIFY2(bottom.open(QIODevice::ReadOnly), "the file at the bottom must arrive");
+    QCOMPARE(bottom.readAll(), QByteArray("bottom"));
+}
+
+// Cancelling a bulk copy must stop it, publish nothing half-written and leave
+// no staged file behind for the next job to trip over.
+void TestFileOps::cancelStopsACopyAndLeavesNoStagedFile()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/folder");
+    QVERIFY(QDir().mkpath(source));
+    const QByteArray payload(1024, 'c');
+    for (int index = 0; index < 300; ++index)
+        writeFile(source + QStringLiteral("/file_%1.dat").arg(index), payload);
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    bool stop = false;
+    int done = 0;
+    FileOps::Progress progress;
+    progress.cancelled = [&stop]() { return stop; };
+    progress.itemDone = [&stop, &done]() {
+        if (++done == 10)
+            stop = true;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+
+    QVERIFY2(result.cancelled, "the job must report that it was stopped");
+    QCOMPARE(done, 10);
+    const QString copied = targetDir + QStringLiteral("/folder");
+    const QStringList names = QDir(copied).entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                     | QDir::Hidden, QDir::Name);
+    QVERIFY2(names.size() < 300, "a stopped copy must not finish the folder");
+    for (const QString &name : names) {
+        QVERIFY2(!name.startsWith(QStringLiteral(".listista-")),
+                 qPrintable(QStringLiteral("a staged file stayed behind: %1").arg(name)));
+        QFile file(copied + QLatin1Char('/') + name);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), payload);
+    }
+}
+
+// Cancelling a large copy stops the writer while the read-back runs on the
+// second core. The job must return, publish nothing and leave no staged file:
+// a worker still reading the staged file would otherwise hang the join.
+void TestFileOps::cancelStopsALargeCopyWithoutHanging()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/large.bin");
+    const qint64 size = FileOps::kReadbackOnSecondCoreBytes + 4 * 1024 * 1024;
+    QFile out(source);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    const QByteArray chunk(256 * 1024, 'l');
+    for (qint64 written = 0; written < size; written += chunk.size())
+        QCOMPARE(out.write(chunk), qint64(chunk.size()));
+    out.close();
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    bool stop = false;
+    qint64 stepped = 0;
+    FileOps::Progress progress;
+    progress.cancelled = [&stop]() { return stop; };
+    progress.step = [&stepped, &stop](qint64 bytes) {
+        stepped += bytes;
+        if (stepped >= 1024 * 1024)
+            stop = true;
+    };
+
+    QElapsedTimer clock;
+    clock.start();
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    const qint64 elapsed = clock.elapsed();
+
+    QVERIFY2(result.cancelled, "the job must report that it was stopped");
+    QVERIFY2(elapsed < 10000, qPrintable(QStringLiteral("the join took %1 ms").arg(elapsed)));
+    QVERIFY(!QFileInfo::exists(targetDir + QStringLiteral("/large.bin")));
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+}
+
+// Replacing a regular file with a pipe is a real copy: the pipe takes the name
+// and the old bytes go away, without the job trying to read the pipe.
+void TestFileOps::copyPipeReplacesAnExistingFile()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/pipe");
+    QCOMPARE(::mkfifo(QFile::encodeName(source).constData(), 0640), 0);
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/pipe");
+    writeFile(existing, QByteArray("old bytes"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 1);
+
+    struct stat copied = {};
+    QCOMPARE(::lstat(QFile::encodeName(existing).constData(), &copied), 0);
+    QVERIFY2(S_ISFIFO(copied.st_mode), "the destination must be the pipe, not the old file");
+#else
+    QSKIP("Pipes are not available on this platform");
+#endif
+}
+
+// And the other way: a regular file takes the place of a pipe. The pipe's name
+// must not stay behind as a special entry that reads would block on.
+void TestFileOps::copyFileReplacesAnExistingPipe()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/item.txt");
+    writeFile(source, QByteArray("fresh bytes"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/item.txt");
+    QCOMPARE(::mkfifo(QFile::encodeName(existing).constData(), 0640), 0);
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QVERIFY(QFileInfo(existing).isFile());
+    QFile check(existing);
+    QVERIFY(check.open(QIODevice::ReadOnly));
+    QCOMPARE(check.readAll(), QByteArray("fresh bytes"));
+#else
+    QSKIP("Pipes are not available on this platform");
+#endif
+}
+
+// A folder that allows writing a name but not searching it refuses the staged
+// file itself: the item fails and what was there stays.
+void TestFileOps::copyIntoAFolderWithoutSearchPermissionKeepsTheDestination()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("This platform has no folder permissions to make the write fail.");
+    const QString source = tmp.path() + QStringLiteral("/source.txt");
+    writeFile(source, QByteArray("new"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/source.txt");
+    writeFile(existing, QByteArray("precious"));
+    QVERIFY(QFile::setPermissions(targetDir, QFileDevice::WriteOwner));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QFile::setPermissions(targetDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                        | QFileDevice::ExeOwner);
+
+    QVERIFY2(!result.failed.isEmpty(), "a folder without search permission must fail the copy");
+    QFile kept(existing);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("precious"));
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("source.txt")});
+}
+
+// A folder that cannot be listed fails the item instead of copying nothing and
+// reporting success.
+void TestFileOps::copyUnreadableSourceFolderReportsAndLeavesNothing()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("This platform has no folder permissions to make reading fail.");
+    const QString source = tmp.path() + QStringLiteral("/locked");
+    QVERIFY(QDir().mkpath(source));
+    writeFile(source + QStringLiteral("/inside.txt"), QByteArray("inside"));
+    QVERIFY(QFile::setPermissions(source, QFileDevice::WriteOwner));
+
+    QDir probe(source);
+    if (!probe.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
+        QFile::setPermissions(source, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                          | QFileDevice::ExeOwner);
+        QSKIP("this user can list a folder with no permission bits (root)");
+    }
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QFile::setPermissions(source, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                      | QFileDevice::ExeOwner);
+
+    QVERIFY2(!result.failed.isEmpty(), "an unreadable folder must fail the item");
+    QVERIFY(!error.isEmpty());
+    const QString copied = targetDir + QStringLiteral("/locked");
+    QCOMPARE(QDir(copied).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+}
+
+// Keep both on a hidden file must keep it hidden: a name that loses its leading
+// dot turns a settings file into a visible one.
+void TestFileOps::copyKeepBothOnAHiddenFile()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/.profile");
+    writeFile(source, QByteArray("new"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    writeFile(targetDir + QStringLiteral("/.profile"), QByteArray("old"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictKeepBoth;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    const QStringList names = QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                        | QDir::Hidden, QDir::Name);
+    QCOMPARE(names.size(), 2);
+    QFile old(targetDir + QStringLiteral("/.profile"));
+    QVERIFY(old.open(QIODevice::ReadOnly));
+    QCOMPARE(old.readAll(), QByteArray("old"));
+    QString kept;
+    for (const QString &name : names) {
+        if (name != QStringLiteral(".profile"))
+            kept = name;
+    }
+    QVERIFY2(kept.startsWith(QLatin1Char('.')),
+             qPrintable(QStringLiteral("the kept copy is visible as %1").arg(kept)));
+    QFile fresh(targetDir + QLatin1Char('/') + kept);
+    QVERIFY(fresh.open(QIODevice::ReadOnly));
+    QCOMPARE(fresh.readAll(), QByteArray("new"));
+}
+
+// Deep nesting is walked by recursion. A thousand levels must copy whole, so a
+// real backup tree cannot exhaust the stack.
+void TestFileOps::copyVeryDeepTreeKeepsEveryFile()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/tree");
+    QVERIFY(QDir().mkpath(source));
+    QString deepest = source;
+    for (int level = 0; level < 1000; ++level)
+        deepest += QStringLiteral("/d");
+    QVERIFY(QDir().mkpath(deepest));
+    writeFile(deepest + QStringLiteral("/bottom.txt"), QByteArray("bottom"));
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QString copiedDeepest = targetDir + QStringLiteral("/tree");
+    for (int level = 0; level < 1000; ++level)
+        copiedDeepest += QStringLiteral("/d");
+    QFile bottom(copiedDeepest + QStringLiteral("/bottom.txt"));
+    QVERIFY2(bottom.open(QIODevice::ReadOnly), "the file at the bottom must arrive");
+    QCOMPARE(bottom.readAll(), QByteArray("bottom"));
+}
+
+// A large file whose write stops (a full volume, a file-size limit) must fail
+// the item without hanging the second-core join and without touching the old
+// destination.
+void TestFileOps::copyLargeFileWhoseWriteFailsKeepsTheDestination()
+{
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/large.bin");
+    const qint64 size = FileOps::kReadbackOnSecondCoreBytes + 2 * 1024 * 1024;
+    QFile out(source);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    const QByteArray chunk(256 * 1024, 'w');
+    for (qint64 written = 0; written < size; written += chunk.size())
+        QCOMPARE(out.write(chunk), qint64(chunk.size()));
+    out.close();
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/large.bin");
+    writeFile(existing, QByteArray("precious"));
+
+    struct rlimit before = {};
+    if (::getrlimit(RLIMIT_FSIZE, &before) != 0)
+        QSKIP("this process has no file-size limit to make a write fail");
+    if (before.rlim_max != RLIM_INFINITY && before.rlim_max < 1024 * 1024)
+        QSKIP("this process may not lower its file-size limit");
+    ::signal(SIGXFSZ, SIG_IGN);
+    struct rlimit small = before;
+    small.rlim_cur = 1024 * 1024;
+    if (::setrlimit(RLIMIT_FSIZE, &small) != 0)
+        QSKIP("this process may not lower its file-size limit");
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QElapsedTimer clock;
+    clock.start();
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    const qint64 elapsed = clock.elapsed();
+    ::setrlimit(RLIMIT_FSIZE, &before);
+
+    QVERIFY2(!result.failed.isEmpty(), "a write that stops must fail the item");
+    QVERIFY2(elapsed < 10000, qPrintable(QStringLiteral("the failure took %1 ms").arg(elapsed)));
+    QFile kept(existing);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("precious"));
+    QCOMPARE(QDir(targetDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("large.bin")});
+#else
+    QSKIP("A file-size limit is a Unix control");
+#endif
+}
+
+// Replacing a symlink replaces the link itself, not the file it names: the link
+// target keeps its bytes and the destination becomes the copied file.
+void TestFileOps::copyOverASymlinkKeepsItsTarget()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the case has no meaning here.");
+    const QString source = tmp.path() + QStringLiteral("/name.txt");
+    writeFile(source, QByteArray("new"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString target = targetDir + QStringLiteral("/other.txt");
+    writeFile(target, QByteArray("keep"));
+    const QString link = targetDir + QStringLiteral("/name.txt");
+    QVERIFY(QFile::link(target, link));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+
+    QVERIFY(!QFileInfo(link).isSymLink());
+    QFile copied(link);
+    QVERIFY(copied.open(QIODevice::ReadOnly));
+    QCOMPARE(copied.readAll(), QByteArray("new"));
+    QFile kept(target);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("keep"));
+}
+
+// Skip answers a conflict by writing nothing at all and counting the item as
+// skipped, not as copied.
+void TestFileOps::copySkipLeavesTheDestinationAlone()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/name.txt");
+    writeFile(source, QByteArray("new"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/name.txt");
+    writeFile(existing, QByteArray("keep"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictSkip;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 0);
+    QCOMPARE(result.itemsSkipped, 1);
+    QFile kept(existing);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("keep"));
+}
+
+// One folder inside a copy that cannot be listed fails the parent copy, and the
+// empty folder the job made for it does not stay behind as if it were copied.
+void TestFileOps::copyUnreadableSubfolderFailsTheParent()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("This platform has no folder permissions to make reading fail.");
+    const QString source = tmp.path() + QStringLiteral("/parent");
+    QVERIFY(QDir().mkpath(source + QStringLiteral("/locked")));
+    writeFile(source + QStringLiteral("/good.txt"), QByteArray("good"));
+    writeFile(source + QStringLiteral("/locked/inside.txt"), QByteArray("inside"));
+    QVERIFY(QFile::setPermissions(source + QStringLiteral("/locked"),
+                                  QFileDevice::WriteOwner));
+
+    QDir probe(source + QStringLiteral("/locked"));
+    if (!probe.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
+        QFile::setPermissions(source + QStringLiteral("/locked"),
+                              QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                  | QFileDevice::ExeOwner);
+        QSKIP("this user can list a folder with no permission bits (root)");
+    }
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, FileOps::Progress());
+    QFile::setPermissions(source + QStringLiteral("/locked"),
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                              | QFileDevice::ExeOwner);
+
+    QVERIFY2(!result.failed.isEmpty(), "an unreadable child must fail the parent copy");
+    QVERIFY(!error.isEmpty());
+    QFile good(targetDir + QStringLiteral("/parent/good.txt"));
+    QVERIFY(good.open(QIODevice::ReadOnly));
+    QCOMPARE(good.readAll(), QByteArray("good"));
+    QVERIFY2(!QFileInfo(targetDir + QStringLiteral("/parent/locked")).exists(),
+             "the refused folder must not stay behind as an empty copy");
+}
+
+// A destination folder that is a symbolic link is where the copy goes, and the
+// link itself stays a link.
+void TestFileOps::copyIntoASymlinkedFolderWorks()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the case has no meaning here.");
+    const QString source = tmp.path() + QStringLiteral("/name.txt");
+    writeFile(source, QByteArray("data"));
+    const QString realDir = tmp.path() + QStringLiteral("/real");
+    QVERIFY(QDir().mkpath(realDir));
+    const QString linkedDir = tmp.path() + QStringLiteral("/linked");
+    QVERIFY(QFile::link(realDir, linkedDir));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, linkedDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QVERIFY(QFileInfo(linkedDir).isSymLink());
+    QFile copied(realDir + QStringLiteral("/name.txt"));
+    QVERIFY(copied.open(QIODevice::ReadOnly));
+    QCOMPARE(copied.readAll(), QByteArray("data"));
+}
+
+// A move onto an existing name with Replace must deliver the new bytes and only
+// then remove the source.
+void TestFileOps::moveReplacesAnExistingDestination()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/name.txt");
+    writeFile(source, QByteArray("new bytes"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString existing = targetDir + QStringLiteral("/name.txt");
+    writeFile(existing, QByteArray("old bytes that must go"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, true, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QVERIFY(!QFileInfo::exists(source));
+    QFile moved(existing);
+    QVERIFY(moved.open(QIODevice::ReadOnly));
+    QCOMPARE(moved.readAll(), QByteArray("new bytes"));
+}
+
+// A move that cannot deliver must keep the source: deleting it would lose the
+// only copy of the file.
+void TestFileOps::moveOntoAFolderKeepsTheSource()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/name.txt");
+    writeFile(source, QByteArray("must survive"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir + QStringLiteral("/name.txt")));
+    writeFile(targetDir + QStringLiteral("/name.txt/inner.txt"), QByteArray("inner"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, true, &error, progress);
+    QVERIFY2(!result.failed.isEmpty(), "a move onto a folder must be reported");
+    QFile kept(source);
+    QVERIFY2(kept.open(QIODevice::ReadOnly), "the source of a failed move must stay");
+    QCOMPARE(kept.readAll(), QByteArray("must survive"));
+    QFile inner(targetDir + QStringLiteral("/name.txt/inner.txt"));
+    QVERIFY(inner.open(QIODevice::ReadOnly));
+    QCOMPARE(inner.readAll(), QByteArray("inner"));
+}
+
+// A destination folder that is a link back into the source must be refused
+// before anything is written: the copy would otherwise walk the children it
+// creates and never stop.
+void TestFileOps::copyFolderIntoALinkPointingInsideItIsRefused()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the case has no meaning here.");
+    const QString source = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(source + QStringLiteral("/sub")));
+    writeFile(source + QStringLiteral("/sub/keep.txt"), QByteArray("keep"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString link = targetDir + QStringLiteral("/source");
+    QVERIFY(QFile::link(source + QStringLiteral("/sub"), link));
+
+    // Replace keeps the link as the destination, so the guard has to see it.
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(!result.failed.isEmpty(), "a link into the source must be refused");
+    QVERIFY2(error.contains(QStringLiteral("into itself")), qPrintable(error));
+    QVERIFY(QFileInfo(link).isSymLink());
+    QFile keep(source + QStringLiteral("/sub/keep.txt"));
+    QVERIFY(keep.open(QIODevice::ReadOnly));
+    QCOMPARE(keep.readAll(), QByteArray("keep"));
+    QCOMPARE(QDir(source + QStringLiteral("/sub"))
+                 .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("keep.txt")});
+}
+
+// A folder reached through a link is the same folder: copying a file into it
+// must report "already there" instead of writing a duplicate beside itself.
+void TestFileOps::copyIntoItsOwnFolderThroughALinkIsAlreadyThere()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    if (!TestPlatform::canCreateSymlinks(tmp.path()))
+        QSKIP("This machine cannot make symbolic links, so the case has no meaning here.");
+    const QString folder = tmp.path() + QStringLiteral("/real");
+    QVERIFY(QDir().mkpath(folder));
+    const QString source = folder + QStringLiteral("/name.txt");
+    writeFile(source, QByteArray("data"));
+    const QString link = tmp.path() + QStringLiteral("/view");
+    QVERIFY(QFile::link(folder, link));
+
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, link, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.itemsCopied, 1);
+    QCOMPARE(QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList{QStringLiteral("name.txt")});
+    QFile kept(source);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), QByteArray("data"));
+}
+
+// Moving a folder onto a folder of the same name merges them, and only after
+// every file arrived is the source removed.
+void TestFileOps::moveMergesIntoAnExistingFolder()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/Photos");
+    QVERIFY(QDir().mkpath(source));
+    writeFile(source + QStringLiteral("/a.txt"), QByteArray("a"));
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir + QStringLiteral("/Photos")));
+    writeFile(targetDir + QStringLiteral("/Photos/b.txt"), QByteArray("b"));
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, true, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QVERIFY(!QFileInfo::exists(source));
+
+    const QString merged = targetDir + QStringLiteral("/Photos");
+    QCOMPARE(QDir(merged).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
+                                    QDir::Name),
+             (QStringList{QStringLiteral("a.txt"), QStringLiteral("b.txt")}));
+    QFile moved(merged + QStringLiteral("/a.txt"));
+    QVERIFY(moved.open(QIODevice::ReadOnly));
+    QCOMPARE(moved.readAll(), QByteArray("a"));
+}
+
+// Answering Abort stops the job where it is: what came before is published,
+// the destination that raised the question keeps its bytes, and the sources
+// not reached are not touched.
+void TestFileOps::conflictAbortStopsTheJobAndKeepsTheDestination()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(source));
+    const QString firstSource = source + QStringLiteral("/a.txt");
+    const QString secondSource = source + QStringLiteral("/b.txt");
+    const QString thirdSource = source + QStringLiteral("/c.txt");
+    writeFile(firstSource, QByteArray("a"));
+    writeFile(secondSource, QByteArray("b"));
+    writeFile(thirdSource, QByteArray("c"));
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    const QString kept = targetDir + QStringLiteral("/b.txt");
+    writeFile(kept, QByteArray("keep"));
+
+    bool stopped = false;
+    FileOps::Progress progress;
+    progress.cancelled = [&stopped]() { return stopped; };
+    progress.requestCancel = [&stopped]() { stopped = true; };
+    progress.conflict = [](const QString &, const QString &target) {
+        return target.endsWith(QStringLiteral("/b.txt")) ? FileOps::ConflictAbort
+                                                         : FileOps::ConflictReplace;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({firstSource, secondSource, thirdSource}, targetDir, false,
+                                 &error, progress);
+
+    QVERIFY2(result.cancelled, "Abort must report the job as stopped");
+    QCOMPARE(result.itemsCopied, 1);
+    QVERIFY(QFileInfo(targetDir + QStringLiteral("/a.txt")).exists());
+    QVERIFY2(!QFileInfo::exists(targetDir + QStringLiteral("/c.txt")),
+             "the source after the abort must not be copied");
+    QFile keptFile(kept);
+    QVERIFY(keptFile.open(QIODevice::ReadOnly));
+    QCOMPARE(keptFile.readAll(), QByteArray("keep"));
+    QVERIFY(QFileInfo::exists(thirdSource));
 }
 
 QTEST_MAIN(TestFileOps)

@@ -78,6 +78,28 @@ name copies; cancellation of a bulk copy and of a large copy leaves no staged
 file and no published half; and the large-file second-core verify survives a
 replaced destination, a cancel and a write that stops at 1 MiB.
 
+### Verification on the pushed head
+
+```
+cd /tmp/b3 && ctest -j4
+# 100% tests passed out of 73
+./tests/test_fileops
+# Totals: 70 passed, 0 failed, 1 skipped
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/crashcopy.py --files 5000 \
+    --binary /tmp/b3/tests/copy_job
+# PASS: every file reported complete has its name, its size and its exact
+# contents after SIGKILL (10%, 50%, 90%, after JOB-OK, and three kills inside
+# the 64 MiB write)
+LD_LIBRARY_PATH=$HOME/qt-env/lib python3 tools/bench_copy.py --rounds 5 \
+    --listista /tmp/b3/tests/copy_job
+# PASS: every copy matched its source byte for byte, link for link
+```
+
+The one skipped case is the read-only-folder refusal, which cannot be seen by a
+user who can write to a read-only folder. The pre-fix run is the pre-fix
+commit's `src/` with this test file on top: both unreadable-folder cases fail
+there and pass here.
+
 ### Still open
 
 - **A destination path within about 50 bytes of `PATH_MAX` fails**, because the

@@ -107,6 +107,7 @@ private slots:
     void renameRefusesANameThatIsAPath();
     void renameAcceptsAPathWithATrailingSlash();
     void trashReportsAnUnwritableFolderInsteadOfCopyingIt();
+    void trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved();
 };
 
 namespace {
@@ -2905,6 +2906,53 @@ void TestFileOps::trashReportsAnUnwritableFolderInsteadOfCopyingIt()
     QVERIFY2(!result.error.contains(QStringLiteral("inside.txt")), qPrintable(result.error));
 #else
     QSKIP("The rename this case is about is refused by Unix folder permissions");
+#endif
+}
+
+// Sending a folder to the trash across filesystems copies it first and then
+// removes the original. Removing a tree can stop half way when one of its
+// folders may not be written: what was already removed exists only in the copy,
+// so the copy has to stay, with the record that can bring it back.
+void TestFileOps::trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved()
+{
+#ifdef Q_OS_UNIX
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no folder permissions to make the removal fail.");
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    QTemporaryDir sourceRoot(QStringLiteral("/dev/shm/listista-trashkeep-XXXXXX"));
+    const QString elsewhere = otherFilesystemPath(sourceRoot, home.path());
+    if (elsewhere.isEmpty())
+        QSKIP("this machine has no second filesystem to trash across");
+    DataHomeGuard guard(home.path());
+
+    const QString folder = elsewhere + QStringLiteral("/mixed");
+    QVERIFY(QDir().mkpath(folder + QStringLiteral("/locked")));
+    writeFile(folder + QStringLiteral("/alpha.txt"), QByteArray("first"));
+    writeFile(folder + QStringLiteral("/locked/beta.txt"), QByteArray("second"));
+    QVERIFY(::chmod(QFile::encodeName(folder + QStringLiteral("/locked")).constData(), 0555) == 0);
+
+    const FileOps::TrashResult result = FileOps::moveToTrashDetailed({folder});
+    ::chmod(QFile::encodeName(folder + QStringLiteral("/locked")).constData(), 0755);
+
+    QCOMPARE(result.failed.size(), 1);
+    QVERIFY(result.trashed.isEmpty());
+    QVERIFY2(result.error.contains(QStringLiteral("part of")), qPrintable(result.error));
+
+    // What the removal did take is in the trash, under a record that names its
+    // original place, so a restore can put it back.
+    const QString stored = home.path() + QStringLiteral("/Trash/files/mixed");
+    QVERIFY(QFileInfo::exists(stored + QStringLiteral("/alpha.txt")));
+    QVERIFY(QFileInfo::exists(home.path() + QStringLiteral("/Trash/info/mixed.trashinfo")));
+    // The part that could not go is still where it was.
+    QVERIFY(QFileInfo::exists(folder + QStringLiteral("/locked/beta.txt")));
+
+    // The copy keeps the source's modes, so the fixture can only go once its
+    // own folder is writable.
+    ::chmod(QFile::encodeName(stored + QStringLiteral("/locked")).constData(), 0755);
+    QVERIFY(QDir(stored).removeRecursively());
+#else
+    QSKIP("The removal this case is about is refused by Unix folder permissions");
 #endif
 }
 

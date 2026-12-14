@@ -3993,17 +3993,29 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
         }
 
         if (!removeTreeLocal(info.absoluteFilePath(), &copyError, noProgress)) {
-            // The item is not trashed, because its original is still there. The
-            // copy that was made for it goes too: an entry with no record can
-            // never be restored, so keeping it would look like a second copy
-            // the user deleted and could only be emptied, not brought back.
-            QFile::remove(infoPath);
-            discardTrashCopy(targetPath);
             result.failed.append(path);
-            result.errors.append(copyError.isEmpty()
-                                     ? QObject::tr("Could not remove %1 after copying it to the trash")
-                                           .arg(info.fileName())
-                                     : copyError);
+            // Removing a tree can stop half way. If it removed nothing, the copy
+            // is redundant and goes with its record: an entry with no record
+            // can never be restored, and this one would only look like a second
+            // copy the user deleted. If part of the source is gone, the copy
+            // holds the only remaining copy of what went, so it stays, with its
+            // record, where the user can bring it back.
+            const QStringList gone
+                = TreeSnapshot::compare(source, TreeSnapshot::capture(info.absoluteFilePath()));
+            if (gone.isEmpty()) {
+                QFile::remove(infoPath);
+                discardTrashCopy(targetPath);
+                result.errors.append(copyError.isEmpty()
+                                         ? QObject::tr("Could not remove %1 after copying it to the "
+                                                       "trash")
+                                               .arg(info.fileName())
+                                         : copyError);
+            } else {
+                result.errors.append(
+                    QObject::tr("Only part of %1 could be removed; the copy in the trash "
+                                "holds all of it")
+                        .arg(info.fileName()));
+            }
             continue;
         }
 

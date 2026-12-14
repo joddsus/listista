@@ -675,10 +675,18 @@ bool sourceInodeOf(const QFile &file, SourceInode *identity, SourceTimes *times 
     if (descriptor < 0 || ::fstat(descriptor, &info) != 0)
         return false;
     if (times) {
+        // macOS spells the same two fields st_mtimespec and st_atimespec.
+#if defined(Q_OS_MACOS) || defined(Q_OS_MAC)
+        times->modifiedNs
+            = qint64(info.st_mtimespec.tv_sec) * 1000000000LL + qint64(info.st_mtimespec.tv_nsec);
+        times->accessedNs
+            = qint64(info.st_atimespec.tv_sec) * 1000000000LL + qint64(info.st_atimespec.tv_nsec);
+#else
         times->modifiedNs
             = qint64(info.st_mtim.tv_sec) * 1000000000LL + qint64(info.st_mtim.tv_nsec);
         times->accessedNs
             = qint64(info.st_atim.tv_sec) * 1000000000LL + qint64(info.st_atim.tv_nsec);
+#endif
     }
     if (info.st_nlink < 2)
         return false;

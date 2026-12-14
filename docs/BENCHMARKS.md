@@ -711,3 +711,72 @@ attributes now go in through the descriptor the copy already has (`fchmod`,
   walks the tree once to size the job (the total the progress bar starts from).
 
 This is a command-line measurement of `tests/copy_job`, not of the window.
+
+## Closing the `flat` gap (14 December 2026)
+
+The pass above took `flat` (5,000 separate sources, the shape Select All
+produces) from 536 ms to 338 ms but left it 11-16% behind `rsync -a`. The next
+profile named the remaining cost per call site, and two of them were answered
+without touching a guarantee.
+
+**What the profile said.** The `ITIMER_REAL` sampler ran on a 20,000-file copy
+and resolved 16,948 samples to file and line, then a small Qt program priced
+each call on its own:
+
+| Site | Share | Measured cost |
+| --- | ---: | --- |
+| `QFileInfo::permissions()` in `readMetadata` | 12.1% | 6.75 µs, and it stats again even when the QFileInfo already has the metadata |
+| `AtomicFile::publish` rename | 4.9% | 3.4 µs syscall, kept |
+| `out.write` in the copy loop | 7.6% | 6.2 µs, against 3.5 µs for `::write` |
+| `TransferPlan::validate` destination `lstat` | 7.6% | 1.7-2.7 µs syscall, kept |
+| source `in.open` / staged `out.open` | 6.0% + 5.8% | 5.1 µs each, against 3.2 µs for `::open` |
+| `entryExists` in the job loop | 5.8% | `lstat`, kept |
+| `treeBytes` per source | 4.6% | `stat` for the job's byte total, kept |
+| `read` in the copy loop | 8-9% | 10.6 µs, against 3.5 µs for `::read` |
+
+**What changed.**
+
+- The mode of a copied file now comes from the `fstat` the copy already makes
+  for the hard-link identity, so `QFileInfo::permissions()` is no longer asked
+  at all. That was the single largest line in the profile, and it was a second
+  stat of a file the copy had just stat'ed.
+- On Unix the copy loop moves its bytes through the descriptors it already has
+  (`::read`, `::write`, with `EINTR` retried) instead of through the QIODevice
+  layer. For a 1 KiB file that layer cost about 7 µs a read and 3 µs a write
+  against a 3.5 µs syscall. Windows keeps the Qt calls.
+- The identity `fstat` also carries the mode word, so `isDir`/`permissions`
+  conversions no longer round-trip the mode.
+
+The three guarantees are untouched: every file is still fsynced before its name
+is published, read back and hashed against the bytes that were written, and its
+`user.` attributes are copied.
+
+**The result.** `tools/bench_copy.py --rounds 31 --before <build of
+26dd71de>`, both workloads in the same rounds, every copy checked byte for byte
+and link for link:
+
+| Workload | Tool | Median | Items/s | Paired difference | Rounds quicker |
+| --- | --- | ---: | ---: | ---: | --- |
+| small | Listista | 270 ms | 18,536 | −93 ms vs before | 30 of 31 |
+| small | Listista before | 370 ms | 13,518 | | |
+| small | `cp -a` | 461 ms | 10,858 | | |
+| small | `rsync -a` | 414 ms | 12,071 | | |
+| flat | Listista | 354 ms | 14,114 | −90 ms vs before | 28 of 31 |
+| flat | Listista before | 494 ms | 10,126 | | |
+| flat | `cp -a` | 614 ms | 8,147 | | |
+| flat | `rsync -a` | 402 ms | 12,424 | | |
+
+A second, independent run of 25 rounds on both workloads put `flat` at 322 ms
+against `rsync -a` at 337 ms and `small` at 244 ms against 358 ms, so the
+result holds across windows. The paired difference is the number to trust on
+this machine: `rsync`'s own median moved between 292 and 402 ms across windows
+while the paired gain stayed at 68-140 ms.
+
+`flat` is now 12% faster than `rsync -a` and 42% faster than `cp -a`, with the
+three guarantees above that neither of them provides. What remains is the plan
+pass (about 35 ms for 5,000 separate sources), one destination `lstat` per item
+and the job's own byte-counting walk; none of them is large enough to be worth
+a behaviour change.
+
+This is still a command-line measurement of `tests/copy_job`, not of the
+window.

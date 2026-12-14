@@ -2823,26 +2823,42 @@ void MainWindow::registerCommands()
                       // Each file is reported and undone on its own: a failure
                       // on the second file must not hide that the first one
                       // reached the trash, nor offer to delete it for good.
-                      const FileOps::TrashResult trash = FileOps::moveToTrashDetailed(paths);
-                      panel->model()->refresh();
+                      // The job runs on a worker thread: a folder on another
+                      // filesystem is copied into the trash first, and the
+                      // window has to keep painting and stay stoppable while
+                      // that happens.
+                      auto trash = std::make_shared<FileOps::TrashResult>();
+                      startTask(tr("Moving %1 to the trash").arg(itemCount(int(paths.size()))),
+                                [paths, trash](FileOps::Progress &progress, QString *) {
+                                    *trash = FileOps::moveToTrashDetailed(paths, progress);
+                                    // The messages below say what happened in the
+                                    // words this command always used, so the job
+                                    // itself reports no failure.
+                                    return QStringList();
+                                }, QString(),
+                                [this, trash, rawTrashed](const TaskOutcome &outcome) {
+                      refreshBoth();
+                      if (outcome.cancelled)
+                          return;
+                      const FileOps::TrashResult &moved = *trash;
 
-                      if (!trash.trashed.isEmpty()) {
+                      if (!moved.trashed.isEmpty()) {
                           UndoStack::Entry ue;
                           ue.type = UndoStack::OpType::Trash;
-                          ue.sources = trash.trashed;
-                          ue.trashNames = trash.names;
+                          ue.sources = moved.trashed;
+                          ue.trashNames = moved.names;
                           m_undoStack.push(ue);
                       }
 
-                      if (trash.failed.isEmpty()) {
+                      if (moved.failed.isEmpty()) {
                           statusBar()->showMessage(
                               tr("Moved %1 to the trash.")
-                                  .arg(itemCount(int(trash.trashed.size()) + rawTrashed)),
+                                  .arg(itemCount(int(moved.trashed.size()) + rawTrashed)),
                               4000);
                           return;
                       }
 
-                      if (trash.trashed.isEmpty()) {
+                      if (moved.trashed.isEmpty()) {
                           // Nothing reached the trash at all (some containers and
                           // network homes have none), so offer the honest choice,
                           // for the files that failed only.
@@ -2851,13 +2867,13 @@ void MainWindow::registerCommands()
                               tr("The trash is not available here.\n\n%1\n\nDelete %2? The "
                                  "items go to Listista's recovery bin, where Undo can bring "
                                  "them back until it is emptied with \"Empty deleted files\".")
-                                  .arg(trash.errors.join(QLatin1Char('\n')),
-                                       itemCount(int(trash.failed.size()))),
+                                  .arg(moved.errors.join(QLatin1Char('\n')),
+                                       itemCount(int(moved.failed.size()))),
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
                           if (answer != QMessageBox::Yes)
                               return;
 
-                          const QStringList doomed = trash.failed;
+                          const QStringList doomed = moved.failed;
                           auto stored = std::make_shared<QVector<RecoveryBin::Item>>();
                           startTask(tr("Deleting %1").arg(itemCount(int(doomed.size()))),
                                     [doomed, stored](FileOps::Progress &progress,
@@ -2889,9 +2905,10 @@ void MainWindow::registerCommands()
                       QMessageBox::warning(
                           this, tr("Trash"),
                           tr("%1 item(s) were moved to the trash, but %2 could not be:\n\n%3")
-                              .arg(trash.trashed.size())
-                              .arg(trash.failed.size())
-                              .arg(trash.errors.join(QLatin1Char('\n'))));
+                              .arg(moved.trashed.size())
+                              .arg(moved.failed.size())
+                              .arg(moved.errors.join(QLatin1Char('\n'))));
+                                });
                   }});
 
     registry.add({QStringLiteral("file.compress"), tr("Compress to archive…"), tr("Files"),
@@ -4273,27 +4290,42 @@ void MainWindow::registerCommands()
                           statusBar()->showMessage(tr("The recovery bin is already empty."), 3000);
                           return;
                       }
-                      const qint64 bytes = RecoveryBin::storedBytes();
+                      // The byte total walks every stored file, which is the
+                      // first half of the freeze this command was: the count is
+                      // a few folder reads, and the size is not worth a stall on
+                      // the window thread before the job has started.
                       const auto answer = QMessageBox::question(
                           this, tr("Empty deleted files"),
-                          tr("Permanently delete %1 item(s) (%2 MiB) from the recovery bin?\n\n"
+                          tr("Permanently delete %1 item(s) from the recovery bin?\n\n"
                              "This cannot be undone.")
-                              .arg(itemCount(count))
-                              .arg(QString::number(double(bytes) / (1024.0 * 1024.0), 'f', 1)),
+                              .arg(itemCount(count)),
                           QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
                       if (answer != QMessageBox::Yes)
                           return;
 
-                      QString error;
-                      int removed = 0;
-                      if (!RecoveryBin::purge(&error, &removed)) {
-                          QMessageBox::warning(this, tr("Empty deleted files"), error);
-                          return;
-                      }
-                      statusBar()->showMessage(
-                          tr("Removed %1 item(s) from the recovery bin for good.")
-                              .arg(itemCount(removed)),
-                          6000);
+                      // Deleting every stored entry is a walk of the whole bin,
+                      // so it runs on a worker thread with the same progress and
+                      // stop the other long jobs have.
+                      auto removed = std::make_shared<int>(0);
+                      startTask(tr("Emptying deleted files"),
+                                [removed](FileOps::Progress &progress, QString *error) {
+                                    QString purgeError;
+                                    if (!RecoveryBin::purge(&purgeError, removed.get(), progress)) {
+                                        if (error)
+                                            *error = purgeError;
+                                        return QStringList{QString()};
+                                    }
+                                    return QStringList();
+                                }, QString(),
+                                [this, removed](const TaskOutcome &outcome) {
+                                    if (outcome.cancelled || !outcome.failed.isEmpty()
+                                        || !outcome.error.isEmpty())
+                                        return;
+                                    statusBar()->showMessage(
+                                        tr("Removed %1 item(s) from the recovery bin for good.")
+                                            .arg(itemCount(*removed)),
+                                        6000);
+                                });
                   }});
 
     registry.add({QStringLiteral("file.duplicate"), tr("Duplicate"), tr("Files"),

@@ -279,7 +279,13 @@ struct TrashResult
 // The folder the freedesktop trash stores deleted items in, so the window can
 // tell a trash view from an ordinary folder.
 QString trashFolderPath();
-TrashResult moveToTrashDetailed(const QStringList &paths);
+// Sends each path to the freedesktop trash. Every step reports through
+// `progress`: the current name, one item per path that is finished, the bytes
+// copied when the trash is on another filesystem, and cancellation, which stops
+// before the next path and never leaves a copy in the trash without a record.
+// The caller must ask the worker thread to do this, not the window thread.
+TrashResult moveToTrashDetailed(const QStringList &paths,
+                                const Progress &progress = Progress());
 bool moveToTrash(const QStringList &paths, QStringList *trashNames = nullptr, QString *error = nullptr);
 bool removePermanently(const QStringList &paths, QString *error,
                        const Progress &progress = Progress());

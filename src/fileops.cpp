@@ -3902,7 +3902,7 @@ void discardTrashCopy(const QString &path)
 
 } // namespace
 
-TrashResult moveToTrashDetailed(const QStringList &paths)
+TrashResult moveToTrashDetailed(const QStringList &paths, const Progress &progress)
 {
     TrashResult result;
     const QString base = trashBaseDir();
@@ -3915,12 +3915,22 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
         return result;
     }
 
-    const Progress noProgress;
+    // One item per path: the window shows which one it is on, and the job
+    // counts the paths it has finished.
+    const auto itemFinished = [&progress]() {
+        if (progress.itemDone)
+            progress.itemDone();
+    };
     for (const QString &path : paths) {
+        if (cancelled(progress))
+            break;
         const QFileInfo info(path);
+        if (progress.current)
+            progress.current(info.fileName());
         if (!info.exists() && !info.isSymLink()) {
             result.failed.append(path);
             result.errors.append(QObject::tr("%1 does not exist").arg(QFileInfo(path).fileName()));
+            itemFinished();
             continue;
         }
 
@@ -3932,6 +3942,7 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
         if (!infoFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             result.failed.append(path);
             result.errors.append(QObject::tr("Could not write %1").arg(infoPath));
+            itemFinished();
             continue;
         }
 
@@ -3946,6 +3957,7 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
         if (QFile::rename(info.absoluteFilePath(), targetPath)) {
             result.trashed.append(path);
             result.names.append(trashName);
+            itemFinished();
             continue;
         }
 
@@ -3960,6 +3972,7 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
             result.errors.append(QObject::tr("Could not move %1 to the trash: it is a folder "
                                              "that cannot be written")
                                      .arg(info.fileName()));
+            itemFinished();
             continue;
         }
 
@@ -3968,14 +3981,17 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
         // verified; a failed or cancelled copy must never take the source.
         QString copyError;
         const FileOps::CopyStatus copied = copyRecursivelyImpl(info.absoluteFilePath(), targetPath,
-                                                               &copyError, noProgress, true);
+                                                               &copyError, progress, true);
         if (copied != FileOps::CopyOk) {
             QFile::remove(infoPath);
             discardTrashCopy(targetPath);
+            if (cancelled(progress))
+                break; // the user stopped the job; nothing of this item is left behind
             result.failed.append(path);
             result.errors.append(copyError.isEmpty()
                                      ? QObject::tr("Could not move %1 to the trash").arg(info.fileName())
                                      : copyError);
+            itemFinished();
             continue;
         }
 
@@ -3989,10 +4005,11 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
             result.errors.append(QObject::tr("Verification failed for %1: %2")
                                      .arg(info.fileName(),
                                           differences.mid(0, 4).join(QStringLiteral("; "))));
+            itemFinished();
             continue;
         }
 
-        if (!removeTreeLocal(info.absoluteFilePath(), &copyError, noProgress)) {
+        if (!removeTreeLocal(info.absoluteFilePath(), &copyError, progress)) {
             result.failed.append(path);
             // Removing a tree can stop half way. If it removed nothing, the copy
             // is redundant and goes with its record: an entry with no record
@@ -4016,11 +4033,13 @@ TrashResult moveToTrashDetailed(const QStringList &paths)
                                 "holds all of it")
                         .arg(info.fileName()));
             }
+            itemFinished();
             continue;
         }
 
         result.trashed.append(path);
         result.names.append(trashName);
+        itemFinished();
     }
 
     result.error = result.errors.join(QLatin1Char('\n'));

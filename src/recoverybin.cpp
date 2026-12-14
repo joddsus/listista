@@ -917,37 +917,46 @@ QVector<StoredEntry> list(const QString &root)
     return entries;
 }
 
-bool purge(QString *error, int *entriesRemoved)
+bool purge(QString *error, int *entriesRemoved, const FileOps::Progress &progress)
 {
-    int removed = 0;
-    const QString base = baseRoot();
-    QDir dir(base);
-    if (!dir.exists()) {
-        if (entriesRemoved)
-            *entriesRemoved = 0;
-        return true;
-    }
+    if (entriesRemoved)
+        *entriesRemoved = 0;
 
-    const QFileInfoList sessions = dir.entryInfoList(
+    // One whole entry at a time. Emptying a session folder in one walk would
+    // leave a record pointing at an entry that no longer exists when it stopped
+    // half way; this way an entry is either gone with its record or untouched.
+    QVector<Item> items;
+    const QVector<StoredEntry> stored = list();
+    items.reserve(stored.size());
+    for (const StoredEntry &entry : stored)
+        items.append(entry.item);
+
+    const BatchResult result = purgeEach(items, progress);
+    if (entriesRemoved)
+        *entriesRemoved = result.done;
+
+    // The sessions that are empty now go too, with any record left without an
+    // entry, so the bin does not keep one empty folder per past session.
+    const QFileInfoList sessions = QDir(baseRoot()).entryInfoList(
         QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
     for (const QFileInfo &session : sessions) {
-        if (session.isDir() && !session.isSymLink()) {
-            // Every stored entry is one item; its .entry record is not.
-            for (const QString &name : QDir(session.absoluteFilePath())
-                                           .entryList(QDir::AllEntries | QDir::NoDotAndDotDot
-                                                          | QDir::Hidden | QDir::System)) {
-                if (!name.endsWith(QStringLiteral(".entry")))
-                    ++removed;
-            }
-        } else {
-            ++removed;
+        if (!session.isDir() || session.isSymLink()) {
+            QFile::remove(session.absoluteFilePath());
+            continue;
         }
-        if (!FileOps::removePermanently({session.absoluteFilePath()}, error))
-            return false;
+        QDir folder(session.absoluteFilePath());
+        for (const QString &name : folder.entryList(QDir::Files | QDir::Hidden)) {
+            if (name.endsWith(QStringLiteral(".entry")))
+                QFile::remove(folder.filePath(name));
+        }
+        QDir().rmdir(folder.absolutePath());
     }
 
-    if (entriesRemoved)
-        *entriesRemoved = removed;
+    if (!result.error.isEmpty()) {
+        if (error)
+            *error = result.error;
+        return false;
+    }
     return true;
 }
 

@@ -126,9 +126,13 @@ BatchResult restoreEach(const QVector<Item> &items,
 BatchResult purgeEach(const QVector<Item> &items,
                       const FileOps::Progress &progress = FileOps::Progress());
 
-// Deletes everything the bin holds, across all sessions. Returns how many
-// entries were removed.
-bool purge(QString *error, int *entriesRemoved = nullptr);
+// Deletes everything the bin holds, across all sessions, one whole entry at a
+// time: a cancelled purge leaves entries that are complete, never half of one,
+// and every removed entry takes its record with it. Stops when
+// progress.cancelled(), and `entriesRemoved` counts the entries that fully went.
+// Like every other long call here, it belongs on a worker thread.
+bool purge(QString *error, int *entriesRemoved = nullptr,
+           const FileOps::Progress &progress = FileOps::Progress());
 
 // What the whole bin holds, for the confirmation dialog.
 int storedCount();

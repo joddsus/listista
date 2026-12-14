@@ -204,7 +204,7 @@ Status redoMkdir(UndoStack::Entry *entry, QString *error, const FileOps::Progres
     return Status::Done;
 }
 
-Status redoTrash(UndoStack::Entry *entry, QString *error, const FileOps::Progress &)
+Status redoTrash(UndoStack::Entry *entry, QString *error, const FileOps::Progress &progress)
 {
     if (entry->sources.isEmpty()) {
         if (error)
@@ -230,7 +230,7 @@ Status redoTrash(UndoStack::Entry *entry, QString *error, const FileOps::Progres
         paths.append(path);
     }
 
-    const FileOps::TrashResult trashed = FileOps::moveToTrashDetailed(paths);
+    const FileOps::TrashResult trashed = FileOps::moveToTrashDetailed(paths, progress);
     if (trashed.trashed.isEmpty()) {
         if (error) {
             *error = trashed.error.isEmpty() ? QObject::tr("Could not move anything to the trash.")

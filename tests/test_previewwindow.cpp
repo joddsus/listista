@@ -19,6 +19,8 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <QThread>
+
 #include <functional>
 #include <memory>
 
@@ -27,6 +29,7 @@
 #include "fileops.h"
 #include "listerview.h"
 #include "mainwindow.h"
+#include "operationdialog.h"
 #include "panel.h"
 #include "rawname.h"
 #include "recoverybin.h"
@@ -222,6 +225,85 @@ bool makeRawFile(const QByteArray &path, const QByteArray &content)
 #endif
 }
 
+// A window that cannot answer a timer for a second is a window the user sees
+// freeze. This asks for a tick every 10 ms and remembers the longest gap, which
+// is the time the window thread could not paint or take a click.
+class WindowHeartbeat
+{
+public:
+    void start()
+    {
+        m_timer.setInterval(10);
+        QObject::connect(&m_timer, &QTimer::timeout, [this]() {
+            const qint64 now = m_clock.nsecsElapsed();
+            if (m_last > 0) {
+                const qint64 gap = (now - m_last) / 1000000;
+                if (gap > m_worstMs) {
+                    m_worstMs = gap;
+                    m_worstAtMs = now / 1000000;
+                }
+            }
+            m_last = now;
+            ++m_ticks;
+        });
+        m_clock.start();
+        m_timer.start();
+    }
+    void stop() { m_timer.stop(); }
+    qint64 worstMs() const { return m_worstMs; }
+    qint64 worstAtMs() const { return m_worstAtMs; }
+    int ticks() const { return m_ticks; }
+
+private:
+    QTimer m_timer;
+    QElapsedTimer m_clock;
+    qint64 m_last = 0;
+    qint64 m_worstMs = 0;
+    qint64 m_worstAtMs = 0;
+    int m_ticks = 0;
+};
+
+bool writeFileOfSize(const QString &path, int bytes)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    const QByteArray block(64 * 1024, 'x');
+    int left = bytes;
+    while (left > 0) {
+        const int chunk = qMin(left, int(block.size()));
+        if (file.write(block.constData(), chunk) != chunk)
+            return false;
+        left -= chunk;
+    }
+    return true;
+}
+
+// The progress window every long job of the app shows while it runs.
+OperationDialog *operationDialogShown()
+{
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        if (auto *dialog = qobject_cast<OperationDialog *>(widget)) {
+            if (dialog->isVisible())
+                return dialog;
+        }
+    }
+    return nullptr;
+}
+
+bool waitFor(const std::function<bool()> &condition, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        if (condition())
+            return true;
+        QThread::msleep(5);
+    }
+    return condition();
+}
+
 } // namespace
 
 // The preview under each panel, driven through the real window: selection
@@ -265,6 +347,9 @@ private slots:
     void rawConflictKeepBothWritesTheExactName();
     void draggingARawNameIsRefused();
     void trashRestorePutsTheExactBytesBack();
+    void trashingALargeTreeKeepsTheWindowAnswering();
+    void cancellingALargeTrashLeavesNoEntryWithoutARecord();
+    void emptyingDeletedFilesKeepsTheWindowAnswering();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -1385,6 +1470,178 @@ void TestPreviewWindow::trashRestorePutsTheExactBytesBack()
     QCOMPARE(readRawBytes(source), QByteArrayLiteral("from the trash"));
     window.close();
 #endif
+}
+
+// Sending a large folder to the trash on another filesystem copies it first.
+// That work belongs on a worker thread: the command has to return while the copy
+// runs, the progress window has to be up, and the window has to keep answering
+// its own timer for the whole time.
+void TestPreviewWindow::trashingALargeTreeKeepsTheWindowAnswering()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-trashjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no second filesystem to trash across");
+    const QString folder = QDir(big.path()).filePath(QStringLiteral("big"));
+    QVERIFY(QDir().mkpath(folder));
+    const int files = 600;
+    for (int i = 0; i < files; ++i) {
+        QVERIFY(writeFileOfSize(QDir(folder).filePath(QStringLiteral("f%1.bin").arg(i)), 128 * 1024));
+    }
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->view()->selectAll();
+    QCOMPARE(panel->selectedUris().size(), 1);
+
+    WindowHeartbeat beat;
+    QElapsedTimer command;
+    beat.start();
+    command.start();
+    runCommand(QStringLiteral("file.trash"));
+    const qint64 commandMs = command.elapsed();
+    const bool stillThere = QFileInfo::exists(folder);
+    const bool dialogAtReturn = operationDialogShown() != nullptr;
+    const bool finished = waitFor([&folder] { return !QFileInfo::exists(folder); }, 120000);
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("trash: the command returned after %lld ms, longest window stall %lld ms over %d ticks",
+          commandMs, stall, ticks);
+
+    QVERIFY2(finished, "the folder must reach the trash");
+    QVERIFY2(stillThere, "the command must return before the copy has finished");
+    QVERIFY2(dialogAtReturn, "the job must be running in the progress window while it copies");
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("the trash command blocked the window for %1 ms")
+                            .arg(commandMs)));
+
+    const QDir trashFiles(QDir(m_config.path()).filePath(QStringLiteral("Trash/files")));
+    const QDir trashInfo(QDir(m_config.path()).filePath(QStringLiteral("Trash/info")));
+    QVERIFY(QFileInfo(trashFiles.filePath(QStringLiteral("big"))).isDir());
+    QVERIFY(QFileInfo::exists(trashInfo.filePath(QStringLiteral("big.trashinfo"))));
+    window.close();
+}
+
+// Stopping a trash job that is still copying must leave nothing behind: no copy
+// in the trash without the record that can bring it back, and no half-removed
+// folder where it was.
+void TestPreviewWindow::cancellingALargeTrashLeavesNoEntryWithoutARecord()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-trashjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no second filesystem to trash across");
+    const QString folder = QDir(big.path()).filePath(QStringLiteral("big"));
+    QVERIFY(QDir().mkpath(folder));
+    const int files = 600;
+    for (int i = 0; i < files; ++i) {
+        QVERIFY(writeFileOfSize(QDir(folder).filePath(QStringLiteral("f%1.bin").arg(i)), 128 * 1024));
+    }
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->view()->selectAll();
+    QCOMPARE(panel->selectedUris().size(), 1);
+
+    runCommand(QStringLiteral("file.trash"));
+    QVERIFY2(waitFor([] { return operationDialogShown() != nullptr; }, 5000),
+             "a trash job must show the progress window it can be stopped from");
+
+    const QDir trashFiles(QDir(m_config.path()).filePath(QStringLiteral("Trash/files")));
+    // It has started writing the copy when its folder appears.
+    waitFor([&trashFiles] { return QFileInfo::exists(trashFiles.filePath(QStringLiteral("big"))); },
+            10000);
+    OperationDialog *dialog = operationDialogShown();
+    QVERIFY(dialog);
+    QMetaObject::invokeMethod(dialog, "cancelRequested", Qt::DirectConnection);
+    QVERIFY2(waitFor([] { return operationDialogShown() == nullptr; }, 120000),
+             "the job must stop when it is cancelled");
+
+    const QDir trashInfo(QDir(m_config.path()).filePath(QStringLiteral("Trash/info")));
+    const QStringList stored = trashFiles.entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                    | QDir::Hidden | QDir::System);
+    const QStringList records = trashInfo.entryList(QDir::Files | QDir::Hidden);
+    for (const QString &name : stored) {
+        QVERIFY2(records.contains(name + QStringLiteral(".trashinfo")),
+                 qPrintable(QStringLiteral("%1 is in the trash without its record").arg(name)));
+    }
+
+    // Either the folder reached the trash whole, or it is still where it was
+    // with every file in it. Nothing in between.
+    const bool trashed = stored.contains(QStringLiteral("big"));
+    const bool whole = QFileInfo::exists(folder)
+        && QDir(folder).entryList(QDir::Files | QDir::NoDotAndDotDot).size() == files;
+    QVERIFY2(trashed || whole,
+             "a cancelled trash must leave the folder whole, or fully in the trash with its "
+             "record");
+    window.close();
+}
+
+// Emptying the recovery bin deletes every stored entry. That belongs on a worker
+// thread too: the command has to return while the delete runs, and the window
+// has to keep answering.
+void TestPreviewWindow::emptyingDeletedFilesKeepsTheWindowAnswering()
+{
+    QTemporaryDir stash;
+    QVERIFY(stash.isValid());
+    const int entries = 600;
+    QStringList paths;
+    for (int i = 0; i < entries; ++i) {
+        const QString folder = QDir(stash.path()).filePath(QStringLiteral("entry-%1").arg(i));
+        QVERIFY(QDir().mkpath(folder));
+        for (int part = 0; part < 10; ++part) {
+            QVERIFY(writeFileOfSize(QDir(folder).filePath(QStringLiteral("part-%1.bin").arg(part)),
+                                    1024));
+        }
+        paths.append(folder);
+    }
+
+    MainWindow window{QString()};
+    const FileOps::TrashResult moved = FileOps::moveToTrashDetailed(paths);
+    QCOMPARE(moved.failed.size(), 0);
+    QCOMPARE(moved.trashed.size(), entries);
+
+    // The window's own "Empty trash" moves them into the recovery bin, which is
+    // already a task, so the bin is ready before the case takes its time.
+    answerNextQuestion();
+    runCommand(QStringLiteral("file.emptyTrash"));
+    // storedCount() only reads folder names; list() would walk every stored
+    // file, and this test must not be the thing that stalls the window thread.
+    QTRY_COMPARE_WITH_TIMEOUT(RecoveryBin::storedCount(), entries, 120000);
+
+    WindowHeartbeat beat;
+    QElapsedTimer command;
+    answerNextQuestion();
+    beat.start();
+    command.start();
+    runCommand(QStringLiteral("file.emptyRecovery"));
+    const qint64 commandMs = command.elapsed();
+    const bool stillFilled = RecoveryBin::storedCount() > 0;
+    const bool emptied = waitFor([] { return RecoveryBin::storedCount() == 0; }, 120000);
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("empty deleted files: the command returned after %lld ms, longest window stall %lld ms "
+          "ending at %lld ms, over %d ticks",
+          commandMs, stall, beat.worstAtMs(), ticks);
+
+    QVERIFY2(emptied, "every stored entry must go");
+    QVERIFY2(stillFilled, "the command must return before the bin is empty");
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("emptying the bin blocked the window for %1 ms")
+                            .arg(commandMs)));
+    window.close();
 }
 
 QTEST_MAIN(TestPreviewWindow)

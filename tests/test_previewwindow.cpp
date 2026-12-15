@@ -1,6 +1,7 @@
 #include <QtTest/QtTest>
 
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -14,6 +15,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPixmap>
+#include <QPointer>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -36,7 +38,11 @@
 #include "recoverybin.h"
 #include "testplatform.h"
 #include "vfs.h"
+#include "vfs_archive.h"
 #include "vfs_local.h"
+
+#include <archive.h>
+#include <archive_entry.h>
 
 #if defined(Q_OS_UNIX)
 #include <dirent.h>
@@ -280,6 +286,42 @@ bool writeFileOfSize(const QString &path, int bytes)
     return true;
 }
 
+// A .tar.bz2 holding one member of `bytes` zero bytes. Zeros compress to almost
+// nothing on disk, but listing the archive still has to decompress the whole
+// member to reach the end of the stream, which is what makes the listing slow.
+bool writeZeroTarBz2(const QString &path, const QString &member, qint64 bytes)
+{
+    struct archive *writer = archive_write_new();
+    if (!writer)
+        return false;
+    archive_write_set_format_pax_restricted(writer);
+    archive_write_add_filter_bzip2(writer);
+    bool ok = archive_write_open_filename(writer, QFile::encodeName(path).constData())
+        == ARCHIVE_OK;
+    struct archive_entry *entry = archive_entry_new();
+    if (entry) {
+        archive_entry_set_pathname(entry, member.toUtf8().constData());
+        archive_entry_set_size(entry, bytes);
+        archive_entry_set_filetype(entry, AE_IFREG);
+        archive_entry_set_perm(entry, 0644);
+        archive_entry_set_mtime(entry, 1700000000, 0);
+        ok = ok && archive_write_header(writer, entry) == ARCHIVE_OK;
+        archive_entry_free(entry);
+    } else {
+        ok = false;
+    }
+    const QByteArray block(1024 * 1024, '\0');
+    for (qint64 written = 0; ok && written < bytes;) {
+        const int chunk = int(qMin<qint64>(bytes - written, block.size()));
+        ok = archive_write_data(writer, block.constData(), size_t(chunk)) == chunk;
+        written += chunk;
+    }
+    if (ok)
+        ok = archive_write_close(writer) == ARCHIVE_OK;
+    archive_write_free(writer);
+    return ok;
+}
+
 // Bytes under a folder, read from the listing only. Used to say whether a copy
 // is finished without trusting that its folder simply exists yet.
 qint64 folderBytes(const QString &folder)
@@ -292,6 +334,30 @@ qint64 folderBytes(const QString &folder)
     }
     return total;
 }
+
+// A message box the case does not expect would sit in its own event loop and
+// hang the suite. This releases one and keeps its text, so the case can fail
+// with what the box said.
+struct UnexpectedBoxGuard
+{
+    QString text;
+    QTimer timer;
+
+    UnexpectedBoxGuard()
+    {
+        QObject::connect(&timer, &QTimer::timeout, [this]() {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *box = qobject_cast<QMessageBox *>(widget);
+                if (!box || !box->isVisible())
+                    continue;
+                if (text.isEmpty())
+                    text = box->windowTitle() + QStringLiteral(": ") + box->text();
+                box->accept();
+            }
+        });
+        timer.start(50);
+    }
+};
 
 // The progress window every long job of the app shows while it runs.
 OperationDialog *operationDialogShown()
@@ -366,6 +432,8 @@ private slots:
     void emptyingDeletedFilesKeepsTheWindowAnswering();
     void duplicatingALargeFolderKeepsTheWindowAnswering();
     void cancellingADuplicateLeavesNoHalfCopy();
+    void extractingALargeArchiveKeepsTheWindowAnswering();
+    void cancellingALargeArchiveListingLeavesItUntouched();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -388,6 +456,9 @@ void TestPreviewWindow::initTestCase()
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_config.path());
     Vfs::instance().addBackend(std::make_shared<LocalBackend>());
+    // The extract cases read an archive through the archive backend, which the
+    // real program registers beside the local one.
+    Vfs::instance().addBackend(std::make_shared<ArchiveBackend>());
 
     QVERIFY(QDir(m_root.path()).mkpath(QStringLiteral("source")));
     QVERIFY(QDir(m_root.path()).mkpath(QStringLiteral("dest")));
@@ -1762,6 +1833,140 @@ void TestPreviewWindow::cancellingADuplicateLeavesNoHalfCopy()
              "a cancelled duplicate must leave no half-made copy behind");
     QCOMPARE(folderBytes(folder), fullBytes);
     QCOMPARE(QDir(folder).entryList(QDir::Files | QDir::NoDotAndDotDot).size(), files);
+    window.close();
+}
+
+// Extract lists the archive's members before it copies anything, and listing a
+// compressed archive decompresses the whole file. That listing belongs on a
+// worker thread like the copy: the command has to return while the members are
+// read, with the progress window up, and the window has to keep answering.
+void TestPreviewWindow::extractingALargeArchiveKeepsTheWindowAnswering()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-extractjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no /dev/shm to hold a large archive");
+    const QString archive = QDir(big.path()).filePath(QStringLiteral("big.tar.bz2"));
+    // Big enough that listing it takes over a second on a fast machine: a
+    // bzip2 stream has to be decompressed whole to find the next member.
+    const qint64 memberBytes = 320LL * 1024 * 1024;
+    QVERIFY2(writeZeroTarBz2(archive, QStringLiteral("big.bin"), memberBytes),
+             "could not build the test archive");
+    const QString result = QDir(big.path()).filePath(QStringLiteral("big extracted/big.bin"));
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->view()->selectAll();
+    QCOMPARE(panel->selectedUris().size(), 1);
+
+    UnexpectedBoxGuard guard;
+    WindowHeartbeat beat;
+    QElapsedTimer command;
+    beat.start();
+    command.start();
+    runCommand(QStringLiteral("file.extract"));
+    const qint64 commandMs = command.elapsed();
+    const bool stillWorking = QFileInfo(result).size() < memberBytes;
+    const bool dialogAtReturn = operationDialogShown() != nullptr;
+    const bool finished
+        = waitFor([&result, memberBytes] {
+              return QFileInfo(result).exists() && QFileInfo(result).size() == memberBytes;
+          }, 120000)
+        && waitFor([] { return operationDialogShown() == nullptr; }, 120000);
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("extract: the command returned after %lld ms, longest window stall %lld ms over %d ticks",
+          commandMs, stall, ticks);
+
+    QVERIFY2(finished, "the archive must be extracted whole");
+    QVERIFY2(stillWorking, "the command must return before the archive is listed and extracted");
+    QVERIFY2(dialogAtReturn, "the listing must run in the progress window");
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("the extract command blocked the window for %1 ms")
+                            .arg(commandMs)));
+
+    // The archive is untouched and the member is the only thing extracted.
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    QVERIFY(QFileInfo(archive).exists());
+    QCOMPARE(QDir(QDir(big.path()).filePath(QStringLiteral("big extracted")))
+                 .entryList(QDir::Files | QDir::NoDotAndDotDot)
+                 .size(),
+             1);
+    window.close();
+}
+
+// Cancel that lands while the members are still being listed must stop the
+// listing at once: no folder is created, no member is written, and the archive
+// is left exactly as it was.
+void TestPreviewWindow::cancellingALargeArchiveListingLeavesItUntouched()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-extractjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no /dev/shm to hold a large archive");
+    const QString archive = QDir(big.path()).filePath(QStringLiteral("big.tar.bz2"));
+    const qint64 memberBytes = 320LL * 1024 * 1024;
+    QVERIFY2(writeZeroTarBz2(archive, QStringLiteral("big.bin"), memberBytes),
+             "could not build the test archive");
+    QFile original(archive);
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    const QByteArray before = QCryptographicHash::hash(original.readAll(), QCryptographicHash::Sha256);
+    original.close();
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->view()->selectAll();
+    QCOMPARE(panel->selectedUris().size(), 1);
+
+    UnexpectedBoxGuard guard;
+    QElapsedTimer command;
+    command.start();
+    runCommand(QStringLiteral("file.extract"));
+    const qint64 commandMs = command.elapsed();
+    QPointer<OperationDialog> dialog = operationDialogShown();
+    QVERIFY2(dialog, "the listing must show the progress window it can be stopped from");
+
+    // Let the reader get into the archive, then stop it while it lists.
+    QElapsedTimer headStart;
+    headStart.start();
+    while (headStart.elapsed() < 150)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    QVERIFY2(dialog && dialog->isVisible(),
+             "the listing finished before the cancel could land on it");
+    QElapsedTimer cancelClock;
+    cancelClock.start();
+    QMetaObject::invokeMethod(dialog.data(), "cancelRequested", Qt::DirectConnection);
+    const bool stopped = waitFor([] { return operationDialogShown() == nullptr; }, 5000);
+    const qint64 cancelMs = cancelClock.elapsed();
+    qInfo("cancel extract: the command returned after %lld ms, the listing stopped in %lld ms",
+          commandMs, cancelMs);
+
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("the extract command blocked the window for %1 ms")
+                            .arg(commandMs)));
+    QVERIFY2(stopped, "the listing must stop when it is cancelled");
+    QVERIFY2(cancelMs < 600,
+             qPrintable(QStringLiteral("cancel took %1 ms, so it waited for the whole listing")
+                            .arg(cancelMs)));
+
+    // Nothing was created next to the archive, and the archive's bytes are the
+    // same as before.
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    const QStringList entries = QDir(big.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                           | QDir::Hidden | QDir::System);
+    QCOMPARE(entries, QStringList{QStringLiteral("big.tar.bz2")});
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    QCOMPARE(QCryptographicHash::hash(original.readAll(), QCryptographicHash::Sha256), before);
     window.close();
 }
 

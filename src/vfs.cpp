@@ -326,7 +326,8 @@ VfsBackend *Vfs::backendFor(const QString &scheme) const
     return it == m_backends.constEnd() ? nullptr : it.value().get();
 }
 
-bool Vfs::list(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error)
+bool Vfs::list(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error,
+               const std::function<bool()> &cancelled)
 {
     const VfsUri parsed = VfsUri::parse(uri);
     VfsBackend *backend = backendFor(parsed.scheme);
@@ -336,6 +337,8 @@ bool Vfs::list(const QString &uri, bool includeHidden, QVector<Entry> *entries, 
         return false;
     }
 
+    if (cancelled)
+        return backend->listCancellable(parsed, includeHidden, entries, error, cancelled);
     return backend->list(parsed, includeHidden, entries, error);
 }
 

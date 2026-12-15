@@ -250,7 +250,7 @@ bool ArchiveBackend::openForRead(struct archive *handle, const QString &archiveP
 }
 
 bool ArchiveBackend::itemsFor(const QString &archivePath, QVector<ArchiveItem> *items,
-                              QString *error)
+                              QString *error, const std::function<bool()> &cancelled)
 {
     QMutexLocker cacheLocker(&m_cacheMutex);
     const QFileInfo info(archivePath);
@@ -293,35 +293,60 @@ bool ArchiveBackend::itemsFor(const QString &archivePath, QVector<ArchiveItem> *
 
     QVector<ArchiveItem> collected;
     struct archive_entry *entry = nullptr;
+    bool wasCancelled = false;
 
+    // To find the next header of a compressed archive libarchive must first
+    // decompress the data of the member before it, and archive_read_data_skip
+    // does that whole stream in one call that cannot be stopped. When the
+    // caller can cancel, the data is read in blocks and the question asked
+    // between them, so stopping a listing of a large archive is quick.
     while (archive_read_next_header(handle, &entry) == ARCHIVE_OK) {
+        if (cancelled && cancelled()) {
+            wasCancelled = true;
+            break;
+        }
         const char *rawName = archive_entry_pathname(entry);
-        if (!rawName) {
-            archive_read_data_skip(handle);
-            continue;
+        const QString path = rawName ? cleanArchiveName(QString::fromUtf8(rawName)) : QString();
+        if (!path.isEmpty()) {
+            ArchiveItem item;
+            item.path = path;
+            const mode_t type = archive_entry_filetype(entry);
+            item.isDir = type == AE_IFDIR || item.path.endsWith(QLatin1Char('/'));
+            item.isSymLink = type == AE_IFLNK || archive_entry_symlink(entry) != nullptr;
+            item.size = item.isDir ? 0 : archive_entry_size(entry);
+
+            const time_t mtime = archive_entry_mtime(entry);
+            if (mtime > 0)
+                item.modified = QDateTime::fromSecsSinceEpoch(mtime);
+
+            collected.append(item);
         }
 
-        ArchiveItem item;
-        item.path = cleanArchiveName(QString::fromUtf8(rawName));
-        if (item.path.isEmpty()) {
+        if (cancelled) {
+            char scratch[64 * 1024];
+            for (;;) {
+                if (cancelled()) {
+                    wasCancelled = true;
+                    break;
+                }
+                const la_ssize_t got = archive_read_data(handle, scratch, sizeof scratch);
+                if (got <= 0)
+                    break;
+            }
+            if (wasCancelled)
+                break;
+        } else {
             archive_read_data_skip(handle);
-            continue;
         }
-
-        const mode_t type = archive_entry_filetype(entry);
-        item.isDir = type == AE_IFDIR || item.path.endsWith(QLatin1Char('/'));
-        item.isSymLink = type == AE_IFLNK || archive_entry_symlink(entry) != nullptr;
-        item.size = item.isDir ? 0 : archive_entry_size(entry);
-
-        const time_t mtime = archive_entry_mtime(entry);
-        if (mtime > 0)
-            item.modified = QDateTime::fromSecsSinceEpoch(mtime);
-
-        collected.append(item);
-        archive_read_data_skip(handle);
     }
 
     archive_read_free(handle);
+
+    if (wasCancelled) {
+        if (error)
+            *error = QStringLiteral("Cancelled");
+        return false;
+    }
 
     // Keep the cache bounded: an archive per recently visited container is
     // plenty, and it makes stepping in and out of the same zip instant.
@@ -338,10 +363,17 @@ bool ArchiveBackend::itemsFor(const QString &archivePath, QVector<ArchiveItem> *
 bool ArchiveBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                           QString *error)
 {
+    return listCancellable(uri, includeHidden, entries, error, std::function<bool()>());
+}
+
+bool ArchiveBackend::listCancellable(const VfsUri &uri, bool includeHidden,
+                                     QVector<Entry> *entries, QString *error,
+                                     const std::function<bool()> &cancelled)
+{
     Q_UNUSED(includeHidden)
 
     QVector<ArchiveItem> items;
-    if (!itemsFor(uri.path, &items, error))
+    if (!itemsFor(uri.path, &items, error, cancelled))
         return false;
 
     QString prefix = uri.inner;

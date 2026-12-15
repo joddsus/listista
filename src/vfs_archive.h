@@ -25,6 +25,8 @@ public:
     QString scheme() const override { return QStringLiteral("archive"); }
     bool list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
               QString *error) override;
+    bool listCancellable(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
+                         QString *error, const std::function<bool()> &cancelled) override;
     bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) override;
 
     bool writable() const override { return true; }
@@ -43,7 +45,8 @@ private:
         QDateTime modified;
     };
 
-    bool itemsFor(const QString &archivePath, QVector<ArchiveItem> *items, QString *error);
+    bool itemsFor(const QString &archivePath, QVector<ArchiveItem> *items, QString *error,
+                  const std::function<bool()> &cancelled = std::function<bool()>());
 
     // Drops every cached listing for one archive. The cache key is
     // "path|mtime|size", so matching on the path prefix keeps other archives'

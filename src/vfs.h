@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 
 #include "entry.h"
@@ -58,6 +59,16 @@ public:
     virtual QString scheme() const = 0;
     virtual bool list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                       QString *error) = 0;
+    // Listing that can be stopped while a backend reads a long stream: the
+    // archive reader decompresses the whole archive to list it. `cancelled` is
+    // polled while reading; backends that cannot stop mid-read list whole and
+    // ignore it. Returns false with an error when stopped.
+    virtual bool listCancellable(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
+                                 QString *error, const std::function<bool()> &cancelled)
+    {
+        Q_UNUSED(cancelled)
+        return list(uri, includeHidden, entries, error);
+    }
     // Materialise a file into a local path. Used for opening and for copying
     // out of archives and remote locations.
     virtual bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) = 0;
@@ -112,7 +123,8 @@ public:
     void addBackend(std::shared_ptr<VfsBackend> backend);
     VfsBackend *backendFor(const QString &scheme) const;
 
-    bool list(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error);
+    bool list(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error,
+              const std::function<bool()> &cancelled = std::function<bool()>());
     bool fetch(const QString &uri, const QString &targetFile, QString *error);
     bool writable(const QString &uri) const;
     bool mkdir(const QString &parentUri, const QString &name, QString *error);

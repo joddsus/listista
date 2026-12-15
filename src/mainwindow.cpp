@@ -2987,54 +2987,82 @@ void MainWindow::registerCommands()
         }
 
         const QString targetDir = Vfs::localPathOf(target->uri());
-        bool sawArchive = false;
+        QStringList archives;
         for (const QString &uri : from->selectedUris()) {
-            if (!VfsUri::looksLikeArchive(uri))
-                continue;
-            sawArchive = true;
-            const QString root = VfsUri::archiveUriFor(uri);
-            QVector<Entry> entries;
-            QString error;
-            if (!Vfs::instance().list(root, true, &entries, &error)) {
-                QMessageBox::warning(this, tr("Extract"), error);
-                continue;
-            }
-
-            QString folderUri = target->uri();
-            if (intoNewFolder) {
-                // Strip the archive suffix (compound ones such as .tar.gz
-                // included) for the folder name.
-                QString base = vfsLeafName(uri);
-                const QString suffix = TypeSelection::suffixOf(base);
-                if (!suffix.isEmpty())
-                    base.chop(suffix.size());
-                const QString folderName =
-                    uniqueChildFolder(targetDir, tr("%1 extracted").arg(base));
-                if (!QDir(targetDir).mkdir(folderName)) {
-                    statusBar()->showMessage(
-                        tr("Could not create a folder for %1.").arg(base), 4000);
-                    continue;
-                }
-                folderUri = VfsUri::childUri(target->uri(), folderName);
-            }
-
-            QVector<FileOps::CopyItem> items;
-            for (const Entry &entry : entries) {
-                FileOps::CopyItem item;
-                item.uri = VfsUri::childUri(root, entry.name);
-                item.isDir = entry.isDir;
-                items.append(item);
-            }
-            // An empty archive still gets its own (empty) folder when one was
-            // asked for; extracting here has nothing to place.
-            if (items.isEmpty())
-                refreshBoth();
-            else
-                runTransfer(items, folderUri, false);
+            if (VfsUri::looksLikeArchive(uri))
+                archives.append(uri);
+        }
+        if (archives.isEmpty()) {
+            statusBar()->showMessage(tr("Select an archive first."), 4000);
+            return;
         }
 
-        if (!sawArchive)
-            statusBar()->showMessage(tr("Select an archive first."), 4000);
+        // Listing the members of a compressed archive reads and decompresses
+        // the whole file, so it is a long job like a copy: it runs on a worker
+        // thread with the progress window, naming the archive it reads, and
+        // Cancel stops it before any folder is created or member written.
+        for (const QString &uri : archives) {
+            const QString root = VfsUri::archiveUriFor(uri);
+            const QString archiveName = vfsLeafName(uri);
+            auto entries = std::make_shared<QVector<Entry>>();
+            auto listed = std::make_shared<bool>(false);
+            auto listError = std::make_shared<QString>();
+            startTask(tr("Reading %1").arg(archiveName),
+                      [root, archiveName, entries, listed,
+                       listError](FileOps::Progress &progress, QString *) {
+                          if (progress.current)
+                              progress.current(archiveName);
+                          *listed = Vfs::instance().list(
+                              root, true, entries.get(), listError.get(),
+                              [&progress] { return FileOps::cancelled(progress); });
+                          // A failed or cancelled listing is handled below, in
+                          // the words this command always used.
+                          return QStringList();
+                      },
+                      QString(),
+                      [this, root, archiveName, target, targetDir, intoNewFolder, entries,
+                       listed, listError](const TaskOutcome &outcome) {
+                          if (outcome.cancelled)
+                              return;
+                          if (!*listed) {
+                              QMessageBox::warning(this, tr("Extract"), *listError);
+                              return;
+                          }
+
+                          QString folderUri = target->uri();
+                          if (intoNewFolder) {
+                              // Strip the archive suffix (compound ones such as
+                              // .tar.gz included) for the folder name.
+                              QString base = archiveName;
+                              const QString suffix = TypeSelection::suffixOf(base);
+                              if (!suffix.isEmpty())
+                                  base.chop(suffix.size());
+                              const QString folderName =
+                                  uniqueChildFolder(targetDir, tr("%1 extracted").arg(base));
+                              if (!QDir(targetDir).mkdir(folderName)) {
+                                  statusBar()->showMessage(
+                                      tr("Could not create a folder for %1.").arg(base), 4000);
+                                  return;
+                              }
+                              folderUri = VfsUri::childUri(target->uri(), folderName);
+                          }
+
+                          QVector<FileOps::CopyItem> items;
+                          for (const Entry &entry : *entries) {
+                              FileOps::CopyItem item;
+                              item.uri = VfsUri::childUri(root, entry.name);
+                              item.isDir = entry.isDir;
+                              items.append(item);
+                          }
+                          // An empty archive still gets its own (empty) folder
+                          // when one was asked for; extracting here has nothing
+                          // to place.
+                          if (items.isEmpty())
+                              refreshBoth();
+                          else
+                              runTransfer(items, folderUri, false);
+                      });
+        }
     };
 
     registry.add({QStringLiteral("file.extract"), tr("Extract to new folder"), tr("Files"),
@@ -5952,7 +5980,12 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
 
     auto skipped = std::make_shared<int>(0);
     auto movedOut = std::make_shared<QVector<UploadRecord::MoveOutItem>>();
-    const auto completion = [this, created, reallyMoves, skipped,
+    // Undo records a fingerprint (a digest over every byte) of each destination
+    // this job created. It is taken on the worker thread right after the copy,
+    // not here: hashing a large copied or extracted file on the window thread
+    // froze the window for as long as the hashing took.
+    auto createdFingerprints = std::make_shared<QStringList>();
+    const auto completion = [this, created, createdFingerprints, reallyMoves, skipped,
                              movedOut](const TaskOutcome &outcome) {
         m_lastJobSkipped = *skipped;
         if (outcome.cancelled || !outcome.failed.isEmpty() || !outcome.error.isEmpty())
@@ -5960,13 +5993,13 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
 
         UndoStack::Entry ue;
         ue.type = reallyMoves ? UndoStack::OpType::Move : UndoStack::OpType::Copy;
-        for (const auto &pair : created) {
-            const QString path = Vfs::localPathOf(pair.second);
+        for (int i = 0; i < created.size(); ++i) {
+            const QString path = Vfs::localPathOf(created.at(i).second);
             if (!QFileInfo::exists(path) && !QFileInfo(path).isSymLink())
                 continue;
-            ue.sources.append(pair.first);
-            ue.destinations.append(pair.second);
-            ue.fingerprints.append(TreeSnapshot::fingerprint(path));
+            ue.sources.append(created.at(i).first);
+            ue.destinations.append(created.at(i).second);
+            ue.fingerprints.append(createdFingerprints->value(i));
         }
         if (!ue.destinations.isEmpty())
             m_undoStack.push(ue);
@@ -5985,13 +6018,26 @@ void MainWindow::runTransfer(const QVector<FileOps::CopyItem> &items, const QStr
         // inherits "Replace All" from the one before it.
         auto conflictMode = std::make_shared<int>(0);
         const auto conflict = workerConflict(conflictMode);
+        auto createdNow = std::make_shared<QVector<QPair<QString, QString>>>(created);
         startTask(title, [items, targetDir, moveFiles, conflict, skipped,
-                          movedOut](FileOps::Progress &progress, QString *error) {
+                          movedOut, createdNow,
+                          createdFingerprints](FileOps::Progress &progress, QString *error) {
             progress.conflict = conflict;
             const FileOps::Result result
                 = FileOps::copyUrisResult(items, targetDir, moveFiles, error, progress);
             *skipped = result.itemsSkipped;
             *movedOut = result.movesOut;
+            if (result.failed.isEmpty() && !FileOps::cancelled(progress)
+                && (!error || error->isEmpty())) {
+                createdFingerprints->reserve(createdNow->size());
+                for (const auto &pair : *createdNow) {
+                    const QString path = Vfs::localPathOf(pair.second);
+                    createdFingerprints->append(
+                        (QFileInfo::exists(path) || QFileInfo(path).isSymLink())
+                            ? TreeSnapshot::fingerprint(path)
+                            : QString());
+                }
+            }
             return result.failed;
         }, QString(), completion);
         return;

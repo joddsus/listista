@@ -4337,7 +4337,20 @@ void MainWindow::registerCommands()
                           return;
                       }
                       const QStringList uris = panel->selectedUris();
-                      QStringList failures;
+                      if (uris.isEmpty())
+                          return;
+
+                      // "name copy", then "name copy 2", and so on, beside
+                      // each item. The names are chosen here, before the copy
+                      // starts, so the job only has to copy; a name this same
+                      // command just picked is skipped too.
+                      struct CopyPair
+                      {
+                          QString source;
+                          QString target;
+                      };
+                      QVector<CopyPair> copies;
+                      QSet<QString> chosen;
                       for (const QString &uri : uris) {
                           const QString src = Vfs::localPathOf(uri);
                           const QFileInfo info(src);
@@ -4348,25 +4361,62 @@ void MainWindow::registerCommands()
                               ? QString() : QStringLiteral(".") + info.suffix();
                           QString dest = QDir(dir).filePath(base + QStringLiteral(" copy") + suffix);
                           int n = 2;
-                          while (QFileInfo::exists(dest)) {
+                          while (QFileInfo::exists(dest) || chosen.contains(dest)) {
                               dest = QDir(dir).filePath(base + QStringLiteral(" copy ") + QString::number(n++) + suffix);
                           }
-
-                          // The same staged, verified copy as the panel
-                          // commands; a failed duplicate is reported instead of
-                          // being dropped on the floor.
-                          QString copyError;
-                          if (FileOps::copyRecursively(src, dest, &copyError, FileOps::Progress())
-                              != FileOps::CopyOk) {
-                              failures.append(copyError.isEmpty()
-                                                  ? tr("%1 could not be duplicated").arg(info.fileName())
-                                                  : copyError);
-                          }
+                          chosen.insert(dest);
+                          copies.append(CopyPair{src, dest});
                       }
-                      panel->model()->refresh();
-                      if (!failures.isEmpty())
-                          QMessageBox::warning(this, tr("Duplicate"),
-                                              failures.join(QLatin1Char('\n')));
+
+                      // A duplicate is a full recursive copy of what was
+                      // selected, so it runs on a worker thread like every
+                      // other long transfer: the window keeps answering, the
+                      // progress window names what is being copied, and Cancel
+                      // stops it and removes the half-made copy, leaving the
+                      // folder as it was.
+                      auto failures = std::make_shared<QStringList>();
+                      startTask(tr("Duplicating %1").arg(itemCount(int(copies.size()))),
+                                [copies, failures](FileOps::Progress &progress, QString *) {
+                                    for (const CopyPair &copy : copies) {
+                                        FileOps::waitIfPaused(progress);
+                                        if (FileOps::cancelled(progress))
+                                            break;
+                                        const bool targetExisted = QFileInfo::exists(copy.target);
+                                        QString copyError;
+                                        const FileOps::CopyStatus status = FileOps::copyRecursively(
+                                            copy.source, copy.target, &copyError, progress);
+                                        if (status == FileOps::CopyOk)
+                                            continue;
+                                        if (status == FileOps::CopyAborted
+                                            || FileOps::cancelled(progress)) {
+                                            // Nothing was at the target before
+                                            // this job started, so whatever is
+                                            // there now is this job's half-made
+                                            // copy. Remove it uncancellable.
+                                            if (!targetExisted && QFileInfo::exists(copy.target)) {
+                                                QString ignored;
+                                                FileOps::removePermanently({copy.target}, &ignored);
+                                            }
+                                            break;
+                                        }
+                                        failures->append(
+                                            copyError.isEmpty()
+                                                ? MainWindow::tr("%1 could not be duplicated")
+                                                      .arg(QFileInfo(copy.source).fileName())
+                                                : copyError);
+                                    }
+                                    // The warning below says what failed, in the
+                                    // words this command always used.
+                                    return QStringList();
+                                },
+                                QString(),
+                                [this, panel, failures](const TaskOutcome &outcome) {
+                                    panel->model()->refresh();
+                                    if (outcome.cancelled || failures->isEmpty())
+                                        return;
+                                    QMessageBox::warning(this, tr("Duplicate"),
+                                                          failures->join(QLatin1Char('\n')));
+                                });
                   }});
 
     registry.add({QStringLiteral("file.symlink"), tr("Create link"), tr("Files"),

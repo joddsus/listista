@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -279,6 +280,19 @@ bool writeFileOfSize(const QString &path, int bytes)
     return true;
 }
 
+// Bytes under a folder, read from the listing only. Used to say whether a copy
+// is finished without trusting that its folder simply exists yet.
+qint64 folderBytes(const QString &folder)
+{
+    qint64 total = 0;
+    QDirIterator it(folder, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        total += it.fileInfo().size();
+    }
+    return total;
+}
+
 // The progress window every long job of the app shows while it runs.
 OperationDialog *operationDialogShown()
 {
@@ -350,6 +364,8 @@ private slots:
     void trashingALargeTreeKeepsTheWindowAnswering();
     void cancellingALargeTrashLeavesNoEntryWithoutARecord();
     void emptyingDeletedFilesKeepsTheWindowAnswering();
+    void duplicatingALargeFolderKeepsTheWindowAnswering();
+    void cancellingADuplicateLeavesNoHalfCopy();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -1641,6 +1657,111 @@ void TestPreviewWindow::emptyingDeletedFilesKeepsTheWindowAnswering()
     QVERIFY2(commandMs < 500,
              qPrintable(QStringLiteral("emptying the bin blocked the window for %1 ms")
                             .arg(commandMs)));
+    window.close();
+}
+
+// Duplicate copies the selected items, folders included, so it is as long a
+// copy as any transfer. It belongs on a worker thread: the command has to return
+// while the copy runs, with the progress window up, and the window has to keep
+// answering its own timer for the whole time.
+void TestPreviewWindow::duplicatingALargeFolderKeepsTheWindowAnswering()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-dupjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no /dev/shm to hold a large fixture");
+    const QString folder = QDir(big.path()).filePath(QStringLiteral("big"));
+    QVERIFY(QDir().mkpath(folder));
+    const int files = 8;
+    const int each = 50 * 1024 * 1024;
+    for (int i = 0; i < files; ++i) {
+        QVERIFY(writeFileOfSize(QDir(folder).filePath(QStringLiteral("f%1.bin").arg(i)), each));
+    }
+    const qint64 fullBytes = qint64(files) * each;
+    const QString copy = QDir(big.path()).filePath(QStringLiteral("big copy"));
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->view()->selectAll();
+    QCOMPARE(panel->selectedUris().size(), 1);
+
+    WindowHeartbeat beat;
+    QElapsedTimer command;
+    beat.start();
+    command.start();
+    runCommand(QStringLiteral("file.duplicate"));
+    const qint64 commandMs = command.elapsed();
+    const bool stillCopying = folderBytes(copy) < fullBytes;
+    const bool dialogAtReturn = operationDialogShown() != nullptr;
+    const bool finished
+        = waitFor([&copy, fullBytes] { return folderBytes(copy) == fullBytes; }, 120000)
+        && waitFor([] { return operationDialogShown() == nullptr; }, 120000);
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("duplicate: the command returned after %lld ms, longest window stall %lld ms over %d ticks",
+          commandMs, stall, ticks);
+
+    QVERIFY2(finished, "the folder must be duplicated whole");
+    QVERIFY2(stillCopying, "the command must return before the copy has finished");
+    QVERIFY2(dialogAtReturn, "the job must be running in the progress window while it copies");
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("the duplicate command blocked the window for %1 ms")
+                            .arg(commandMs)));
+
+    QCOMPARE(QDir(copy).entryList(QDir::Files | QDir::NoDotAndDotDot).size(), files);
+    QCOMPARE(folderBytes(folder), fullBytes);
+    window.close();
+}
+
+// Stopping a duplicate that is still being copied must leave no half-made copy
+// behind, and the original must be untouched.
+void TestPreviewWindow::cancellingADuplicateLeavesNoHalfCopy()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-dupjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no /dev/shm to hold a large fixture");
+    const QString folder = QDir(big.path()).filePath(QStringLiteral("big"));
+    QVERIFY(QDir().mkpath(folder));
+    const int files = 8;
+    const int each = 50 * 1024 * 1024;
+    for (int i = 0; i < files; ++i) {
+        QVERIFY(writeFileOfSize(QDir(folder).filePath(QStringLiteral("f%1.bin").arg(i)), each));
+    }
+    const qint64 fullBytes = qint64(files) * each;
+    const QString copy = QDir(big.path()).filePath(QStringLiteral("big copy"));
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->view()->selectAll();
+    QCOMPARE(panel->selectedUris().size(), 1);
+
+    runCommand(QStringLiteral("file.duplicate"));
+    QVERIFY2(waitFor([] { return operationDialogShown() != nullptr; }, 5000),
+             "a duplicate job must show the progress window it can be stopped from");
+
+    // Wait until the copy has started writing, so the cancel lands mid-copy.
+    waitFor([&copy] { return QFileInfo::exists(copy); }, 10000);
+    OperationDialog *dialog = operationDialogShown();
+    QVERIFY(dialog);
+    QMetaObject::invokeMethod(dialog, "cancelRequested", Qt::DirectConnection);
+    QVERIFY2(waitFor([] { return operationDialogShown() == nullptr; }, 120000),
+             "the job must stop when it is cancelled");
+
+    QVERIFY2(!QFileInfo::exists(copy),
+             "a cancelled duplicate must leave no half-made copy behind");
+    QCOMPARE(folderBytes(folder), fullBytes);
+    QCOMPARE(QDir(folder).entryList(QDir::Files | QDir::NoDotAndDotDot).size(), files);
     window.close();
 }
 

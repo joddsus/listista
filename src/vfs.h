@@ -85,6 +85,22 @@ public:
         Q_UNUSED(cancelled)
         return fetch(uri, targetFile, error);
     }
+    // Read only the first `maxBytes` bytes of an entry into `data`, without
+    // writing the entry anywhere. A backend that cannot read a head on its own
+    // returns false and leaves `error` empty, so the caller fetches the whole
+    // entry instead; a real failure or a cancel sets `error`.
+    virtual bool fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data, QString *error,
+                           const std::function<void(qint64, qint64)> &progress,
+                           const std::function<bool()> &cancelled)
+    {
+        Q_UNUSED(uri)
+        Q_UNUSED(maxBytes)
+        Q_UNUSED(data)
+        Q_UNUSED(error)
+        Q_UNUSED(progress)
+        Q_UNUSED(cancelled)
+        return false;
+    }
     virtual bool writable() const { return false; }
 
     // Writing. Defaults report read-only so a backend only has to implement
@@ -141,6 +157,10 @@ public:
     bool fetch(const QString &uri, const QString &targetFile, QString *error,
                const std::function<void(qint64, qint64)> &progress = std::function<void(qint64, qint64)>(),
                const std::function<bool()> &cancelled = std::function<bool()>());
+    // The same for just the head of an entry. See VfsBackend::fetchHead.
+    bool fetchHead(const QString &uri, qint64 maxBytes, QByteArray *data, QString *error,
+                   const std::function<void(qint64, qint64)> &progress = std::function<void(qint64, qint64)>(),
+                   const std::function<bool()> &cancelled = std::function<bool()>());
     bool writable(const QString &uri) const;
     bool mkdir(const QString &parentUri, const QString &name, QString *error);
     bool remove(const QString &uri, bool recursive, QString *error);

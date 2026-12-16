@@ -14,6 +14,7 @@
 #include "vfs.h"
 
 #include <QAbstractItemView>
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -995,6 +996,45 @@ PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,
 
     content.text = Panel::tr("%1\n%2").arg(name, mime.name());
     return content;
+}
+
+bool previewFromHead(const QString &name, const QByteArray &head, const QSize &paneSize,
+                     PreviewContent *content)
+{
+    QMimeDatabase db;
+    const QMimeType mime = db.mimeTypeForFileNameAndData(name, head);
+    // Fewer bytes than were asked for means the head is the whole entry.
+    const bool whole = head.size() < kPreviewHeadBytes;
+
+    if (mime.name().startsWith(QStringLiteral("image/"))) {
+        if (!whole)
+            return false; // a picture to decode has to be read whole
+        QBuffer buffer;
+        buffer.setData(head);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer);
+        reader.setAutoTransform(true);
+        const QSize size = reader.size();
+        if (size.isValid()) {
+            if (paneSize.isValid() && !paneSize.isEmpty())
+                reader.setScaledSize(size.scaled(paneSize, Qt::KeepAspectRatio));
+            content->image = reader.read();
+            if (!content->image.isNull())
+                return true;
+        }
+        // Nothing could be decoded: shown by its name and kind below.
+    }
+
+    if (mime.name().startsWith(QStringLiteral("text/")) || name.endsWith(QLatin1String(".txt"))
+        || name.endsWith(QLatin1String(".md")) || name.endsWith(QLatin1String(".cpp"))
+        || name.endsWith(QLatin1String(".h"))) {
+        const QString text = QString::fromUtf8(head.left(2048));
+        content->text = text.trimmed().isEmpty() ? Panel::tr("Empty file") : text;
+        return true;
+    }
+
+    content->text = Panel::tr("%1\n%2").arg(name, mime.name());
+    return true;
 }
 
 QString previewTempPath(const QString &name)

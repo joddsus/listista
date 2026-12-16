@@ -33,6 +33,16 @@ struct PreviewContent
 PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,
                                   const QSize &paneSize);
 
+// How much of an archive member or a remote file is read for a preview: enough
+// for the kind to be recognised and for the text sample the pane shows.
+constexpr int kPreviewHeadBytes = 64 * 1024;
+
+// Describe a preview from the first bytes of an entry inside an archive or on
+// a server. Returns false when the head is not enough and the entry must be
+// read whole first (a picture larger than the head). Touches no widget.
+bool previewFromHead(const QString &name, const QByteArray &head, const QSize &paneSize,
+                     PreviewContent *content);
+
 // Where the preview of an entry inside an archive or on a server is written
 // while it is read. Unique per request; the reader removes it when done.
 QString previewTempPath(const QString &name);

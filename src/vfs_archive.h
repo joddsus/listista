@@ -31,6 +31,9 @@ public:
     bool fetchCancellable(const VfsUri &uri, const QString &targetFile, QString *error,
                           const std::function<void(qint64, qint64)> &progress,
                           const std::function<bool()> &cancelled) override;
+    bool fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data, QString *error,
+                   const std::function<void(qint64, qint64)> &progress,
+                   const std::function<bool()> &cancelled) override;
 
     bool writable() const override { return true; }
     bool mkdir(const VfsUri &parent, const QString &name, QString *error) override;

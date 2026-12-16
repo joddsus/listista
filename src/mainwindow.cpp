@@ -6202,7 +6202,6 @@ void MainWindow::startPreviewFetch(Panel *panel, const QString &uri, const QStri
     FileTask *task = FileTask::start(
         title,
         [uri, name, paneSize, content](FileOps::Progress &progress, QString *) {
-            const QString localPath = previewTempPath(name);
             if (progress.current)
                 progress.current(name);
 
@@ -6222,7 +6221,29 @@ void MainWindow::startPreviewFetch(Panel *panel, const QString &uri, const QStri
                 return FileOps::cancelled(progress);
             };
 
+            // Head first: the pane shows the first lines of a text entry or
+            // the name and kind of any other, and neither needs more than a
+            // few KiB. Reading only that head means a huge archive member or
+            // remote file is never written to a temp file at all. Only a
+            // picture that has to be decoded whole is fetched below.
+            QByteArray head;
             QString error;
+            const bool headOk
+                = Vfs::instance().fetchHead(uri, kPreviewHeadBytes, &head, &error, onBytes, stop);
+            if (FileOps::cancelled(progress))
+                return QStringList();
+            if (headOk) {
+                if (previewFromHead(name, head, paneSize, content.get()))
+                    return QStringList();
+            } else if (!error.isEmpty()) {
+                content->text = error;
+                return QStringList();
+            }
+
+            // The whole entry into a temp file, for a picture too large for
+            // the head. The file is removed on every way out.
+            const QString localPath = previewTempPath(name);
+            error.clear();
             const bool fetched = Vfs::instance().fetch(uri, localPath, &error, onBytes, stop);
             if (!fetched) {
                 QFile::remove(localPath);

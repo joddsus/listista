@@ -375,6 +375,37 @@ bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error,
     return backend->fetch(parsed, targetFile, error);
 }
 
+bool Vfs::fetchHead(const QString &uri, qint64 maxBytes, QByteArray *data, QString *error,
+                    const std::function<void(qint64, qint64)> &progress,
+                    const std::function<bool()> &cancelled)
+{
+    const VfsUri parsed = VfsUri::parse(uri);
+
+    if (parsed.scheme == QLatin1String("file")) {
+        QFile file(parsed.path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            if (error)
+                *error = QStringLiteral("Could not open %1").arg(parsed.path);
+            return false;
+        }
+        data->append(file.read(maxBytes));
+        if (progress)
+            progress(data->size(), data->size());
+        return true;
+    }
+
+    VfsBackend *backend = backendFor(parsed.scheme);
+    if (!backend) {
+        if (error)
+            *error = QStringLiteral("Unknown protocol: %1").arg(parsed.scheme);
+        return false;
+    }
+
+    if (error)
+        error->clear();
+    return backend->fetchHead(parsed, maxBytes, data, error, progress, cancelled);
+}
+
 bool Vfs::writable(const QString &uri) const
 {
     const VfsUri parsed = VfsUri::parse(uri);

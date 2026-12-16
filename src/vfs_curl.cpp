@@ -286,6 +286,99 @@ bool CurlBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *e
                             std::function<bool()>());
 }
 
+namespace {
+
+// Where the head of a remote file goes: a byte array that is allowed to grow
+// up to `maxBytes`. Taking fewer bytes than curl offered makes curl stop the
+// transfer, so a huge remote file is never downloaded to its end.
+struct HeadSink
+{
+    QByteArray *data = nullptr;
+    qint64 maxBytes = 0;
+    bool capped = false;
+};
+
+size_t writeHead(char *data, size_t size, size_t nmemb, void *userdata)
+{
+    auto *sink = static_cast<HeadSink *>(userdata);
+    const qint64 received = static_cast<qint64>(size * nmemb);
+    const qint64 room = sink->maxBytes - sink->data->size();
+    if (room <= 0) {
+        sink->capped = true;
+        return 0;
+    }
+    const qint64 take = qMin(received, room);
+    sink->data->append(data, static_cast<qsizetype>(take));
+    if (take < received) {
+        sink->capped = true;
+        return 0;
+    }
+    return static_cast<size_t>(received);
+}
+
+} // namespace
+
+bool CurlBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data, QString *error,
+                            const std::function<void(qint64, qint64)> &progress,
+                            const std::function<bool()> &cancelled)
+{
+    ensureCurl();
+
+    CURL *handle = curl_easy_init();
+    if (!handle) {
+        if (error)
+            *error = QStringLiteral("Could not start the network client");
+        return false;
+    }
+
+    const QString remote = transportScheme(uri.scheme) + QStringLiteral("://") + uri.authority
+                           + uri.path;
+    const QByteArray url = remote.toUtf8();
+
+    HeadSink sink{data, maxBytes, false};
+    curl_easy_setopt(handle, CURLOPT_URL, url.constData());
+    applyTls(handle, m_scheme);
+    applySsh(handle, m_scheme);
+    curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, writeHead);
+    curl_easy_setopt(handle, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
+    // The byte counts are reported within the bounded read, so a progress
+    // window fills up while the head arrives instead of comparing it to the
+    // whole file.
+    const std::function<void(qint64, qint64)> bounded = [&progress, maxBytes](qint64 done,
+                                                                            qint64 total) {
+        if (progress)
+            progress(qMin(done, maxBytes), total > 0 ? qMin(total, maxBytes) : 0);
+    };
+    CurlXferState xfer{&bounded, &cancelled};
+    if (progress || cancelled) {
+        curl_easy_setopt(handle, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(handle, CURLOPT_XFERINFOFUNCTION, curlXferInfo);
+        curl_easy_setopt(handle, CURLOPT_XFERINFODATA, &xfer);
+    }
+
+    const CURLcode result = curl_easy_perform(handle);
+    curl_easy_cleanup(handle);
+
+    // A write callback that took only what it wanted ends the transfer with
+    // CURLE_WRITE_ERROR; that is the normal way this read ends.
+    if (result == CURLE_OK || (sink.capped && result == CURLE_WRITE_ERROR)) {
+        if (error)
+            error->clear();
+        return true;
+    }
+    if (error) {
+        if ((result == CURLE_ABORTED_BY_CALLBACK || result == CURLE_WRITE_ERROR) && cancelled
+            && cancelled())
+            *error = QStringLiteral("Cancelled");
+        else
+            *error = describeCurlError(result);
+    }
+    return false;
+}
+
 bool CurlBackend::fetchCancellable(const VfsUri &uri, const QString &targetFile,
                                    QString *error,
                                    const std::function<void(qint64, qint64)> &progress,

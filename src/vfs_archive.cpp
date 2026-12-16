@@ -435,6 +435,53 @@ bool ArchiveBackend::listCancellable(const VfsUri &uri, bool includeHidden,
     return true;
 }
 
+namespace {
+
+// Skipping the data of the members before the wanted one decompresses the
+// archive up to it. When the caller can cancel, that is done in blocks with
+// the question asked between them, so a large compressed archive stops
+// quickly instead of in one archive_read_data_skip call.
+bool skipArchiveMember(struct archive *handle, const std::function<bool()> &cancelled)
+{
+    if (!cancelled)
+        return archive_read_data_skip(handle) == ARCHIVE_OK;
+    char scratch[64 * 1024];
+    for (;;) {
+        if (cancelled())
+            return false;
+        const la_ssize_t got = archive_read_data(handle, scratch, sizeof scratch);
+        if (got < 0)
+            return false;
+        if (got == 0)
+            return true;
+    }
+}
+
+// Advance `handle` to the member called `wanted`. Returns false when the read
+// was stopped or failed; `found` says whether the member is the current one.
+bool seekArchiveMember(struct archive *handle, const QString &wanted,
+                       const std::function<bool()> &cancelled,
+                       struct archive_entry **entry, bool *found)
+{
+    *found = false;
+    *entry = nullptr;
+    for (;;) {
+        if (cancelled && cancelled())
+            return false;
+        if (archive_read_next_header(handle, entry) != ARCHIVE_OK)
+            return false;
+        const char *rawName = archive_entry_pathname(*entry);
+        if (rawName && cleanArchiveName(QString::fromUtf8(rawName)) == wanted) {
+            *found = true;
+            return true;
+        }
+        if (!skipArchiveMember(handle, cancelled))
+            return false;
+    }
+}
+
+} // namespace
+
 bool ArchiveBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *error)
 {
     return fetchCancellable(uri, targetFile, error, std::function<void(qint64, qint64)>(),
@@ -461,48 +508,12 @@ bool ArchiveBackend::fetchCancellable(const VfsUri &uri, const QString &targetFi
         return false;
     }
 
-    // Skipping the data of the members before the wanted one decompresses the
-    // archive up to it. When the caller can cancel, that is done in blocks with
-    // the question asked between them, so a large compressed archive stops
-    // quickly instead of in one archive_read_data_skip call.
-    const auto skipMember = [&handle, &cancelled]() -> bool {
-        if (!cancelled)
-            return archive_read_data_skip(handle) == ARCHIVE_OK;
-        char scratch[64 * 1024];
-        for (;;) {
-            if (cancelled())
-                return false;
-            const la_ssize_t got = archive_read_data(handle, scratch, sizeof scratch);
-            if (got < 0)
-                return false;
-            if (got == 0)
-                return true;
-        }
-    };
-
-    bool found = false;
     struct archive_entry *entry = nullptr;
-    bool wasCancelled = false;
+    bool found = false;
+    seekArchiveMember(handle, wanted, cancelled, &entry, &found);
+    bool wasCancelled = cancelled && cancelled();
 
-    while (true) {
-        if (cancelled && cancelled()) {
-            wasCancelled = true;
-            break;
-        }
-        if (archive_read_next_header(handle, &entry) != ARCHIVE_OK)
-            break;
-        const char *rawName = archive_entry_pathname(entry);
-        if (rawName && cleanArchiveName(QString::fromUtf8(rawName)) == wanted) {
-            found = true;
-            break;
-        }
-        if (!skipMember()) {
-            wasCancelled = cancelled && cancelled();
-            break;
-        }
-    }
-
-    if (wasCancelled || (cancelled && cancelled())) {
+    if (wasCancelled) {
         if (error)
             *error = QStringLiteral("Cancelled");
         archive_read_free(handle);
@@ -588,6 +599,87 @@ bool ArchiveBackend::fetchCancellable(const VfsUri &uri, const QString &targetFi
         return false;
     }
 
+    return true;
+}
+
+// Reading only the first bytes of a member: the archive is opened read-only,
+// the members before it are skipped as usual, and then the member's data is
+// read just up to `maxBytes`. Nothing is written anywhere, so a preview that
+// only needs the first lines or the kind of a huge member never unpacks it.
+bool ArchiveBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data,
+                               QString *error,
+                               const std::function<void(qint64, qint64)> &progress,
+                               const std::function<bool()> &cancelled)
+{
+    QString wanted = uri.inner;
+    while (wanted.startsWith(QLatin1Char('/')))
+        wanted.remove(0, 1);
+
+    struct archive *handle = archive_read_new();
+    archive_read_support_filter_all(handle);
+    archive_read_support_format_all(handle);
+    QString pathHolder = uri.path;
+    archive_read_set_passphrase_callback(handle, &pathHolder, passphraseCallback);
+
+    if (!openForRead(handle, uri.path, error)) {
+        archive_read_free(handle);
+        return false;
+    }
+
+    struct archive_entry *entry = nullptr;
+    bool found = false;
+    seekArchiveMember(handle, wanted, cancelled, &entry, &found);
+    if (cancelled && cancelled()) {
+        if (error)
+            *error = QStringLiteral("Cancelled");
+        archive_read_free(handle);
+        return false;
+    }
+    if (!found) {
+        if (error)
+            *error = QStringLiteral("%1 does not exist in the archive").arg(wanted);
+        archive_read_free(handle);
+        return false;
+    }
+
+    const qint64 memberSize = entry ? archive_entry_size(entry) : 0;
+    const qint64 want = memberSize > 0 ? qMin(memberSize, maxBytes) : maxBytes;
+    if (progress)
+        progress(0, want);
+
+    QByteArray buffer(static_cast<int>(qMin<qint64>(want, 64 * 1024)), Qt::Uninitialized);
+    if (buffer.isEmpty())
+        buffer.resize(1);
+    qint64 got = 0;
+    while (got < want) {
+        if (cancelled && cancelled()) {
+            if (error)
+                *error = QStringLiteral("Cancelled");
+            archive_read_free(handle);
+            return false;
+        }
+        const size_t room = size_t(qMin<qint64>(want - got, buffer.size()));
+        const la_ssize_t read = archive_read_data(handle, buffer.data(), room);
+        if (read < 0) {
+            if (error) {
+                const char *message = archive_error_string(handle);
+                *error = message ? QString::fromUtf8(message)
+                                 : QStringLiteral("Could not read %1").arg(wanted);
+            }
+            archive_read_free(handle);
+            return false;
+        }
+        if (read == 0)
+            break;
+        data->append(buffer.constData(), static_cast<qsizetype>(read));
+        got += read;
+        if (progress)
+            progress(got, want);
+    }
+
+    archive_read_free(handle);
+    if (error)
+        error->clear();
     return true;
 }
 

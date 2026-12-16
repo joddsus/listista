@@ -659,6 +659,16 @@ void MainWindow::wirePanel(Panel *panel)
     // The same for a drag this panel refuses to start.
     connect(panel, &Panel::messageRequested, this,
             [this](const QString &text) { statusBar()->showMessage(text, 6000); });
+
+    // A preview of an archive member or a remote file is read off the window
+    // thread, as a task with progress and a stop.
+    connect(panel, &Panel::previewFetchRequested, this,
+            [this](Panel *which, const QString &uri, const QString &name, int generation,
+                   const QSize &paneSize) {
+                startPreviewFetch(which, uri, name, generation, paneSize);
+            });
+    connect(panel, &Panel::previewFetchCancelled, this,
+            [this](Panel *which) { cancelPreviewFetch(which); });
 }
 
 Panel *MainWindow::inactivePanel() const
@@ -6164,6 +6174,119 @@ std::function<int(const QString &, const QString &)> MainWindow::workerConflict(
         }, Qt::BlockingQueuedConnection);
         return result;
     };
+}
+
+void MainWindow::cancelPreviewFetch(Panel *panel)
+{
+    if (panel && m_previewPanel != panel)
+        return;
+    if (m_previewTask)
+        m_previewTask->cancel();
+    if (m_previewDialog) {
+        QPointer<OperationDialog> dialog = m_previewDialog;
+        m_previewDialog = nullptr;
+        dialog->close();
+    }
+}
+
+void MainWindow::startPreviewFetch(Panel *panel, const QString &uri, const QString &name,
+                                   int generation, const QSize &paneSize)
+{
+    // One preview runs at a time. A newer position replaces the older one:
+    // its download is stopped and its temporary file removed by its own job.
+    cancelPreviewFetch(nullptr);
+
+    const QString title = tr("Previewing %1").arg(name);
+    auto content = std::make_shared<PreviewContent>();
+
+    FileTask *task = FileTask::start(
+        title,
+        [uri, name, paneSize, content](FileOps::Progress &progress, QString *) {
+            const QString localPath = previewTempPath(name);
+            if (progress.current)
+                progress.current(name);
+
+            qint64 reported = 0;
+            const auto onBytes = [&progress, &reported](qint64 done, qint64 total) {
+                if (total > 0 && progress.total)
+                    progress.total(total);
+                if (progress.step && done > reported) {
+                    progress.step(done - reported);
+                    reported = done;
+                }
+            };
+            // Pause sleeps here on the worker thread, so the download stops
+            // asking for bytes until it is resumed; a stop ends the read.
+            const auto stop = [&progress]() {
+                FileOps::waitIfPaused(progress);
+                return FileOps::cancelled(progress);
+            };
+
+            QString error;
+            const bool fetched = Vfs::instance().fetch(uri, localPath, &error, onBytes, stop);
+            if (!fetched) {
+                QFile::remove(localPath);
+                if (FileOps::cancelled(progress))
+                    return QStringList();
+                content->text = error.isEmpty() ? MainWindow::tr("No preview") : error;
+                return QStringList();
+            }
+            if (FileOps::cancelled(progress)) {
+                QFile::remove(localPath);
+                return QStringList();
+            }
+
+            // The fetched file is described here, on the worker thread: a
+            // picture is decoded at the pane's size, text is read up to the
+            // same bound, anything else is named by its kind.
+            *content = previewOfLocalFile(localPath, name, paneSize);
+            QFile::remove(localPath);
+            return QStringList();
+        },
+        this);
+
+    auto *dialog = new OperationDialog(title, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    QPointer<OperationDialog> ownDialog(dialog);
+    QPointer<Panel> safePanel(panel);
+    m_previewTask = task;
+    m_previewDialog = dialog;
+    m_previewPanel = panel;
+
+    connect(task, &FileTask::progress, dialog,
+            [dialog](qint64 bytes, qint64 total, const QString &current, int items) {
+                dialog->showProgress(bytes, total, current, items);
+            });
+    connect(dialog, &OperationDialog::cancelRequested, task, [task]() { task->cancel(); });
+    connect(dialog, &OperationDialog::pauseRequested, task, [task, dialog](bool paused) {
+        if (paused)
+            task->pause();
+        else
+            task->resume();
+        dialog->setPaused(paused);
+    });
+    connect(task, &FileTask::finished, this,
+            [this, safePanel, generation, content, task, name,
+             ownDialog](const TaskOutcome &outcome) {
+                if (ownDialog && ownDialog->isVisible())
+                    ownDialog->close();
+                if (m_previewTask == task) {
+                    m_previewTask = nullptr;
+                    m_previewDialog = nullptr;
+                    m_previewPanel = nullptr;
+                }
+                if (!safePanel)
+                    return;
+                if (outcome.cancelled) {
+                    safePanel->applyPreviewOutcome(
+                        generation, QImage(), tr("%1\nPreview cancelled").arg(name));
+                } else {
+                    safePanel->applyPreviewOutcome(generation, content->image, content->text);
+                }
+            });
+
+    dialog->showProgress(0, 0, QString(), 0);
+    dialog->show();
 }
 
 bool MainWindow::startTask(const QString &title, const FileTask::Job &job,

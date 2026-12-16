@@ -342,7 +342,9 @@ bool Vfs::list(const QString &uri, bool includeHidden, QVector<Entry> *entries, 
     return backend->list(parsed, includeHidden, entries, error);
 }
 
-bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error)
+bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error,
+                const std::function<void(qint64, qint64)> &progress,
+                const std::function<bool()> &cancelled)
 {
     const VfsUri parsed = VfsUri::parse(uri);
 
@@ -354,6 +356,10 @@ bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error)
                 *error = QStringLiteral("Could not copy %1").arg(parsed.path);
             return false;
         }
+        if (progress) {
+            const qint64 size = QFileInfo(targetFile).size();
+            progress(size, size);
+        }
         return true;
     }
 
@@ -364,6 +370,8 @@ bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error)
         return false;
     }
 
+    if (progress || cancelled)
+        return backend->fetchCancellable(parsed, targetFile, error, progress, cancelled);
     return backend->fetch(parsed, targetFile, error);
 }
 

@@ -72,6 +72,19 @@ public:
     // Materialise a file into a local path. Used for opening and for copying
     // out of archives and remote locations.
     virtual bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) = 0;
+    // Fetch that can be watched and stopped: `progress` is called with the
+    // bytes written so far and the total when known (0 when not), and
+    // `cancelled` is polled while reading; a true answer stops the fetch and
+    // removes whatever was staged. Backends that cannot stop mid-read fall
+    // back to fetch().
+    virtual bool fetchCancellable(const VfsUri &uri, const QString &targetFile, QString *error,
+                                  const std::function<void(qint64, qint64)> &progress,
+                                  const std::function<bool()> &cancelled)
+    {
+        Q_UNUSED(progress)
+        Q_UNUSED(cancelled)
+        return fetch(uri, targetFile, error);
+    }
     virtual bool writable() const { return false; }
 
     // Writing. Defaults report read-only so a backend only has to implement
@@ -125,7 +138,9 @@ public:
 
     bool list(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error,
               const std::function<bool()> &cancelled = std::function<bool()>());
-    bool fetch(const QString &uri, const QString &targetFile, QString *error);
+    bool fetch(const QString &uri, const QString &targetFile, QString *error,
+               const std::function<void(qint64, qint64)> &progress = std::function<void(qint64, qint64)>(),
+               const std::function<bool()> &cancelled = std::function<bool()>());
     bool writable(const QString &uri) const;
     bool mkdir(const QString &parentUri, const QString &name, QString *error);
     bool remove(const QString &uri, bool recursive, QString *error);

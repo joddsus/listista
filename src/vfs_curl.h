@@ -24,6 +24,9 @@ public:
     bool list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
               QString *error) override;
     bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) override;
+    bool fetchCancellable(const VfsUri &uri, const QString &targetFile, QString *error,
+                          const std::function<void(qint64, qint64)> &progress,
+                          const std::function<bool()> &cancelled) override;
     bool writable() const override { return true; }
     bool mkdir(const VfsUri &parent, const QString &name, QString *error) override;
     bool remove(const VfsUri &uri, bool recursive, QString *error) override;

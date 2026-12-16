@@ -258,7 +258,38 @@ bool CurlBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *en
     return true;
 }
 
+namespace {
+
+// libcurl calls this while a download runs: the transfer is stopped by
+// returning non-zero, and the count so far lets a progress window follow it.
+struct CurlXferState
+{
+    const std::function<void(qint64, qint64)> *progress = nullptr;
+    const std::function<bool()> *cancelled = nullptr;
+};
+
+int curlXferInfo(void *clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t, curl_off_t)
+{
+    auto *state = static_cast<CurlXferState *>(clientp);
+    if (state->cancelled && *state->cancelled && (*state->cancelled)())
+        return 1;
+    if (state->progress && *state->progress)
+        (*state->progress)(qint64(dlnow), dltotal > 0 ? qint64(dltotal) : 0);
+    return 0;
+}
+
+} // namespace
+
 bool CurlBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *error)
+{
+    return fetchCancellable(uri, targetFile, error, std::function<void(qint64, qint64)>(),
+                            std::function<bool()>());
+}
+
+bool CurlBackend::fetchCancellable(const VfsUri &uri, const QString &targetFile,
+                                   QString *error,
+                                   const std::function<void(qint64, qint64)> &progress,
+                                   const std::function<bool()> &cancelled)
 {
     ensureCurl();
 
@@ -292,6 +323,12 @@ bool CurlBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *e
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
+    CurlXferState xfer{&progress, &cancelled};
+    if (progress || cancelled) {
+        curl_easy_setopt(handle, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(handle, CURLOPT_XFERINFOFUNCTION, curlXferInfo);
+        curl_easy_setopt(handle, CURLOPT_XFERINFODATA, &xfer);
+    }
 
     const CURLcode result = curl_easy_perform(handle);
     const bool flushed = out.flush();
@@ -299,9 +336,14 @@ bool CurlBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *e
     curl_easy_cleanup(handle);
 
     if (result != CURLE_OK || !flushed || out.error() != QFileDevice::NoError) {
-        if (error)
-            *error = result != CURLE_OK ? describeCurlError(result)
-                                        : QStringLiteral("Could not finish writing %1").arg(targetFile);
+        if (error) {
+            if (result == CURLE_ABORTED_BY_CALLBACK && cancelled && cancelled())
+                *error = QStringLiteral("Cancelled");
+            else
+                *error = result != CURLE_OK
+                    ? describeCurlError(result)
+                    : QStringLiteral("Could not finish writing %1").arg(targetFile);
+        }
         QFile::remove(staged);
         return false;
     }

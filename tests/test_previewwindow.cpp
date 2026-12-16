@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
 #include <QPixmap>
 #include <QPointer>
 #include <QSettings>
@@ -232,6 +233,125 @@ bool makeRawFile(const QByteArray &path, const QByteArray &content)
 #endif
 }
 
+// A server that holds one folder with one file and copies that file at a
+// chosen pace, so a preview of a remote file can be timed and stopped without
+// a real network. The source is copied in `chunks` steps with a short sleep
+// after each, and fetchCancellable stops at the next step.
+class SlowRemoteBackend : public VfsBackend
+{
+public:
+    SlowRemoteBackend(const QString &sourceFile, int chunks, int delayMs)
+        : m_source(sourceFile), m_chunks(qMax(1, chunks)), m_delayMs(delayMs)
+    {
+    }
+
+    QString scheme() const override { return QStringLiteral("sftp"); }
+
+    bool list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
+              QString *error) override
+    {
+        Q_UNUSED(includeHidden)
+        Q_UNUSED(error)
+        entries->clear();
+        if (uri.path == QLatin1String("/big")) {
+            Entry entry;
+            entry.name = QStringLiteral("huge.bin");
+            entry.size = QFileInfo(m_source).size();
+            entry.hasSize = true;
+            entries->append(entry);
+        }
+        return true;
+    }
+
+    bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) override
+    {
+        return fetchCancellable(uri, targetFile, error, {}, {});
+    }
+
+    bool fetchCancellable(const VfsUri &uri, const QString &targetFile, QString *error,
+                          const std::function<void(qint64, qint64)> &progress,
+                          const std::function<bool()> &cancelled)
+    {
+        Q_UNUSED(uri)
+        QFile in(m_source);
+        if (!in.open(QIODevice::ReadOnly)) {
+            if (error)
+                *error = QStringLiteral("Could not read the remote source");
+            return false;
+        }
+        QFile out(targetFile);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            if (error)
+                *error = QStringLiteral("Could not write the download");
+            return false;
+        }
+        const qint64 total = in.size();
+        const qint64 chunk = qMax<qint64>(1, (total + m_chunks - 1) / m_chunks);
+        qint64 done = 0;
+        while (done < total) {
+            if (cancelled && cancelled()) {
+                out.close();
+                QFile::remove(targetFile);
+                if (error)
+                    *error = QStringLiteral("Cancelled");
+                return false;
+            }
+            const QByteArray block = in.read(qMin(chunk, total - done));
+            if (block.isEmpty())
+                break;
+            if (out.write(block) != block.size()) {
+                out.close();
+                QFile::remove(targetFile);
+                if (error)
+                    *error = QStringLiteral("Could not write the download");
+                return false;
+            }
+            done += block.size();
+            if (progress)
+                progress(done, total);
+            QThread::msleep(m_delayMs);
+        }
+        out.close();
+        return true;
+    }
+
+private:
+    QString m_source;
+    int m_chunks = 1;
+    int m_delayMs = 0;
+};
+
+// Binary bytes that the MIME database does not call text, so a preview of the
+// file is its name and kind and not its first lines.
+bool writeBinaryFile(const QString &path, int bytes)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    QByteArray block(64 * 1024, Qt::Uninitialized);
+    for (int i = 0; i < block.size(); ++i)
+        block[i] = char((i * 7 + 3) & 0xff);
+    int left = bytes;
+    while (left > 0) {
+        const int chunk = qMin(left, int(block.size()));
+        if (file.write(block.constData(), chunk) != chunk)
+            return false;
+        left -= chunk;
+    }
+    return true;
+}
+
+// Temporary files the preview leaves in the system's temp folder under this
+// process's own name. A preview that finishes, fails or is stopped must leave
+// none of them behind.
+QStringList previewTempLeftovers()
+{
+    return QDir(QDir::tempPath())
+        .entryList(QStringList{QStringLiteral("lister-preview-%1-*")
+                                   .arg(QCoreApplication::applicationPid())},
+                   QDir::Files | QDir::Hidden);
+}
+
 // A window that cannot answer a timer for a second is a window the user sees
 // freeze. This asks for a tick every 10 ms and remembers the longest gap, which
 // is the time the window thread could not paint or take a click.
@@ -296,6 +416,9 @@ bool writeZeroTarBz2(const QString &path, const QString &member, qint64 bytes)
         return false;
     archive_write_set_format_pax_restricted(writer);
     archive_write_add_filter_bzip2(writer);
+    // The fastest bzip2 level: the archive only has to be slow to read, and
+    // creating the fixture is not what the case measures.
+    archive_write_set_filter_option(writer, "bzip2", "compression-level", "1");
     bool ok = archive_write_open_filename(writer, QFile::encodeName(path).constData())
         == ARCHIVE_OK;
     struct archive_entry *entry = archive_entry_new();
@@ -434,6 +557,12 @@ private slots:
     void cancellingADuplicateLeavesNoHalfCopy();
     void extractingALargeArchiveKeepsTheWindowAnswering();
     void cancellingALargeArchiveListingLeavesItUntouched();
+    void previewingALargeArchiveMemberKeepsTheWindowAnswering();
+    void cancellingAnArchiveMemberPreviewLeavesTheArchiveUntouched();
+    void previewingASlowRemoteFileKeepsTheWindowAnswering();
+    void cancellingASlowRemotePreviewLeavesNoTempFile();
+    void pausingASlowRemotePreviewHoldsItAndResumes();
+    void previewingAHugeImageKeepsTheWindowAnswering();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -1967,6 +2096,409 @@ void TestPreviewWindow::cancellingALargeArchiveListingLeavesItUntouched()
     QCOMPARE(entries, QStringList{QStringLiteral("big.tar.bz2")});
     QVERIFY(original.open(QIODevice::ReadOnly));
     QCOMPARE(QCryptographicHash::hash(original.readAll(), QCryptographicHash::Sha256), before);
+    window.close();
+}
+
+// A member of a compressed archive is read by decompressing the archive down
+// to it. Moving the cursor onto a large member must not read it on the window
+// thread: the pane says it is loading and the read runs in the progress window
+// the other long jobs use.
+void TestPreviewWindow::previewingALargeArchiveMemberKeepsTheWindowAnswering()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-previewjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no /dev/shm to hold a large archive");
+    const QString archive = QDir(big.path()).filePath(QStringLiteral("big.tar.bz2"));
+    // Big enough that reading the member takes over a second on a fast machine.
+    const qint64 memberBytes = 256LL * 1024 * 1024;
+    QVERIFY2(writeZeroTarBz2(archive, QStringLiteral("big.bin"), memberBytes),
+             "could not build the test archive");
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->setUri(VfsUri::archiveUriFor(QUrl::fromLocalFile(archive).toString()));
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 30000);
+    const int row = rowOf(panel, QStringLiteral("big.bin"));
+    QVERIFY2(row >= 0, "the archive's member must be listed");
+
+    panel->view()->selectionModel()->clear();
+    panel->view()->setCurrentIndex(QModelIndex());
+
+    UnexpectedBoxGuard guard;
+    WindowHeartbeat beat;
+    QElapsedTimer command;
+    beat.start();
+    command.start();
+    selectRow(panel, row);
+    const qint64 commandMs = command.elapsed();
+    const bool loadingAtReturn = previewText(panel).contains(QStringLiteral("Loading"));
+    const bool dialogAtReturn = operationDialogShown() != nullptr;
+    const bool finished
+        = waitFor(
+              [panel] {
+                  return !previewText(panel).contains(QStringLiteral("Loading"))
+                      && previewText(panel).contains(QStringLiteral("big.bin"));
+              },
+              120000)
+        && waitFor([] { return operationDialogShown() == nullptr; }, 120000);
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("archive preview: moving onto the member returned in %lld ms, longest window stall "
+          "%lld ms over %d ticks",
+          commandMs, stall, ticks);
+
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    QVERIFY2(finished, "the member's preview must arrive");
+    QVERIFY2(loadingAtReturn, "the pane must say it is loading while the member is read");
+    QVERIFY2(dialogAtReturn, "reading the member must show the progress window");
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("moving onto the member blocked the window for %1 ms")
+                            .arg(commandMs)));
+    QVERIFY2(previewTempLeftovers().isEmpty(),
+             qPrintable(previewTempLeftovers().join(QStringLiteral(", "))));
+    QVERIFY(QFileInfo(archive).exists());
+    window.close();
+}
+
+// Stopping a member's preview mid-read must close the progress window at once,
+// leave no temporary file behind, and leave the archive's bytes as they were.
+void TestPreviewWindow::cancellingAnArchiveMemberPreviewLeavesTheArchiveUntouched()
+{
+    QTemporaryDir big(QStringLiteral("/dev/shm/listista-previewjob-XXXXXX"));
+    if (!big.isValid())
+        QSKIP("this machine has no /dev/shm to hold a large archive");
+    const QString archive = QDir(big.path()).filePath(QStringLiteral("big.tar.bz2"));
+    const qint64 memberBytes = 256LL * 1024 * 1024;
+    QVERIFY2(writeZeroTarBz2(archive, QStringLiteral("big.bin"), memberBytes),
+             "could not build the test archive");
+    QFile original(archive);
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    const QByteArray before = QCryptographicHash::hash(original.readAll(), QCryptographicHash::Sha256);
+    original.close();
+    const qint64 archiveBytes = QFileInfo(archive).size();
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QUrl::fromLocalFile(big.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    panel->setUri(VfsUri::archiveUriFor(QUrl::fromLocalFile(archive).toString()));
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 30000);
+    const int row = rowOf(panel, QStringLiteral("big.bin"));
+    QVERIFY2(row >= 0, "the archive's member must be listed");
+    panel->view()->selectionModel()->clear();
+    panel->view()->setCurrentIndex(QModelIndex());
+
+    UnexpectedBoxGuard guard;
+    QElapsedTimer command;
+    command.start();
+    selectRow(panel, row);
+    const qint64 commandMs = command.elapsed();
+    QPointer<OperationDialog> dialog = operationDialogShown();
+    QVERIFY2(dialog, "reading the member must show the progress window it can be stopped from");
+
+    // Let the reader get into the member, then stop it while it is read.
+    QElapsedTimer headStart;
+    headStart.start();
+    while (headStart.elapsed() < 150)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    QVERIFY2(dialog && dialog->isVisible(),
+             "the read finished before the cancel could land on it");
+    QElapsedTimer cancelClock;
+    cancelClock.start();
+    QMetaObject::invokeMethod(dialog.data(), "cancelRequested", Qt::DirectConnection);
+    const bool stopped = waitFor([] { return operationDialogShown() == nullptr; }, 5000);
+    const qint64 cancelMs = cancelClock.elapsed();
+    const bool cancelledShown
+        = waitFor([panel] { return previewText(panel).contains(QStringLiteral("Preview cancelled")); },
+                  5000);
+    qInfo("cancel archive preview: moving onto the member returned in %lld ms, the read stopped "
+          "in %lld ms",
+          commandMs, cancelMs);
+
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("moving onto the member blocked the window for %1 ms")
+                            .arg(commandMs)));
+    QVERIFY2(stopped, "the read must stop when it is cancelled");
+    QVERIFY2(cancelMs < 600,
+             qPrintable(QStringLiteral("cancel took %1 ms, so it waited for the whole member")
+                            .arg(cancelMs)));
+    QVERIFY2(cancelledShown, qPrintable(previewText(panel)));
+    QVERIFY2(previewTempLeftovers().isEmpty(),
+             qPrintable(previewTempLeftovers().join(QStringLiteral(", "))));
+
+    // The archive is untouched: same size, same bytes, no new file beside it.
+    QCOMPARE(QFileInfo(archive).size(), archiveBytes);
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    QCOMPARE(QCryptographicHash::hash(original.readAll(), QCryptographicHash::Sha256), before);
+    QCOMPARE(QDir(big.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                                        | QDir::System),
+             QStringList{QStringLiteral("big.tar.bz2")});
+    window.close();
+}
+
+// The same for a file on a server: the download runs off the window thread in
+// the progress window, and the pane shows the file once it has arrived.
+void TestPreviewWindow::previewingASlowRemoteFileKeepsTheWindowAnswering()
+{
+    QTemporaryDir remote;
+    QVERIFY(remote.isValid());
+    const QString remoteSource = QDir(remote.path()).filePath(QStringLiteral("huge.bin"));
+    QVERIFY(writeBinaryFile(remoteSource, 6 * 1024 * 1024));
+    // 96 chunks with a 10 ms sleep after each: about a second to download.
+    Vfs::instance().addBackend(std::make_shared<SlowRemoteBackend>(remoteSource, 96, 10));
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QStringLiteral("sftp://testhost/big"));
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    const int row = rowOf(panel, QStringLiteral("huge.bin"));
+    QVERIFY2(row >= 0, "the server's file must be listed");
+    panel->view()->selectionModel()->clear();
+    panel->view()->setCurrentIndex(QModelIndex());
+
+    UnexpectedBoxGuard guard;
+    WindowHeartbeat beat;
+    QElapsedTimer command;
+    beat.start();
+    command.start();
+    selectRow(panel, row);
+    const qint64 commandMs = command.elapsed();
+    const bool loadingAtReturn = previewText(panel).contains(QStringLiteral("Loading"));
+    const bool dialogAtReturn = operationDialogShown() != nullptr;
+    const bool finished
+        = waitFor(
+              [panel] {
+                  return !previewText(panel).contains(QStringLiteral("Loading"))
+                      && previewText(panel).contains(QStringLiteral("huge.bin"));
+              },
+              60000)
+        && waitFor([] { return operationDialogShown() == nullptr; }, 60000);
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("remote preview: moving onto the file returned in %lld ms, longest window stall "
+          "%lld ms over %d ticks",
+          commandMs, stall, ticks);
+
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    QVERIFY2(finished, qPrintable(previewText(panel)));
+    QVERIFY2(loadingAtReturn, "the pane must say it is loading while the file downloads");
+    QVERIFY2(dialogAtReturn, "the download must show the progress window");
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("moving onto the file blocked the window for %1 ms")
+                            .arg(commandMs)));
+    QVERIFY2(previewTempLeftovers().isEmpty(),
+             qPrintable(previewTempLeftovers().join(QStringLiteral(", "))));
+    window.close();
+}
+
+// Stopping a remote preview mid-download closes the progress window at once and
+// removes the part of the file that was downloaded.
+void TestPreviewWindow::cancellingASlowRemotePreviewLeavesNoTempFile()
+{
+    QTemporaryDir remote;
+    QVERIFY(remote.isValid());
+    const QString remoteSource = QDir(remote.path()).filePath(QStringLiteral("huge.bin"));
+    QVERIFY(writeBinaryFile(remoteSource, 6 * 1024 * 1024));
+    Vfs::instance().addBackend(std::make_shared<SlowRemoteBackend>(remoteSource, 96, 10));
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QStringLiteral("sftp://testhost/big"));
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    const int row = rowOf(panel, QStringLiteral("huge.bin"));
+    QVERIFY2(row >= 0, "the server's file must be listed");
+    panel->view()->selectionModel()->clear();
+    panel->view()->setCurrentIndex(QModelIndex());
+
+    UnexpectedBoxGuard guard;
+    QElapsedTimer command;
+    command.start();
+    selectRow(panel, row);
+    const qint64 commandMs = command.elapsed();
+    QPointer<OperationDialog> dialog = operationDialogShown();
+    QVERIFY2(dialog, "the download must show the progress window it can be stopped from");
+
+    QElapsedTimer headStart;
+    headStart.start();
+    while (headStart.elapsed() < 150)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    QVERIFY2(dialog && dialog->isVisible(),
+             "the download finished before the cancel could land on it");
+    QElapsedTimer cancelClock;
+    cancelClock.start();
+    QMetaObject::invokeMethod(dialog.data(), "cancelRequested", Qt::DirectConnection);
+    const bool stopped = waitFor([] { return operationDialogShown() == nullptr; }, 5000);
+    const qint64 cancelMs = cancelClock.elapsed();
+    const bool cancelledShown
+        = waitFor([panel] { return previewText(panel).contains(QStringLiteral("Preview cancelled")); },
+                  5000);
+    qInfo("cancel remote preview: moving onto the file returned in %lld ms, the download "
+          "stopped in %lld ms",
+          commandMs, cancelMs);
+
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("moving onto the file blocked the window for %1 ms")
+                            .arg(commandMs)));
+    QVERIFY2(stopped, "the download must stop when it is cancelled");
+    QVERIFY2(cancelMs < 600,
+             qPrintable(QStringLiteral("cancel took %1 ms, so it waited for the whole download")
+                            .arg(cancelMs)));
+    QVERIFY2(cancelledShown, qPrintable(previewText(panel)));
+    QVERIFY2(previewTempLeftovers().isEmpty(),
+             qPrintable(previewTempLeftovers().join(QStringLiteral(", "))));
+    window.close();
+}
+
+// Pause in the progress window must hold the download where it is: the
+// temporary file stops growing, and Resume lets the preview finish.
+void TestPreviewWindow::pausingASlowRemotePreviewHoldsItAndResumes()
+{
+    QTemporaryDir remote;
+    QVERIFY(remote.isValid());
+    const QString remoteSource = QDir(remote.path()).filePath(QStringLiteral("huge.bin"));
+    QVERIFY(writeBinaryFile(remoteSource, 6 * 1024 * 1024));
+    // About 1.5 seconds to download, so a pause in the middle holds plenty back.
+    Vfs::instance().addBackend(std::make_shared<SlowRemoteBackend>(remoteSource, 96, 15));
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), QStringLiteral("sftp://testhost/big"));
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    const int row = rowOf(panel, QStringLiteral("huge.bin"));
+    QVERIFY2(row >= 0, "the server's file must be listed");
+    panel->view()->selectionModel()->clear();
+    panel->view()->setCurrentIndex(QModelIndex());
+
+    UnexpectedBoxGuard guard;
+    selectRow(panel, row);
+    QPointer<OperationDialog> dialog = operationDialogShown();
+    QVERIFY2(dialog, "the download must show the progress window it can be paused from");
+    const auto downloaded = []() -> qint64 {
+        const QStringList files = previewTempLeftovers();
+        return files.size() == 1 ? QFileInfo(QDir(QDir::tempPath()).filePath(files.first())).size()
+                                 : -1;
+    };
+    QVERIFY2(waitFor([downloaded] { return downloaded() > 0; }, 5000),
+             "the download must start writing its temporary file");
+
+    QMetaObject::invokeMethod(dialog.data(), "pauseRequested", Qt::DirectConnection,
+                              Q_ARG(bool, true));
+    // Let the worker reach its next step and stay there.
+    waitFor([] { return false; }, 150);
+    const qint64 heldAt = downloaded();
+    QVERIFY2(heldAt > 0 && heldAt < 6 * 1024 * 1024,
+             qPrintable(QStringLiteral("paused after %1 bytes").arg(heldAt)));
+    QVERIFY2(dialog && dialog->isVisible(), "a paused download keeps its progress window");
+    waitFor([] { return false; }, 350);
+    const qint64 later = downloaded();
+    QVERIFY2(later == heldAt,
+             qPrintable(QStringLiteral("the paused download grew from %1 to %2 bytes")
+                            .arg(heldAt)
+                            .arg(later)));
+    QVERIFY2(previewText(panel).contains(QStringLiteral("Loading")),
+             "the pane keeps saying the preview is loading while paused");
+
+    QMetaObject::invokeMethod(dialog.data(), "pauseRequested", Qt::DirectConnection,
+                              Q_ARG(bool, false));
+    const bool finished
+        = waitFor(
+              [panel] {
+                  return !previewText(panel).contains(QStringLiteral("Loading"))
+                      && previewText(panel).contains(QStringLiteral("huge.bin"));
+              },
+              60000)
+        && waitFor([] { return operationDialogShown() == nullptr; }, 60000);
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    QVERIFY2(finished, qPrintable(previewText(panel)));
+    QVERIFY2(previewTempLeftovers().isEmpty(),
+             qPrintable(previewTempLeftovers().join(QStringLiteral(", "))));
+    window.close();
+}
+
+// Decoding a large picture for the pane also belongs off the window thread: a
+// camera-sized image took the window thread away until it was decoded.
+void TestPreviewWindow::previewingAHugeImageKeepsTheWindowAnswering()
+{
+    const QString imagePath = QDir(sourcePath()).filePath(QStringLiteral("huge.png"));
+    {
+        // 30 megapixels of lossless rows: decoding the whole picture takes a
+        // noticeable part of a second, and the pane only shows a small strip
+        // of it. It stays under Qt's 128 MB image allocation limit, so the
+        // picture is a real one and not one the reader refuses outright.
+        QImage picture(6000, 5000, QImage::Format_RGB32);
+        QVERIFY(!picture.isNull());
+        picture.fill(QColor(30, 90, 160));
+        QPainter painter(&picture);
+        painter.setBrush(QColor(220, 180, 40));
+        painter.setPen(Qt::NoPen);
+        for (int i = 0; i < 40; ++i)
+            painter.drawEllipse(QPoint((i * 733) % 6000, (i * 517) % 5000), 420, 300);
+        painter.end();
+        QVERIFY(picture.save(imagePath, "PNG"));
+    }
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    const int row = rowOf(panel, QStringLiteral("huge.png"));
+    QVERIFY2(row >= 0, "the picture must be listed");
+    panel->view()->selectionModel()->clear();
+    panel->view()->setCurrentIndex(QModelIndex());
+    QLabel *pane = previewOf(panel);
+    QVERIFY(pane);
+
+    UnexpectedBoxGuard guard;
+    WindowHeartbeat beat;
+    QElapsedTimer command;
+    beat.start();
+    command.start();
+    selectRow(panel, row);
+    const qint64 commandMs = command.elapsed();
+    const bool loadingAtReturn = previewText(panel).contains(QStringLiteral("Loading"));
+    const bool dialogAtReturn = operationDialogShown() != nullptr;
+    const bool decoded = waitFor([pane] { return !pane->pixmap().isNull(); }, 120000);
+    const bool loadingGone
+        = waitFor([panel] { return !previewText(panel).contains(QStringLiteral("Loading")); }, 5000);
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("image preview: moving onto the picture returned in %lld ms, longest window stall "
+          "%lld ms over %d ticks",
+          commandMs, stall, ticks);
+
+    QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+    QVERIFY2(decoded, "the picture must be decoded for the pane");
+    QVERIFY2(loadingGone, qPrintable(previewText(panel)));
+    QVERIFY2(loadingAtReturn, "the pane must say it is loading while the picture is decoded");
+    QVERIFY2(!dialogAtReturn, "decoding a picture of the local folder needs no progress window");
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(commandMs < 500,
+             qPrintable(QStringLiteral("moving onto the picture blocked the window for %1 ms")
+                            .arg(commandMs)));
+    QVERIFY(previewText(panel).isEmpty());
     window.close();
 }
 

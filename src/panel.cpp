@@ -14,11 +14,13 @@
 #include "vfs.h"
 
 #include <QAbstractItemView>
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QEvent>
 #include <QFileInfo>
 #include <QFrame>
+#include <QImageReader>
 #include <QKeyEvent>
 #include <QItemSelectionModel>
 #include <QLabel>
@@ -29,7 +31,11 @@
 #include <QStandardPaths>
 #include <QStackedWidget>
 #include <QStorageInfo>
+#include <QThreadPool>
 #include <QVBoxLayout>
+
+#include <atomic>
+#include <memory>
 
 Panel::Panel(QWidget *parent)
     : QWidget(parent)
@@ -937,10 +943,107 @@ void Panel::updateStatus()
     m_status->setText(parts.join(QStringLiteral("  ·  ")));
 }
 
+PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,
+                                  const QSize &paneSize)
+{
+    PreviewContent content;
+    const QFileInfo info(localPath);
+
+    if (!info.exists() && !info.isSymLink()) {
+        content.text = Panel::tr("%1\nThis entry is gone").arg(name);
+        return content;
+    }
+
+    if (info.exists() && !info.isFile() && !info.isDir() && !info.isSymLink()) {
+        content.text = Panel::tr("%1\nNot a regular file").arg(name);
+        return content;
+    }
+
+    QMimeDatabase db;
+    const QMimeType mime = db.mimeTypeForFile(localPath);
+    if (mime.name().startsWith(QStringLiteral("image/"))) {
+        // Decoded at the size the pane can show. A camera-sized picture is
+        // never decoded at full size only to be scaled down to a strip.
+        QImageReader reader(localPath);
+        reader.setAutoTransform(true);
+        const QSize size = reader.size();
+        if (size.isValid()) {
+            if (paneSize.isValid() && !paneSize.isEmpty())
+                reader.setScaledSize(size.scaled(paneSize, Qt::KeepAspectRatio));
+            content.image = reader.read();
+            if (!content.image.isNull())
+                return content;
+        }
+    }
+
+    if (mime.name().startsWith(QStringLiteral("text/")) || name.endsWith(QLatin1String(".txt"))
+        || name.endsWith(QLatin1String(".md")) || name.endsWith(QLatin1String(".cpp"))
+        || name.endsWith(QLatin1String(".h"))) {
+        QFile f(localPath);
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString text = QString::fromUtf8(f.read(2048));
+            f.close();
+            content.text = text.trimmed().isEmpty() ? Panel::tr("Empty file") : text;
+            return content;
+        }
+    }
+
+    if (!info.isReadable() && info.exists()) {
+        content.text = Panel::tr("%1\nCannot be read").arg(name);
+        return content;
+    }
+
+    content.text = Panel::tr("%1\n%2").arg(name, mime.name());
+    return content;
+}
+
+QString previewTempPath(const QString &name)
+{
+    static std::atomic<int> counter{0};
+    return QDir(QDir::tempPath())
+        .filePath(QStringLiteral("lister-preview-%1-%2-%3")
+                      .arg(QCoreApplication::applicationPid())
+                      .arg(counter.fetch_add(1))
+                      .arg(name));
+}
+
+void Panel::showPreviewContent(const PreviewContent &content)
+{
+    if (!m_preview)
+        return;
+    if (!content.image.isNull()) {
+        m_preview->setText(QString());
+        m_preview->setPixmap(QPixmap::fromImage(content.image));
+        return;
+    }
+    m_preview->setPixmap(QPixmap());
+    m_preview->setText(content.text);
+}
+
+void Panel::applyPreviewOutcome(int generation, const QImage &image, const QString &text)
+{
+    if (generation != m_previewGeneration)
+        return;
+    m_previewFetchPending = false;
+    PreviewContent content;
+    content.image = image;
+    content.text = text;
+    showPreviewContent(content);
+}
+
 void Panel::updatePreview()
 {
     if (!m_preview)
         return;
+
+    // A new position supersedes any preview work still on its way: the old
+    // fetch is stopped by the window, and a result that still arrives from
+    // either is ignored because its number is old.
+    const int generation = ++m_previewGeneration;
+    const bool hadFetch = m_previewFetchPending;
+    m_previewFetchPending = false;
+    if (hadFetch)
+        emit previewFetchCancelled(this);
 
     // The row under the cursor is what the pane describes. A reload or a
     // rename can leave the cursor on a row with an empty selection, and the
@@ -971,31 +1074,21 @@ void Panel::updatePreview()
     const QString uri = uris.first();
     const QString name = QFileInfo(uri).fileName();
 
-    QString localPath = Vfs::isLocal(uri) ? Vfs::localPathOf(uri) : QString();
-    if (localPath.isEmpty()) {
-        QString error;
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-            + QStringLiteral("/lister-preview");
-        QDir().mkpath(dir);
-        localPath = QDir(dir).filePath(QFileInfo(uri).fileName());
-        if (!Vfs::instance().fetch(uri, localPath, &error))
-            localPath.clear();
-        if (localPath.isEmpty()) {
-            m_preview->setPixmap(QPixmap());
-            m_preview->setText(error.isEmpty() ? tr("No preview") : error);
-            return;
-        }
-    }
-
-    // A pipe, socket or device in a local folder would block the preview while
-    // the MIME database sniffs it, so it is named instead of opened.
-    const QFileInfo localInfo(localPath);
-
-    if (!localInfo.exists() && !localInfo.isSymLink()) {
+    // A file inside an archive or on a server is fetched before it can be
+    // shown. Reading an archive member or a remote file can take a long time,
+    // so it runs as a task in the window on a worker thread: the pane says it
+    // is loading, the task shows progress and can be paused or stopped, and
+    // the outcome arrives through applyPreviewOutcome.
+    if (!Vfs::isLocal(uri)) {
+        m_previewFetchPending = true;
         m_preview->setPixmap(QPixmap());
-        m_preview->setText(tr("%1\nThis entry is gone").arg(name));
+        m_preview->setText(tr("%1\nLoading preview…").arg(name));
+        emit previewFetchRequested(this, uri, name, generation, m_preview->size());
         return;
     }
+
+    const QString localPath = Vfs::localPathOf(uri);
+    const QFileInfo localInfo(localPath);
 
     // ranger and lf show what a folder holds under the cursor. Only a bounded
     // number of names is read, so pointing at a folder of 100,000 entries is
@@ -1034,43 +1127,35 @@ void Panel::updatePreview()
         return;
     }
 
-    if (localInfo.exists() && !localInfo.isFile() && !localInfo.isDir()
-        && !localInfo.isSymLink()) {
-        m_preview->setPixmap(QPixmap());
-        m_preview->setText(tr("%1\nNot a regular file").arg(name));
-        return;
-    }
-
+    // A pipe, socket or device in a local folder would block the preview while
+    // the MIME database sniffs it, so it is named instead of opened.
     QMimeDatabase db;
     const QMimeType mime = db.mimeTypeForFile(localPath);
     if (mime.name().startsWith(QStringLiteral("image/"))) {
-        QPixmap pixmap(localPath);
-        if (!pixmap.isNull()) {
-            m_preview->setText(QString());
-            m_preview->setPixmap(pixmap.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            return;
-        }
-    }
-
-    if (mime.name().startsWith(QStringLiteral("text/")) || name.endsWith(QLatin1String(".txt"))
-        || name.endsWith(QLatin1String(".md")) || name.endsWith(QLatin1String(".cpp"))
-        || name.endsWith(QLatin1String(".h"))) {
-        QFile f(localPath);
-        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QString text = QString::fromUtf8(f.read(2048));
-            f.close();
-            m_preview->setPixmap(QPixmap());
-            m_preview->setText(text.trimmed().isEmpty() ? tr("Empty file") : text);
-            return;
-        }
-    }
-
-    if (!localInfo.isReadable() && localInfo.exists()) {
+        // Decoding a picture also happens off the window thread: a very large
+        // image held the window thread until it was done. The decode is
+        // short and silent (no progress window for every photo), and its
+        // result is dropped when the cursor has already moved on.
+        const QSize paneSize = m_preview->size();
+        auto content = std::make_shared<PreviewContent>();
         m_preview->setPixmap(QPixmap());
-        m_preview->setText(tr("%1\nCannot be read").arg(name));
+        m_preview->setText(tr("%1\nLoading preview…").arg(name));
+        QThreadPool::globalInstance()->start(QRunnable::create(
+            [this, localPath, name, paneSize, content, generation]() {
+                *content = previewOfLocalFile(localPath, name, paneSize);
+                // Back on the window thread, and dropped if the pane has
+                // moved on or the panel is gone.
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, content, generation]() {
+                        if (generation != m_previewGeneration)
+                            return;
+                        showPreviewContent(*content);
+                    },
+                    Qt::QueuedConnection);
+            }));
         return;
     }
 
-    m_preview->setPixmap(QPixmap());
-    m_preview->setText(tr("%1\n%2").arg(name, mime.name()));
+    showPreviewContent(previewOfLocalFile(localPath, name, m_preview->size()));
 }

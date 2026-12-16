@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QImage>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -17,6 +19,23 @@ class QStackedWidget;
 class QLabel;
 class QLineEdit;
 class FolderWatcher;
+
+// What the preview pane shows for a file: its picture decoded at the pane's
+// size when it is an image, else the text the pane shows for it.
+struct PreviewContent
+{
+    QImage image;
+    QString text;
+};
+
+// The preview of the file at `localPath`, for the pane that is `paneSize`
+// large. Touches no widget, so it runs on a worker thread.
+PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,
+                                  const QSize &paneSize);
+
+// Where the preview of an entry inside an archive or on a server is written
+// while it is read. Unique per request; the reader removes it when done.
+QString previewTempPath(const QString &name);
 
 // One side of the window: an address bar, a lister and a status line. Two of
 // these make the SRC/DEST pair that is the whole point of the layout.
@@ -38,6 +57,11 @@ public:
 
     void setPreviewVisible(bool visible);
     bool previewVisible() const { return m_previewVisible; }
+
+    // Called by the window when the task that fetches an archive member or a
+    // remote file for the pane has finished. A stale generation is ignored,
+    // because a newer position already owns the pane.
+    void applyPreviewOutcome(int generation, const QImage &image, const QString &text);
 
     // The panel's view as one value, so the window can remember it, compare it
     // and restore it without knowing how Miller columns and the icon grid are
@@ -119,6 +143,13 @@ signals:
     // A refusal that happens inside the panel itself, such as a drag it will
     // not start, so the window can say why in its status line.
     void messageRequested(const QString &text);
+    // The pane needs slow work off the window thread: reading an entry inside
+    // an archive or on a server runs as a task in the window, with progress
+    // and a stop. The outcome comes back through applyPreviewOutcome.
+    void previewFetchRequested(Panel *panel, const QString &uri, const QString &name,
+                               int generation, const QSize &paneSize);
+    // Preview work that was running for this panel is no longer wanted.
+    void previewFetchCancelled(Panel *panel);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -146,11 +177,17 @@ private:
     void updateStatus();
     void updateEmptyState();
     void updatePreview();
+    void showPreviewContent(const PreviewContent &content);
     void applyActiveStyle();
 
     QLabel *m_empty = nullptr;
     QLabel *m_preview = nullptr;
     bool m_previewVisible = false;
+    // Numbers every preview request, so a result for an older position is
+    // dropped. m_previewFetchPending is true while the window's fetch task for
+    // this panel is still outstanding.
+    int m_previewGeneration = 0;
+    bool m_previewFetchPending = false;
 
     QFrame *m_frame = nullptr;
     QLineEdit *m_pathBar = nullptr;

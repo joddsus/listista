@@ -159,6 +159,13 @@ private:
                    const std::function<void(const TaskOutcome &)> &onDone = {});
     void startNextTask();
     void taskFinished(const TaskOutcome &outcome);
+    // The pane of a panel needs a file read from an archive or a server. It
+    // runs on its own task, apart from the transfer queue, so a cursor that
+    // keeps moving never waits behind a copy and a copy never waits behind a
+    // preview. One preview runs at a time; the next position cancels the old.
+    void startPreviewFetch(Panel *panel, const QString &uri, const QString &name,
+                           int generation, const QSize &paneSize);
+    void cancelPreviewFetch(Panel *panel);
     int resolveConflict(const QString &source, const QString &target, int *mode = nullptr);
     // The same question as a callback a task worker can call. It is built on
     // the window's own thread and holds a guard, so a window closed while the
@@ -225,6 +232,9 @@ private:
     bool m_restoringSession = false;
     QVector<QShortcut *> m_globalShortcuts;
     QPointer<OperationDialog> m_operation;
+    QPointer<FileTask> m_previewTask;
+    QPointer<OperationDialog> m_previewDialog;
+    Panel *m_previewPanel = nullptr;
     // Identifies files this window put on the clipboard as a cut, so a copy
     // made in another application is never turned into a move.
     QString m_cutToken;

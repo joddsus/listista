@@ -944,9 +944,27 @@ void Panel::updateStatus()
     m_status->setText(parts.join(QStringLiteral("  ·  ")));
 }
 
+namespace {
+
+// Qt refuses to decode a picture that needs more than 128 MB unless the limit
+// is raised, and a camera-sized picture then showed only its name and kind in
+// the pane. A preview decodes on a worker thread and scales to the pane while
+// it decodes, so allow pictures up to 1 GB.
+void allowLargePreviewImages()
+{
+    static const bool once = [] {
+        QImageReader::setAllocationLimit(1024);
+        return true;
+    }();
+    Q_UNUSED(once);
+}
+
+} // namespace
+
 PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,
                                   const QSize &paneSize)
 {
+    allowLargePreviewImages();
     PreviewContent content;
     const QFileInfo info(localPath);
 
@@ -1001,6 +1019,7 @@ PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,
 bool previewFromHead(const QString &name, const QByteArray &head, const QSize &paneSize,
                      PreviewContent *content)
 {
+    allowLargePreviewImages();
     QMimeDatabase db;
     const QMimeType mime = db.mimeTypeForFileNameAndData(name, head);
     // Fewer bytes than were asked for means the head is the whole entry.

@@ -774,6 +774,7 @@ private slots:
     void cancellingASlowRemoteHeadReadLeavesNoTempFile();
     void previewingAnImageInsideAnArchiveStillDecodesIt();
     void previewingARemoteImageStillDecodesIt();
+    void previewingAn80MegapixelPngAndBmpDecodesThem();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -3151,6 +3152,88 @@ void TestPreviewWindow::previewingARemoteImageStillDecodesIt()
     QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
     QVERIFY2(previewTempLeftovers().isEmpty(),
              qPrintable(previewTempLeftovers().join(QStringLiteral(", "))));
+    window.close();
+}
+
+// A picture of 80 megapixels needs 320 MB as RGB32, well over Qt's default
+// image allocation limit of 128 MB; the reader used to refuse it, so the pane
+// showed only the name and kind. The preview raises the limit and still
+// decodes off the window thread at the pane's size.
+void TestPreviewWindow::previewingAn80MegapixelPngAndBmpDecodesThem()
+{
+    const QSize pictureSize(10000, 8000);
+    const QString pngPath = QDir(sourcePath()).filePath(QStringLiteral("large.png"));
+    const QString bmpPath = QDir(sourcePath()).filePath(QStringLiteral("large.bmp"));
+    {
+        QImage picture(pictureSize, QImage::Format_RGB32);
+        QVERIFY(!picture.isNull());
+        picture.fill(QColor(30, 90, 160));
+        QPainter painter(&picture);
+        painter.setBrush(QColor(220, 180, 40));
+        painter.setPen(Qt::NoPen);
+        painter.drawEllipse(QPoint(5000, 4000), 3000, 2000);
+        painter.end();
+        QVERIFY(picture.save(pngPath, "PNG"));
+        QVERIFY(picture.save(bmpPath, "BMP"));
+    }
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 2, 10000);
+    panel->view()->selectionModel()->clear();
+    panel->view()->setCurrentIndex(QModelIndex());
+    QLabel *pane = previewOf(panel);
+    QVERIFY(pane);
+
+    UnexpectedBoxGuard guard;
+    WindowHeartbeat beat;
+    beat.start();
+    for (const QString &name : {QStringLiteral("large.png"), QStringLiteral("large.bmp")}) {
+        const int row = rowOf(panel, name);
+        QVERIFY2(row >= 0, "the picture must be listed");
+        QElapsedTimer command;
+        command.start();
+        selectRow(panel, row);
+        const qint64 commandMs = command.elapsed();
+        const bool loadingAtReturn = previewText(panel).contains(QStringLiteral("Loading"));
+        const bool settled = waitFor(
+            [panel, pane] {
+                return !pane->pixmap().isNull()
+                    || (!previewText(panel).contains(QStringLiteral("Loading"))
+                        && !previewText(panel).isEmpty());
+            },
+            120000);
+        qInfo("%s preview: moving onto the picture returned in %lld ms",
+              qPrintable(name), commandMs);
+
+        QVERIFY2(guard.text.isEmpty(), qPrintable(guard.text));
+        QVERIFY2(settled, "the preview must finish");
+        QVERIFY2(!pane->pixmap().isNull(),
+                 qPrintable(QStringLiteral("%1 showed \"%2\" instead of the picture")
+                                .arg(name, previewText(panel))));
+        QVERIFY2(loadingAtReturn, "the pane must say it is loading while the picture is decoded");
+        // Decoded at the pane's size, not stored whole and shrunk on the
+        // window thread.
+        QVERIFY2(pane->pixmap().width() <= pane->width() + 2
+                     && pane->pixmap().height() <= pane->height() + 2,
+                 qPrintable(QStringLiteral("the preview is %1x%2 in a %3x%4 pane")
+                                .arg(pane->pixmap().width())
+                                .arg(pane->pixmap().height())
+                                .arg(pane->width())
+                                .arg(pane->height())));
+        QVERIFY2(previewText(panel).isEmpty(), qPrintable(previewText(panel)));
+        QVERIFY2(commandMs < 500,
+                 qPrintable(QStringLiteral("moving onto the picture blocked the window for %1 ms")
+                                .arg(commandMs)));
+    }
+    const qint64 stall = beat.worstMs();
+    const int ticks = beat.ticks();
+    beat.stop();
+    qInfo("80 MP png/bmp preview: longest window stall %lld ms over %d ticks", stall, ticks);
+
+    QVERIFY2(stall < 600, qPrintable(QStringLiteral("the window thread stalled for %1 ms").arg(stall)));
+    QVERIFY2(operationDialogShown() == nullptr,
+             "decoding a picture of the local folder needs no progress window");
     window.close();
 }
 

@@ -72,6 +72,10 @@ int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
 
+    // Very large pictures must decode for the preview and the thumbnails, not
+    // only show their name and kind.
+    allowLargePreviewImages();
+
     QApplication::setOrganizationName(QStringLiteral("Listista"));
     QApplication::setApplicationName(QStringLiteral("Listista"));
     QApplication::setApplicationDisplayName(QStringLiteral("Listista"));

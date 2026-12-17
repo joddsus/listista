@@ -28,6 +28,11 @@ struct PreviewContent
     QString text;
 };
 
+// Raise Qt's image allocation limit so that the preview and the thumbnails
+// decode very large pictures instead of refusing them. Safe to call more than
+// once.
+void allowLargePreviewImages();
+
 // The preview of the file at `localPath`, for the pane that is `paneSize`
 // large. Touches no widget, so it runs on a worker thread.
 PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,

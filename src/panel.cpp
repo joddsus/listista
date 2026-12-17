@@ -944,8 +944,6 @@ void Panel::updateStatus()
     m_status->setText(parts.join(QStringLiteral("  ·  ")));
 }
 
-namespace {
-
 // Qt refuses to decode a picture that needs more than 128 MB unless the limit
 // is raised, and a camera-sized picture then showed only its name and kind in
 // the pane. A preview decodes on a worker thread and scales to the pane while
@@ -958,8 +956,6 @@ void allowLargePreviewImages()
     }();
     Q_UNUSED(once);
 }
-
-} // namespace
 
 PreviewContent previewOfLocalFile(const QString &localPath, const QString &name,
                                   const QSize &paneSize)

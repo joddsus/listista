@@ -33,6 +33,8 @@ private slots:
     void unicodeRoundTrip();
     void exclamationMarkInRemotePath();
     void exclamationMarkInArchiveFileName();
+    void exclamationMarkInArchiveFolderName();
+    void exclamationMarkInMemberPath();
     void driveLetterUriHasNoLeadingSlash();
     void driveLetterUriRoundTrips();
 };
@@ -327,6 +329,28 @@ void TestVfsUri::exclamationMarkInArchiveFileName()
     QCOMPARE(uri.path, QStringLiteral("/tmp/Festival!.zip"));
     QCOMPARE(uri.inner, QStringLiteral("/guide.txt"));
     QCOMPARE(uri.toString(), QStringLiteral("archive:///tmp/Festival!.zip!/guide.txt"));
+}
+
+void TestVfsUri::exclamationMarkInArchiveFolderName()
+{
+    // An archive sitting in a folder whose name ends with '!' must not be split
+    // at the "!" in the folder name: that "!" is not followed by an archive.
+    const VfsUri uri = VfsUri::parse(QStringLiteral("archive:///tmp/Festival!/dir.zip"));
+    QCOMPARE(uri.scheme, QStringLiteral("archive"));
+    QCOMPARE(uri.path, QStringLiteral("/tmp/Festival!/dir.zip"));
+    QCOMPARE(uri.inner, QString());
+    QCOMPARE(uri.toString(), QStringLiteral("archive:///tmp/Festival!/dir.zip"));
+}
+
+void TestVfsUri::exclamationMarkInMemberPath()
+{
+    // A member path may itself contain "!/"; the split still happens at the
+    // archive, so the member name keeps its exclamation mark.
+    const VfsUri uri = VfsUri::parse(QStringLiteral("archive:///tmp/a.zip!/dir!/file.txt"));
+    QCOMPARE(uri.scheme, QStringLiteral("archive"));
+    QCOMPARE(uri.path, QStringLiteral("/tmp/a.zip"));
+    QCOMPARE(uri.inner, QStringLiteral("/dir!/file.txt"));
+    QCOMPARE(uri.toString(), QStringLiteral("archive:///tmp/a.zip!/dir!/file.txt"));
 }
 
 QTEST_MAIN(TestVfsUri)

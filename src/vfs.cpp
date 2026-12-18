@@ -158,9 +158,25 @@ VfsUri VfsUri::parse(const QString &text)
     // /srv/Festival!/photos), so a network address must never be mistaken for
     // an archive because of it.
     if (uri.scheme == QLatin1String("archive")) {
-        // A local archive file may itself contain '!'. The separator is the
-        // last "!/" because the member path always starts at the archive root.
-        const int bang = remainder.lastIndexOf(QStringLiteral("!/"));
+        // A local archive file may itself contain '!', and a folder on the way to
+        // it may as well, so a "!" followed by "/" is not automatically the
+        // member separator. The separator is the first "!/" whose left side is an
+        // archive: that is where the archive file ends and the member path begins.
+        // A member path of its own may contain "!/", but by then the archive has
+        // already been identified.
+        int bang = -1;
+        int searchFrom = 0;
+        while (true) {
+            const int candidate = remainder.indexOf(QStringLiteral("!/"), searchFrom);
+            if (candidate < 0)
+                break;
+            const QString left = remainder.left(candidate);
+            if (VfsUri::looksLikeArchive(QStringLiteral("file://") + left)) {
+                bang = candidate;
+                break;
+            }
+            searchFrom = candidate + 2;
+        }
         if (bang >= 0) {
             uri.inner = normaliseInner(remainder.mid(bang + 1));
             remainder = remainder.left(bang);

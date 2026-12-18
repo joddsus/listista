@@ -127,13 +127,27 @@ bool readChildren(const QString &dirPath, bool includeHidden, QVector<ChildEntry
 // True when the query rejects the entry on its extension, size or date. A
 // query with none of those filters is answered from the name alone, which is
 // what keeps a plain name search free of stats.
+namespace {
+// The extension a name is grouped by, or an empty string when it has none.
+// A leading dot marks a hidden file rather than an extension, and a trailing
+// dot leaves nothing after it, so neither counts as a type. This matches
+// SortState::typeKey, which the listing uses for "Sort by Type".
+QString fileExtension(const QString &name)
+{
+    const int dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot <= 0 || dot == name.size() - 1)
+        return QString();
+    return name.mid(dot + 1).toLower();
+}
+} // namespace
+
 bool filtersPass(const SearchScan::Query &query, const ChildEntry &child, const QString &path)
 {
     if (!query.extension.isEmpty()) {
         QString wanted = query.extension.toLower();
         if (wanted.startsWith(QLatin1Char('.')))
             wanted.remove(0, 1);
-        if (QFileInfo(child.name).suffix().toLower() != wanted)
+        if (fileExtension(child.name) != wanted)
             return false;
     }
     if (query.minBytes <= 0 && query.maxBytes < 0 && !query.modifiedAfter.isValid())
@@ -167,7 +181,7 @@ bool matchesFilters(const SearchScan::Query &query, const QString &name, qint64 
         QString wanted = query.extension.toLower();
         if (wanted.startsWith(QLatin1Char('.')))
             wanted.remove(0, 1);
-        if (QFileInfo(name).suffix().toLower() != wanted)
+        if (fileExtension(name) != wanted)
             return false;
     }
     if (query.minBytes > 0 && size < query.minBytes)

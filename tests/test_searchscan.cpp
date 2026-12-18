@@ -28,6 +28,7 @@ private slots:
     void searchesFileContents();
     void contentSearchIgnoresBinaryAndLargeFiles();
     void contentMatchesReportsUnreadableFiles();
+    void extensionFilterDoesNotTreatDotfilesAsTyped();
     void cancellationStopsEarly();
     void stopsAtTheResultLimit();
     void summaryExplainsWhyAListIsIncomplete();
@@ -269,6 +270,28 @@ void TestSearchScan::contentMatchesReportsUnreadableFiles()
     error.clear();
     QVERIFY(SearchScan::contentMatches(textPath, QStringLiteral("needle"), 1000, &error));
     QVERIFY(error.isEmpty());
+}
+
+void TestSearchScan::extensionFilterDoesNotTreatDotfilesAsTyped()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    write(tmp.path() + QStringLiteral("/.bashrc"), "x");
+    write(tmp.path() + QStringLiteral("/note.txt"), "y");
+
+    SearchScan::Query dotfileExtension;
+    dotfileExtension.includeHidden = true;
+    dotfileExtension.extension = QStringLiteral("bashrc");
+    const SearchScan::Result result = SearchScan::run(tmp.path(), dotfileExtension);
+    QVERIFY2(result.matches.isEmpty(),
+             qPrintable(result.matches.join(QLatin1Char('\n'))));
+
+    SearchScan::Query normalExtension;
+    normalExtension.includeHidden = true;
+    normalExtension.extension = QStringLiteral("txt");
+    const SearchScan::Result typed = SearchScan::run(tmp.path(), normalExtension);
+    QCOMPARE(typed.matches.size(), 1);
+    QCOMPARE(typed.matches.first(), tmp.path() + QStringLiteral("/note.txt"));
 }
 
 void TestSearchScan::cancellationStopsEarly()

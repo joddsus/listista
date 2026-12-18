@@ -34,6 +34,7 @@ private slots:
     void vfsIncludesFoldersAndStopsAtTheLimit();
     void vfsReportsAnUnreadableLocationAndCancels();
     void vfsSaysContentSearchWasSkipped();
+    void vfsDoesNotFollowSymlinkedFolders();
     void initTestCase();
 };
 
@@ -54,6 +55,44 @@ void registerBackends()
     if (!Vfs::instance().backendFor(QStringLiteral("archive")))
         Vfs::instance().addBackend(std::make_shared<ArchiveBackend>());
 }
+
+// A location whose folder "link" points back at the same place, the way an
+// SFTP or FTP server reports a folder symlink. The listing cap turns an
+// endless walk into a clean failed assertion instead of a stack overflow.
+class LoopingFolderLinkBackend : public VfsBackend
+{
+public:
+    QString scheme() const override { return QStringLiteral("linktest"); }
+
+    bool list(const VfsUri &uri, bool, QVector<Entry> *entries, QString *error) override
+    {
+        ++listCalls;
+        if (listCalls > 20) {
+            if (error)
+                *error = QStringLiteral("walked past the link cap");
+            return false;
+        }
+
+        entries->clear();
+        Entry file;
+        file.name = uri.path == QStringLiteral("/root") ? QStringLiteral("root.txt")
+                                                        : QStringLiteral("hidden-away.txt");
+        file.size = 1;
+        file.hasSize = true;
+        entries->append(file);
+
+        Entry link;
+        link.name = QStringLiteral("link");
+        link.isDir = true;
+        link.isSymLink = true;
+        entries->append(link);
+        return true;
+    }
+
+    bool fetch(const VfsUri &, const QString &, QString *) override { return false; }
+
+    int listCalls = 0;
+};
 
 } // namespace
 
@@ -387,6 +426,34 @@ void TestSearchScan::vfsSaysContentSearchWasSkipped()
     QVERIFY(result.matches.isEmpty());
     QVERIFY(result.contentSearchSkipped);
     QVERIFY(SearchScan::summary(result).contains(QStringLiteral("local files only")));
+}
+
+void TestSearchScan::vfsDoesNotFollowSymlinkedFolders()
+{
+    auto backend = std::make_shared<LoopingFolderLinkBackend>();
+    LoopingFolderLinkBackend *links = backend.get();
+    Vfs::instance().addBackend(backend);
+    const QString root = QStringLiteral("linktest:///root");
+
+    // A file behind the link must not be found, and the scan must not enter
+    // the linked folder even once.
+    SearchScan::Query findFile;
+    findFile.nameContains = QStringLiteral("hidden-away");
+    SearchScan::Result result = SearchScan::runVfs(root, findFile);
+    QVERIFY(result.matches.isEmpty());
+    QVERIFY(result.unreadableFolders.isEmpty());
+    QCOMPARE(links->listCalls, 1);
+    QCOMPARE(result.scannedEntries, 2);
+
+    // The link itself is not a folder match either, the same as in a local
+    // scan.
+    links->listCalls = 0;
+    SearchScan::Query findFolder;
+    findFolder.nameContains = QStringLiteral("link");
+    findFolder.includeFolders = true;
+    result = SearchScan::runVfs(root, findFolder);
+    QVERIFY(result.matches.isEmpty());
+    QCOMPARE(links->listCalls, 1);
 }
 
 QTEST_MAIN(TestSearchScan)

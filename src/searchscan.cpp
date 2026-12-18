@@ -353,6 +353,12 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
                 callbacks.current(child);
 
             if (entry.isDir) {
+                // Same rule as the local scan: a symlinked folder is neither
+                // listed nor walked. A link that points back up the tree would
+                // otherwise make the scan recurse until it runs out of stack.
+                if (entry.isSymLink)
+                    continue;
+
                 if (query.includeFolders
                     && matchesFilters(query, entry.name, entry.size, entry.modified)
                     && matchesName(query, entry.name)) {

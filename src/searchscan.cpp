@@ -309,7 +309,16 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
             // a name match: a file whose name matches is listed even when its
             // content is binary.
             if (!matched && query.searchContents && !query.nameContains.isEmpty()) {
-                ++result.contentFilesRead;
+                // Count a file only when contentMatches will actually read it:
+                // a file that is too large, missing or not a regular file is
+                // rejected before any read, so counting it would overstate how
+                // much work the search did.
+                const QFileInfo contentInfo(path);
+                const bool willRead = contentInfo.isFile() && !contentInfo.isSymLink()
+                    && (query.maxContentBytes <= 0
+                        || contentInfo.size() <= query.maxContentBytes);
+                if (willRead)
+                    ++result.contentFilesRead;
                 matched = contentMatches(path, query.nameContains, query.maxContentBytes,
                                          nullptr);
             }

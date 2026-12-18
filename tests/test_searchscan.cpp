@@ -247,6 +247,9 @@ void TestSearchScan::contentSearchIgnoresBinaryAndLargeFiles()
     query.maxContentBytes = 1000;
     const SearchScan::Result result = SearchScan::run(tmp.path(), query);
     QVERIFY(result.matches.isEmpty());
+    // Only the binary file is small enough to be opened; the oversized one is
+    // rejected before a read and must not be counted as read.
+    QCOMPARE(result.contentFilesRead, 1);
 }
 
 void TestSearchScan::contentMatchesReportsUnreadableFiles()

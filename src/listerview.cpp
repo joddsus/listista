@@ -5,6 +5,7 @@
 #include "listerdelegate.h"
 #include "listergrid.h"
 #include "rawname.h"
+#include "selectionstate.h"
 
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
@@ -13,6 +14,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QSet>
 
 ListerView::ListerView(QWidget *parent)
     : QListView(parent)
@@ -68,11 +70,11 @@ void ListerView::setFolderViewMode(FolderViews::Mode mode)
     // current row so choosing a size does not lose the file a command is about
     // to act on.
     const QString current = currentName();
-    QStringList selected;
+    QSet<QString> selected;
     if (selectionModel()) {
         const QModelIndexList indexes = selectionModel()->selectedIndexes();
         for (const QModelIndex &index : indexes)
-            selected.append(index.data(Qt::DisplayRole).toString());
+            selected.insert(index.data(Qt::DisplayRole).toString());
     }
 
     if (mode == FolderViews::Mode::Details) {
@@ -107,14 +109,27 @@ void ListerView::setFolderViewMode(FolderViews::Mode mode)
 
     if (!model() || !selectionModel())
         return;
-    for (int row = 0; row < model()->rowCount(); ++row) {
-        const QModelIndex index = model()->index(row, 0);
-        const QString name = index.data(Qt::DisplayRole).toString();
+
+    // Put the selection back in one batch. Selecting each row on its own
+    // signalled the status and preview update for every row, and looking each
+    // selected name up in a list made a large selection quadratic.
+    QVector<int> selectedRows;
+    int currentRow = -1;
+    const int rows = model()->rowCount();
+    for (int row = 0; row < rows; ++row) {
+        const QString name = model()->index(row, 0).data(Qt::DisplayRole).toString();
         if (selected.contains(name))
-            selectionModel()->select(index, QItemSelectionModel::Select);
+            selectedRows.append(row);
         if (!current.isEmpty() && name == current)
-            setCurrentIndex(index);
+            currentRow = row;
     }
+    SelectionState::selectRows(selectionModel(), selectedRows);
+    // QAbstractItemView::setCurrentIndex replaces the selection, which would
+    // throw away every restored row; setting the current index with NoUpdate
+    // keeps the batched selection and still names the right current file.
+    if (currentRow >= 0)
+        selectionModel()->setCurrentIndex(model()->index(currentRow, 0),
+                                          QItemSelectionModel::NoUpdate);
     if (!current.isEmpty() && currentIndex().isValid())
         scrollTo(currentIndex());
 }

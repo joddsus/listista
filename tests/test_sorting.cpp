@@ -13,6 +13,7 @@
 #include "folderviews.h"
 #include "listerview.h"
 #include "panel.h"
+#include "selectionstate.h"
 #include "sortstate.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -123,6 +124,7 @@ private slots:
     void filterResetsBeforeTheRowsChange();
     void sortsByTypeGroupAndKeepsFoldersFirst();
     void restoringALargeSelectionAcrossASortStaysFast();
+    void restoringALargeSelectionAcrossAViewModeChangeStaysFast();
 
 private:
     QTemporaryDir m_config;
@@ -385,6 +387,50 @@ void TestSorting::restoringALargeSelectionAcrossASortStaysFast()
     QCOMPARE(panel.model()->entry(0).name, QStringLiteral("file_00000.txt"));
     QVERIFY2(secondMs < 1000,
              qPrintable(QStringLiteral("the second sort took %1 ms").arg(secondMs)));
+}
+
+// Changing the view mode resets the list widget, so the selection and current
+// row are put back afterwards. Restoring one row at a time walked the whole
+// selection for each row and signalled the panel's status and preview update
+// once per row, which made a view change with a large selection crawl.
+void TestSorting::restoringALargeSelectionAcrossAViewModeChangeStaysFast()
+{
+    const int count = 20000;
+    Vfs::instance().addBackend(std::make_shared<MemoryListingBackend>(count));
+
+    Panel panel;
+    panel.resize(640, 400);
+    panel.setUri(QStringLiteral("memtest://testhost/view"));
+    QTRY_VERIFY_WITH_TIMEOUT(panel.model()->rowCount() == count, 15000);
+    panel.selectAllVisible();
+    QCOMPARE(panel.selection().size(), count);
+    panel.selectName(QStringLiteral("file_10000.txt"));
+    QCOMPARE(panel.currentName(), QStringLiteral("file_10000.txt"));
+    panel.selectAllVisible();
+    QCOMPARE(panel.selection().size(), count);
+
+    QElapsedTimer clock;
+    clock.start();
+    panel.setViewMode(FolderViews::Mode::Icons);
+    const qint64 elapsed = clock.elapsed();
+    qInfo("view mode change with %d selected rows: %lld ms", count, elapsed);
+
+    QCOMPARE(int(panel.viewMode()), int(FolderViews::Mode::Icons));
+    QCOMPARE(panel.model()->rowCount(), count);
+    QCOMPARE(panel.selection().size(), count);
+    QCOMPARE(panel.currentName(), QStringLiteral("file_10000.txt"));
+    QVERIFY2(elapsed < 1000,
+             qPrintable(QStringLiteral("switching to icons with %1 selected rows took %2 ms")
+                            .arg(count)
+                            .arg(elapsed)));
+
+    clock.restart();
+    panel.setViewMode(FolderViews::Mode::Details);
+    const qint64 secondMs = clock.elapsed();
+    QCOMPARE(int(panel.viewMode()), int(FolderViews::Mode::Details));
+    QCOMPARE(panel.selection().size(), count);
+    QVERIFY2(secondMs < 1000,
+             qPrintable(QStringLiteral("switching back to details took %1 ms").arg(secondMs)));
 }
 
 QTEST_MAIN(TestSorting)

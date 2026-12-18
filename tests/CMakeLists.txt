@@ -296,7 +296,7 @@ add_test(NAME ListerGrid COMMAND test_listergrid -o -,txt -o test_listergrid.log
 # Painting the real delegate needs a window system; the offscreen platform keeps
 # the test headless and identical on a desktop and in CI.
 add_executable(test_listerrender test_listerrender.cpp ../src/listerdelegate.cpp
-    ../src/listergrid.cpp ../src/listerview.cpp ../src/command.cpp
+    ../src/listergrid.cpp ../src/listerview.cpp ../src/selectionstate.cpp ../src/command.cpp
     ../src/thumbnails.cpp ../src/vfs.cpp)
 target_include_directories(test_listerrender PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_listerrender PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)

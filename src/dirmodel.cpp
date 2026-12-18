@@ -76,6 +76,8 @@ void DirModel::setUri(const QString &uri)
     m_visible.clear();
     m_rowByUri.clear();
     m_rowByUriDirty = true;
+    m_rowByName.clear();
+    m_rowByNameDirty = true;
     m_lastError.clear();
     endResetModel();
 
@@ -252,6 +254,8 @@ void DirModel::applyFailure(const QString &uri, quint64 token, const QString &er
     m_visible.clear();
     m_rowByUri.clear();
     m_rowByUriDirty = true;
+    m_rowByName.clear();
+    m_rowByNameDirty = true;
     endResetModel();
     m_loadedUri = uri;
 
@@ -311,6 +315,8 @@ void DirModel::rebuildVisible()
     }
     m_rowByUri.clear();
     m_rowByUriDirty = true;
+    m_rowByName.clear();
+    m_rowByNameDirty = true;
 }
 
 int DirModel::rowOfUri(const QString &uri)
@@ -535,11 +541,18 @@ bool DirModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int ro
 
 int DirModel::indexOf(const QString &name) const
 {
-    for (int i = 0; i < m_visible.size(); ++i) {
-        if (m_entries.at(m_visible.at(i)).name == name)
-            return i;
+    if (m_rowByNameDirty) {
+        m_rowByName.clear();
+        m_rowByName.reserve(m_visible.size());
+        for (int row = 0; row < m_visible.size(); ++row) {
+            const QString &shown = m_entries.at(m_visible.at(row)).name;
+            // The first row of a name wins, as the linear walk did.
+            if (!m_rowByName.contains(shown))
+                m_rowByName.insert(shown, row);
+        }
+        m_rowByNameDirty = false;
     }
-    return -1;
+    return m_rowByName.value(name, -1);
 }
 
 DirModel::EntryCounts DirModel::visibleCounts() const

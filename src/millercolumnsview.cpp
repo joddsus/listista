@@ -204,12 +204,14 @@ void MillerColumnsView::restorePlace(Column &column, const QString &currentName,
         return;
 
     QItemSelectionModel *selection = column.view->selectionModel();
-    selection->clearSelection();
+    QVector<int> restored;
+    restored.reserve(selectedNames.size());
     for (const QString &name : selectedNames) {
         const int row = column.model->indexOf(name);
         if (row >= 0)
-            selection->select(column.model->index(row, 0), QItemSelectionModel::Select);
+            restored.append(row);
     }
+    SelectionState::selectRows(selection, restored);
 
     bool restoredCurrent = false;
     if (!currentName.isEmpty()) {

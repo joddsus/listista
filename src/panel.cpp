@@ -355,12 +355,17 @@ void Panel::setSort(int column, Qt::SortOrder order)
     if (!m_view->selectionModel())
         return;
     QItemSelectionModel *selection = m_view->selectionModel();
-    selection->clearSelection();
+    // One batched selection: selecting each name on its own signalled the
+    // update of status and preview for every row, which was quadratic for a
+    // large selection.
+    QVector<int> restored;
+    restored.reserve(selected.size());
     for (const QString &name : selected) {
         const int row = m_model->indexOf(name);
         if (row >= 0)
-            selection->select(m_model->index(row, 0), QItemSelectionModel::Select);
+            restored.append(row);
     }
+    SelectionState::selectRows(selection, restored);
     // Keep the current file current without letting setCurrentIndex replace the
     // selection that was just restored: sorting must not collapse a
     // multi-selection to one row.
@@ -733,12 +738,14 @@ void Panel::restorePendingState()
     if (!selectionModel)
         return;
 
-    selectionModel->clearSelection();
+    QVector<int> restored;
+    restored.reserve(m_pendingState.selectedNames.size());
     for (const QString &name : m_pendingState.selectedNames) {
         const int row = m_model->indexOf(name);
         if (row >= 0)
-            selectionModel->select(m_model->index(row, 0), QItemSelectionModel::Select);
+            restored.append(row);
     }
+    SelectionState::selectRows(selectionModel, restored);
 
     bool restoredCurrent = false;
     if (!m_pendingState.currentName.isEmpty()) {

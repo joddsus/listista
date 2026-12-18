@@ -73,6 +73,8 @@ public:
     // The entries behind the given visible rows, in selection order. Used by
     // the selection summary, which must describe what the user sees.
     QVector<Entry> entriesForRows(const QVector<int> &visibleRows) const;
+    // The visible row showing `name`, or -1. Uses a hash index built on first
+    // use and dropped whenever the visible rows change.
     int indexOf(const QString &name) const;
     EntryCounts visibleCounts() const;
     // True while any row holds a local name that is not valid UTF-8. Used by
@@ -146,6 +148,11 @@ private:
     QVector<int> m_visible;
     QHash<QString, int> m_rowByUri;
     bool m_rowByUriDirty = true;
+    // The visible row showing each name, built on demand. Sorting and
+    // restoring a large selection looks up every selected name; walking the
+    // listing for each one made that quadratic.
+    mutable QHash<QString, int> m_rowByName;
+    mutable bool m_rowByNameDirty = true;
     QString m_filter;
     quint64 m_token = 0;
     bool m_showHidden = true;

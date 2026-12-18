@@ -57,6 +57,52 @@ QVector<int> selectedRows(const QItemSelectionModel *selection)
     return rows;
 }
 
+void selectRows(QItemSelectionModel *selection, const QVector<int> &rows)
+{
+    if (!selection)
+        return;
+
+    QAbstractItemModel *model = selection->model();
+    if (!model)
+        return;
+
+    selection->clearSelection();
+
+    QVector<int> sorted;
+    sorted.reserve(rows.size());
+    for (int row : rows) {
+        if (row >= 0 && row < model->rowCount())
+            sorted.append(row);
+    }
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+
+    const int lastColumn = qMax(0, model->columnCount() - 1);
+    QItemSelection batch;
+    int rangeStart = -1;
+    int rangeEnd = -1;
+    const auto addRange = [&](int first, int last) {
+        if (first < 0 || last < first)
+            return;
+        batch.select(model->index(first, 0), model->index(last, lastColumn));
+    };
+    for (int row : sorted) {
+        if (rangeStart < 0) {
+            rangeStart = row;
+            rangeEnd = row;
+        } else if (row == rangeEnd + 1) {
+            rangeEnd = row;
+        } else {
+            addRange(rangeStart, rangeEnd);
+            rangeStart = row;
+            rangeEnd = row;
+        }
+    }
+    addRange(rangeStart, rangeEnd);
+    if (!batch.isEmpty())
+        selection->select(batch, QItemSelectionModel::Select);
+}
+
 void apply(QItemSelectionModel *selection, const QVector<int> &rows)
 {
     if (!selection)
@@ -67,38 +113,16 @@ void apply(QItemSelectionModel *selection, const QVector<int> &rows)
         return;
 
     const QModelIndex current = selection->currentIndex();
-    selection->clearSelection();
-
-    const int lastColumn = qMax(0, model->columnCount() - 1);
-    int rangeStart = -1;
-    int rangeEnd = -1;
-    const auto selectRange = [&](int first, int last) {
-        if (first < 0 || last < first)
-            return;
-        const QItemSelection range(model->index(first, 0),
-                                   model->index(last, lastColumn));
-        selection->select(range, QItemSelectionModel::Select);
-    };
-    for (int row : rows) {
-        if (row < 0 || row >= model->rowCount())
-            continue;
-        if (rangeStart < 0) {
-            rangeStart = row;
-            rangeEnd = row;
-        } else if (row == rangeEnd + 1) {
-            rangeEnd = row;
-        } else {
-            selectRange(rangeStart, rangeEnd);
-            rangeStart = row;
-            rangeEnd = row;
-        }
-    }
-    selectRange(rangeStart, rangeEnd);
+    selectRows(selection, rows);
 
     if (!current.isValid() || current.row() >= model->rowCount()) {
-        if (!rows.isEmpty() && rows.first() < model->rowCount())
-            selection->setCurrentIndex(model->index(rows.first(), 0),
-                                       QItemSelectionModel::NoUpdate);
+        for (int row : rows) {
+            if (row >= 0 && row < model->rowCount()) {
+                selection->setCurrentIndex(model->index(row, 0),
+                                           QItemSelectionModel::NoUpdate);
+                break;
+            }
+        }
     }
 }
 

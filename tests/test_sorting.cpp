@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QItemSelectionModel>
 #include <QSettings>
@@ -67,6 +68,40 @@ QString localUri(const QString &path)
     return QUrl::fromLocalFile(path).toString();
 }
 
+// A folder that lists from memory, so a large listing needs no files on disk.
+class MemoryListingBackend : public VfsBackend
+{
+public:
+    explicit MemoryListingBackend(int count) : m_count(count) {}
+
+    QString scheme() const override { return QStringLiteral("memtest"); }
+
+    bool list(const VfsUri &, bool, QVector<Entry> *entries, QString *error) override
+    {
+        Q_UNUSED(error)
+        entries->clear();
+        entries->reserve(m_count);
+        for (int i = 0; i < m_count; ++i) {
+            Entry entry;
+            entry.name = QStringLiteral("file_%1.txt").arg(i, 5, 10, QLatin1Char('0'));
+            entry.size = (qint64(i) * 37) % 1000;
+            entry.hasSize = true;
+            entries->append(entry);
+        }
+        return true;
+    }
+
+    bool fetch(const VfsUri &, const QString &, QString *error) override
+    {
+        if (error)
+            *error = QStringLiteral("not a file");
+        return false;
+    }
+
+private:
+    int m_count;
+};
+
 } // namespace
 
 // Sorting is one of the few controls a user reaches for in every folder, and it
@@ -87,6 +122,7 @@ private slots:
     void gridModesSortToo();
     void filterResetsBeforeTheRowsChange();
     void sortsByTypeGroupAndKeepsFoldersFirst();
+    void restoringALargeSelectionAcrossASortStaysFast();
 
 private:
     QTemporaryDir m_config;
@@ -305,6 +341,50 @@ void TestSorting::sortsByTypeGroupAndKeepsFoldersFirst()
                                         QStringLiteral("c.txt"), QStringLiteral("d.TXT"),
                                         QStringLiteral("b.jig"), QStringLiteral("e.tar.gz"),
                                         QStringLiteral("noext")}));
+}
+
+// Sorting keeps the selected files selected by name. Looking each selected
+// name up with a walk of the listing made a sort of a large selection
+// quadratic: selecting 20,000 rows and sorting them walked the listing
+// hundreds of millions of times. The restored selection must be right and the
+// sort must not spend seconds on the lookup.
+void TestSorting::restoringALargeSelectionAcrossASortStaysFast()
+{
+    const int count = 20000;
+    Vfs::instance().addBackend(std::make_shared<MemoryListingBackend>(count));
+
+    Panel panel;
+    panel.resize(640, 400);
+    panel.setUri(QStringLiteral("memtest://testhost/big"));
+    QTRY_VERIFY_WITH_TIMEOUT(panel.model()->rowCount() == count, 15000);
+    panel.selectAllVisible();
+    QCOMPARE(panel.selection().size(), count);
+    QVERIFY(panel.model()->entry(0).name < panel.model()->entry(count - 1).name);
+
+    QElapsedTimer clock;
+    clock.start();
+    panel.setSort(DirModel::SizeColumn, Qt::DescendingOrder);
+    const qint64 elapsed = clock.elapsed();
+    qInfo("large selection sort: %d selected rows restored in %lld ms", count, elapsed);
+
+    QCOMPARE(panel.model()->rowCount(), count);
+    QCOMPARE(panel.selection().size(), count);
+    // Largest size first: entry i has size (i * 37) % 1000, and 999 belongs to
+    // the entry where (i * 37) % 1000 is largest; the last row must be 0.
+    QCOMPARE(panel.model()->entry(0).size, qint64(999));
+    QCOMPARE(panel.model()->entry(count - 1).size, qint64(0));
+    QVERIFY2(elapsed < 1000,
+             qPrintable(QStringLiteral("sorting with %1 selected rows took %2 ms")
+                            .arg(count)
+                            .arg(elapsed)));
+    // The same restored selection is still there after a second sort.
+    clock.restart();
+    panel.setSort(DirModel::NameColumn, Qt::AscendingOrder);
+    const qint64 secondMs = clock.elapsed();
+    QCOMPARE(panel.selection().size(), count);
+    QCOMPARE(panel.model()->entry(0).name, QStringLiteral("file_00000.txt"));
+    QVERIFY2(secondMs < 1000,
+             qPrintable(QStringLiteral("the second sort took %1 ms").arg(secondMs)));
 }
 
 QTEST_MAIN(TestSorting)

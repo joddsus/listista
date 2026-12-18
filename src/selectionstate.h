@@ -26,4 +26,9 @@ QVector<int> selectedRows(const QItemSelectionModel *selection);
 // selection is cleared, so Select None does not scroll the list.
 void apply(QItemSelectionModel *selection, const QVector<int> &rows);
 
+// Replace the selection with the given rows without touching the current row.
+// Rows are sorted and grouped into ranges, so a large selection is selected in
+// one batch and the selection signal fires once instead of once per row.
+void selectRows(QItemSelectionModel *selection, const QVector<int> &rows);
+
 } // namespace SelectionState

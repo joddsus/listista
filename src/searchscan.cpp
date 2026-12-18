@@ -160,15 +160,6 @@ bool isBinary(const QByteArray &head)
     return head.contains('\0');
 }
 
-bool readHeadIsBinary(const QString &path)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return true;
-    const QByteArray head = file.read(8192);
-    return isBinary(head);
-}
-
 bool matchesFilters(const SearchScan::Query &query, const QString &name, qint64 size,
                     const QDateTime &modified)
 {
@@ -204,11 +195,15 @@ bool contentMatches(const QString &path, const QString &needle, qint64 maxBytes,
         return false;
 
     const QFileInfo info(path);
-    if (!info.isFile() || info.isSymLink())
+    if (!info.isFile() || info.isSymLink()) {
+        // A path that is not there, or not a regular file, cannot be read.
+        // Report it as such instead of failing silently, so callers can tell
+        // "not found" apart from "binary".
+        if (error && !info.exists())
+            *error = QObject::tr("Could not read %1").arg(path);
         return false;
+    }
     if (maxBytes > 0 && info.size() > maxBytes)
-        return false;
-    if (readHeadIsBinary(path))
         return false;
 
     QFile file(path);
@@ -219,6 +214,18 @@ bool contentMatches(const QString &path, const QString &needle, qint64 maxBytes,
     }
     const QByteArray data = file.readAll();
     file.close();
+    if (file.error() != QFile::NoError) {
+        if (error)
+            *error = QObject::tr("Could not read %1").arg(path);
+        return false;
+    }
+
+    // Binary detection covers the first 8 KB only, as documented: a NUL byte
+    // there makes the file binary, and no error is reported for it.
+    const QByteArray head = data.size() > 8192 ? data.left(8192) : data;
+    if (isBinary(head))
+        return false;
+
     return QString::fromUtf8(data).contains(needle, Qt::CaseInsensitive);
 }
 

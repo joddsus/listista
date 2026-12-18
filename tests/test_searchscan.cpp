@@ -27,6 +27,7 @@ private slots:
     void keepsWalkingPastADanglingLink();
     void searchesFileContents();
     void contentSearchIgnoresBinaryAndLargeFiles();
+    void contentMatchesReportsUnreadableFiles();
     void cancellationStopsEarly();
     void stopsAtTheResultLimit();
     void summaryExplainsWhyAListIsIncomplete();
@@ -245,6 +246,29 @@ void TestSearchScan::contentSearchIgnoresBinaryAndLargeFiles()
     query.maxContentBytes = 1000;
     const SearchScan::Result result = SearchScan::run(tmp.path(), query);
     QVERIFY(result.matches.isEmpty());
+}
+
+void TestSearchScan::contentMatchesReportsUnreadableFiles()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    QString error;
+    QVERIFY(!SearchScan::contentMatches(tmp.path() + QStringLiteral("/missing.txt"),
+                                       QStringLiteral("needle"), 1000, &error));
+    QVERIFY(!error.isEmpty());
+
+    const QString binaryPath = tmp.path() + QStringLiteral("/binary.bin");
+    write(binaryPath, QByteArray("needle", 6) + QByteArray(1, '\0') + QByteArray(4, 'x'));
+    error.clear();
+    QVERIFY(!SearchScan::contentMatches(binaryPath, QStringLiteral("needle"), 1000, &error));
+    QVERIFY(error.isEmpty());
+
+    const QString textPath = tmp.path() + QStringLiteral("/text.txt");
+    write(textPath, "the needle is here");
+    error.clear();
+    QVERIFY(SearchScan::contentMatches(textPath, QStringLiteral("needle"), 1000, &error));
+    QVERIFY(error.isEmpty());
 }
 
 void TestSearchScan::cancellationStopsEarly()

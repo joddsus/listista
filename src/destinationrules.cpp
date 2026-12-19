@@ -156,8 +156,12 @@ QVector<Problem> check(const Context &context, const QString &name)
     const Rules rules = rulesFor(context.filesystem);
     const QString filesystem = label(context.filesystem);
 
+    // A slash separates path components on every supported filesystem, so it
+    // can never be part of a file name. A backslash is a separator only on
+    // Windows filesystems; on ext4, APFS and HFS+ it is an ordinary character,
+    // and the per-filesystem forbidden list below decides about it.
     if (name == QStringLiteral(".") || name == QStringLiteral("..")
-        || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
+        || name.contains(QLatin1Char('/'))) {
         problems.append({Severity::Error,
                          QObject::tr("\"%1\" is not a single file name").arg(name)});
         return problems;

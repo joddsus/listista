@@ -42,6 +42,7 @@ private slots:
     void ext4AndApfsByteNameLength();
     void pathLengths();
     void forbiddenCharacters();
+    void backslashIsOnlyForbiddenWhereTheFilesystemForbidsIt();
     void reservedDeviceNames();
     void trailingDotOrSpace();
     void caseInsensitiveSiblings();
@@ -120,6 +121,17 @@ void TestDestinationRules::forbiddenCharacters()
     QVERIFY(!hasErrorFor(Filesystem::Apfs, QStringLiteral("a:b|c?.txt")));
     QVERIFY(hasErrorFor(Filesystem::Ext4, QStringLiteral("a/b.txt")));
     QVERIFY(hasErrorFor(Filesystem::Fat32, QStringLiteral("a\tb.txt")));
+}
+
+void TestDestinationRules::backslashIsOnlyForbiddenWhereTheFilesystemForbidsIt()
+{
+    const QString name = QStringLiteral("a\\b.txt");
+    QVERIFY(hasErrorFor(Filesystem::Fat32, name));
+    QVERIFY(hasErrorFor(Filesystem::ExFat, name));
+    QVERIFY(hasErrorFor(Filesystem::Ntfs, name));
+    QVERIFY(!hasErrorFor(Filesystem::Ext4, name));
+    QVERIFY(!hasErrorFor(Filesystem::HfsPlus, name));
+    QVERIFY(!hasErrorFor(Filesystem::Apfs, name));
 }
 
 void TestDestinationRules::reservedDeviceNames()

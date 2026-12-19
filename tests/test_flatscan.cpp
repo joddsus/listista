@@ -128,6 +128,11 @@ void TestFlatScan::unreadableFolderIsReported()
     file.close();
 
     QVERIFY(::chmod(root.toUtf8().constData(), 0000) == 0);
+    QDir probe(root);
+    if (!probe.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
+        QVERIFY(::chmod(root.toUtf8().constData(), 0755) == 0);
+        QSKIP("this user can read a folder with no read bits (root)");
+    }
     QString error;
     const QVector<Entry> entries = FlatScan::scanLocal(root, false, &error);
     QVERIFY(::chmod(root.toUtf8().constData(), 0755) == 0);

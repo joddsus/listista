@@ -8,6 +8,10 @@
 #include <windows.h>
 #endif
 
+#if defined(Q_OS_UNIX)
+#include <sys/stat.h>
+#endif
+
 #include "flatscan.h"
 
 class TestFlatScan : public QObject
@@ -17,6 +21,9 @@ private slots:
     void listsNestedEntriesWithRelativeNames();
     void hidesHiddenEntriesUnlessRequested();
     void rejectsNonFolderRoots();
+#if defined(Q_OS_UNIX)
+    void unreadableFolderIsReported();
+#endif
 };
 
 static void writeFile(const QString &path, const QByteArray &data = QByteArray("x"))
@@ -107,6 +114,27 @@ void TestFlatScan::rejectsNonFolderRoots()
     QVERIFY(entries.isEmpty());
     QVERIFY(!error.isEmpty());
 }
+
+#if defined(Q_OS_UNIX)
+void TestFlatScan::unreadableFolderIsReported()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString root = tmp.path() + QStringLiteral("/unreadable");
+    QVERIFY(QDir().mkpath(root));
+    QFile file(root + QStringLiteral("/x.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(file.write("x"), 1);
+    file.close();
+
+    QVERIFY(::chmod(root.toUtf8().constData(), 0000) == 0);
+    QString error;
+    const QVector<Entry> entries = FlatScan::scanLocal(root, false, &error);
+    QVERIFY(::chmod(root.toUtf8().constData(), 0755) == 0);
+    QVERIFY(entries.isEmpty());
+    QVERIFY(!error.isEmpty());
+}
+#endif
 
 QTEST_MAIN(TestFlatScan)
 #include "test_flatscan.moc"

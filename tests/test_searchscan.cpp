@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 
 #ifdef Q_OS_WIN
@@ -23,6 +24,7 @@ private slots:
     void findsByNameRecursively();
     void filtersByExtensionSizeAndDate();
     void hiddenAndFoldersAreOptional();
+    void sizeFiltersTreatFoldersAsZeroBytes();
     void doesNotFollowSymlinkedFolders();
     void keepsWalkingPastADanglingLink();
     void searchesFileContents();
@@ -174,6 +176,34 @@ void TestSearchScan::hiddenAndFoldersAreOptional()
     const SearchScan::Result two = SearchScan::run(tmp.path(), folders);
     QVERIFY(two.matches.contains(tmp.path() + QStringLiteral("/visible")));
     QVERIFY(!two.matches.contains(hiddenFolder));
+}
+
+void TestSearchScan::sizeFiltersTreatFoldersAsZeroBytes()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString folder = tmp.path() + QStringLiteral("/folder");
+    QVERIFY(QDir().mkpath(folder));
+    if (QFileInfo(folder).size() == 0)
+        QSKIP("This filesystem reports a folder as zero bytes, so the platform bug cannot be seen.");
+
+    // A folder has no file size for a size filter. Before the fix, Unix used the
+    // directory entry's non-zero st_size while Windows used zero, so the same
+    // search returned different folders on different platforms.
+    SearchScan::Query tooSmall;
+    tooSmall.nameContains = QStringLiteral("folder");
+    tooSmall.includeFolders = true;
+    tooSmall.minBytes = 1;
+    SearchScan::Result result = SearchScan::run(tmp.path(), tooSmall);
+    QVERIFY2(result.matches.isEmpty(), qPrintable(result.matches.join(QLatin1Char('\n'))));
+
+    SearchScan::Query zeroLimit;
+    zeroLimit.nameContains = QStringLiteral("folder");
+    zeroLimit.includeFolders = true;
+    zeroLimit.maxBytes = 0;
+    result = SearchScan::run(tmp.path(), zeroLimit);
+    QCOMPARE(result.matches.size(), 1);
+    QCOMPARE(result.matches.first(), folder);
 }
 
 void TestSearchScan::doesNotFollowSymlinkedFolders()

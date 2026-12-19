@@ -157,7 +157,11 @@ bool filtersPass(const SearchScan::Query &query, const ChildEntry &child, const 
     QDateTime modified = child.modified;
     if (!child.hasMetadata) {
         const QFileInfo info(path);
-        size = info.size();
+        // A folder has no file size for a search filter. On Unix its directory
+        // entry has a non-zero st_size, while the Windows reader reports zero;
+        // using that number made size filters include or exclude folders by
+        // platform instead of by their contents.
+        size = child.isDir ? 0 : info.size();
         modified = info.lastModified();
     }
     if (query.minBytes > 0 && size < query.minBytes)

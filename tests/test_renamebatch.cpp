@@ -1,5 +1,6 @@
 #include <QtTest/QtTest>
 
+#include <QElapsedTimer>
 #include <QFileInfo>
 
 #include "renamebatch.h"
@@ -24,6 +25,7 @@ private slots:
     void renamesRunAfterTheirTargetsMove();
     void failedRenameUndoesTheEarlierOnes();
     void everyRenameRunsInOrder();
+    void largeBatchDuplicateCheckStaysFast();
 };
 
 void TestRenameBatch::findReplaceKeepsExtension()
@@ -297,6 +299,32 @@ void TestRenameBatch::everyRenameRunsInOrder()
     QVERIFY2(outcome.ok, qPrintable(outcome.error));
     QCOMPARE(outcome.renamed, 1);
     QCOMPARE(calls, QStringList{QStringLiteral("a.txt->x-a.txt")});
+}
+
+void TestRenameBatch::largeBatchDuplicateCheckStaysFast()
+{
+    const int count = 30000;
+    QStringList names;
+    names.reserve(count);
+    for (int i = 0; i < count; ++i)
+        names.append(QStringLiteral("file_%1.txt").arg(i, 6, 10, QLatin1Char('0')));
+
+    RenameBatch::Options options;
+    options.prefix = QStringLiteral("x-");
+    const RenameBatch::Plan plan = RenameBatch::plan(names, options);
+    QCOMPARE(plan.newNames.size(), count);
+
+    // The duplicate-target check used to compare every pair of proposed names,
+    // so a large batch spent seconds in this one step before any rename ran.
+    QElapsedTimer clock;
+    clock.start();
+    const RenameBatch::Check check = RenameBatch::check(plan, names);
+    const qint64 elapsed = clock.elapsed();
+
+    QVERIFY2(check.ok, qPrintable(check.reason));
+    QCOMPARE(check.order.size(), count);
+    QVERIFY2(elapsed < 1000,
+             qPrintable(QStringLiteral("checking %1 renames took %2 ms").arg(count).arg(elapsed)));
 }
 
 QTEST_MAIN(TestRenameBatch)

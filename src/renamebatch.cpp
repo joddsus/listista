@@ -104,16 +104,18 @@ Check check(const Plan &plan, const QStringList &existingNames)
     }
 
     // One file would overwrite the other, and which one wins would depend
-    // on the order the folder happens to list them in.
-    for (int i = 0; i < pending.size(); ++i) {
-        for (int j = i + 1; j < pending.size(); ++j) {
-            if (plan.newNames.at(pending.at(i)) != plan.newNames.at(pending.at(j)))
-                continue;
+    // on the order the folder happens to list them in. A set keeps the check
+    // linear; comparing every pair made a 30,000-file batch take seconds.
+    QSet<QString> proposed;
+    proposed.reserve(pending.size());
+    for (const int index : pending) {
+        const QString &target = plan.newNames.at(index);
+        if (proposed.contains(target)) {
             result.ok = false;
-            result.reason = QStringLiteral("Two files would be renamed to “%1”.")
-                                 .arg(plan.newNames.at(pending.at(i)));
+            result.reason = QStringLiteral("Two files would be renamed to “%1”.").arg(target);
             return result;
         }
+        proposed.insert(target);
     }
 
     QSet<QString> pendingNames; // the current names of the renamed files

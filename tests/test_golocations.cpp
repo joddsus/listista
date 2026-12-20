@@ -66,6 +66,7 @@ private slots:
     void init();
     void goToRootMovesOnlyTheActivePanel();
     void goToRootAgainRefusesWithoutSideEffects();
+    void goToHomeOpensPathWithReservedCharacters();
     void goToDesktopRefusesWhenMissingThenOpensIt();
     void goToTrashRefusesUntilItExistsThenOpensIt();
     void allThreeAreInTheNavigationCategory();
@@ -181,6 +182,31 @@ void TestGoLocations::goToRootAgainRefusesWithoutSideEffects()
     window.close();
 }
 
+void TestGoLocations::goToHomeOpensPathWithReservedCharacters()
+{
+    const QString homePath = QDir::homePath();
+    if (!homePath.contains(QLatin1Char('#')) || !homePath.contains(QLatin1Char('%')))
+        QSKIP("this platform does not keep the redirected HOME path");
+
+    const QString marker = homePath + QStringLiteral("/home marker.txt");
+    QVERIFY(writeFile(marker, 7));
+
+    MainWindow window{QString()};
+    window.show();
+    Panel *source = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+
+    // QUrl::fromLocalFile() would encode '#' and '%' in the home path, so the
+    // panel would try to list a folder whose name still contains "%23" and
+    // "%25". The home folder has to open under its real path.
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("lister.home"), context));
+    QTRY_COMPARE_WITH_TIMEOUT(source->uri(), QStringLiteral("file://") + homePath, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(source->model()->indexOf(QStringLiteral("home marker.txt")) >= 0,
+                             10000);
+    window.close();
+}
+
 void TestGoLocations::goToDesktopRefusesWhenMissingThenOpensIt()
 {
     MainWindow window{QString()};
@@ -212,8 +238,7 @@ void TestGoLocations::goToDesktopRefusesWhenMissingThenOpensIt()
     QVERIFY(QDir().mkpath(m_desktopPath));
     QVERIFY(writeFile(m_desktopPath + QStringLiteral("/desktop.txt"), 10));
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("lister.desktop"), context));
-    QTRY_COMPARE_WITH_TIMEOUT(source->uri(), QUrl::fromLocalFile(m_desktopPath).toString(),
-                              10000);
+    QTRY_COMPARE_WITH_TIMEOUT(source->uri(), QStringLiteral("file://") + m_desktopPath, 10000);
     QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 1, 10000);
     QCOMPARE(dest->uri(), m_destUri);
     QCOMPARE(window.activePanel(), source);
@@ -248,7 +273,7 @@ void TestGoLocations::goToTrashRefusesUntilItExistsThenOpensIt()
     QVERIFY(QDir().mkpath(m_trashPath));
     QVERIFY(writeFile(m_trashPath + QStringLiteral("/deleted.txt"), 10));
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("lister.trash"), context));
-    QTRY_COMPARE_WITH_TIMEOUT(source->uri(), QUrl::fromLocalFile(m_trashPath).toString(),
+    QTRY_COMPARE_WITH_TIMEOUT(source->uri(), QStringLiteral("file://") + m_trashPath,
                               10000);
     QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 1, 10000);
     QCOMPARE(dest->uri(), m_destUri);
@@ -272,13 +297,18 @@ int main(int argc, char *argv[])
     // QStandardPaths reads HOME and the XDG variables, so the redirect has to
     // happen before QApplication is created. These temporary folders also give
     // the suite a desktop and a trash it can create and remove itself.
-    QTemporaryDir home;
+    QTemporaryDir homeRoot;
     QTemporaryDir config;
     QTemporaryDir data;
-    if (!home.isValid() || !config.isValid() || !data.isValid())
+    if (!homeRoot.isValid() || !config.isValid() || !data.isValid())
         return 1;
 
-    qputenv("HOME", home.path().toLocal8Bit());
+    // A home folder with legal characters that a URL encoder would escape:
+    // the Go commands must open the real folder, not a literal "%23" / "%25".
+    const QString homePath = homeRoot.path() + QStringLiteral("/Home #100%");
+    if (!QDir().mkpath(homePath))
+        return 1;
+    qputenv("HOME", homePath.toLocal8Bit());
     qputenv("XDG_CONFIG_HOME", config.path().toLocal8Bit());
     qputenv("XDG_DATA_HOME", data.path().toLocal8Bit());
 

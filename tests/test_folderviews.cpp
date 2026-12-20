@@ -215,6 +215,13 @@ void TestFolderViews::typedPathAndFileUriNameOneFolder()
     // The filesystem root keeps its slash.
     FolderViews::remember(QStringLiteral("file:///"), FolderViews::Mode::Icons);
     QCOMPARE(int(FolderViews::modeFor(QStringLiteral("file:///"))), int(FolderViews::Mode::Icons));
+
+    // A typed path with legal reserved URL characters names the same folder as
+    // its raw file URI; encoding '#' or '%' would give it a separate record.
+    const QString reserved = QStringLiteral("/tmp/100% done #1?");
+    FolderViews::remember(reserved, FolderViews::Mode::Icons);
+    QCOMPARE(int(FolderViews::modeFor(QStringLiteral("file://") + reserved)),
+             int(FolderViews::Mode::Icons));
 }
 
 void TestFolderViews::emptyLocationIsNeverStored()

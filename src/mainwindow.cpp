@@ -390,7 +390,7 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
     connect(m_folderTree, &QTreeView::clicked, this, [this](const QModelIndex &index) {
         const QString path = m_folderTreeModel->filePath(index);
         if (QFileInfo(path).isDir())
-            activePanel()->setUri(QUrl::fromLocalFile(path).toString());
+            activePanel()->setUri(VfsUri::parse(path).toString());
     });
 
     // The session Shelf collects entries from any panel. It is a dock so it
@@ -1724,7 +1724,7 @@ void MainWindow::recentlyModified()
             return;
         Panel *panel = activePanel();
         const QFileInfo info(path);
-        panel->setUri(QUrl::fromLocalFile(info.absolutePath()).toString());
+        panel->setUri(VfsUri::parse(info.absolutePath()).toString());
         panel->selectName(info.fileName());
         panel->focusLister();
         dialog.accept();
@@ -1943,7 +1943,7 @@ void MainWindow::goToTarget(const GoLocations::Target &target, const QString &ti
         return;
     }
 
-    const QString uri = QUrl::fromLocalFile(target.path).toString();
+    const QString uri = VfsUri::parse(target.path).toString();
     if (panel->uri() == uri) {
         // A second Go to the same folder would only reload the listing and add
         // a history entry that Back would undo again.
@@ -1978,7 +1978,7 @@ void MainWindow::registerCommands()
 
     registry.add({QStringLiteral("lister.home"), tr("Home"), tr("Navigation"),
                   [this](CommandContext &) {
-                      activePanel()->setUri(QUrl::fromLocalFile(QDir::homePath()).toString());
+                      activePanel()->setUri(VfsUri::parse(QDir::homePath()).toString());
                   }});
 
     // The rest of Listi's Go menu. "Disks" has no separate target on Unix:
@@ -6611,7 +6611,7 @@ void MainWindow::buildPlaces()
         const bool isUri = place.path.contains(QStringLiteral("://"));
         item->setData(Qt::UserRole, isCommand ? place.path
                                          : isUri ? place.path
-                                                 : QUrl::fromLocalFile(place.path).toString());
+                                                 : VfsUri::parse(place.path).toString());
         item->setToolTip(isCommand ? place.label : place.path);
     }
 
@@ -7146,7 +7146,7 @@ void MainWindow::restoreSession(const QString &startPath)
     if (!startPath.isEmpty()) {
         QString start = startPath;
         if (!VfsUri::parse(start).isValid())
-            start = QUrl::fromLocalFile(QFileInfo(startPath).absoluteFilePath()).toString();
+            start = VfsUri::parse(QFileInfo(startPath).absoluteFilePath()).toString();
         session.tabs[0].source = start;
     }
 

@@ -1,5 +1,6 @@
 #include "folderviews.h"
 
+#include <QDir>
 #include <QSettings>
 #include <QStringList>
 #include <QUrl>
@@ -26,7 +27,7 @@ QString canonical(const QString &uri)
 {
     QString text = uri;
     if (text.startsWith(QLatin1Char('/')))
-        text = QUrl::fromLocalFile(text).toString();
+        text = QStringLiteral("file://") + QDir::cleanPath(text);
     // "file:///" is the root and keeps its slash; nothing else needs one.
     while (text.size() > 8 && text.endsWith(QLatin1Char('/')))
         text.chop(1);

@@ -81,6 +81,14 @@ bool sameFileDifferentCase(const QString &a, const QString &b)
 bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                         QString *error)
 {
+    return listWithProvisional(uri, includeHidden, entries, error,
+                               std::function<void(const QVector<Entry> &)>());
+}
+
+bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
+                                       QVector<Entry> *entries, QString *error,
+                                       const std::function<void(const QVector<Entry> &)> &provisional)
+{
     // Paths reach Qt as they are. Qt's Windows file engine builds the
     // extended-length form itself for every open, stat, rename and delete it
     // makes (QFSFileEnginePrivate::longFileName), so a folder deeper than
@@ -130,6 +138,8 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         return false;
     }
 
+    QVector<QByteArray> rawNames;
+    QVector<Entry> named;
     while (const dirent *item = ::readdir(handle)) {
         const char *raw = item->d_name;
         // QDir always leaves out the two dot entries.
@@ -139,20 +149,35 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         if (!includeHidden && raw[0] == '.')
             continue;
 
-        QByteArray full = root;
-        if (!full.endsWith('/'))
-            full += '/';
-        full += raw;
-
+        const QByteArray rawBytes(raw);
         Entry entry;
         entry.name = QFile::decodeName(raw);
         // A name the locale cannot decode has no QString form: it is shown as
         // escapes and kept, byte for byte, so rename and delete can still act
         // on the file the row stands for.
-        if (RawName::isLossy(QByteArray(raw), entry.name)) {
-            entry.rawName = QByteArray(raw);
+        if (RawName::isLossy(rawBytes, entry.name)) {
+            entry.rawName = rawBytes;
             entry.name = RawName::display(entry.rawName);
         }
+        rawNames.append(rawBytes);
+        named.append(entry);
+    }
+    ::closedir(handle);
+
+    // The names are complete from this one directory read. Hand them over
+    // before the metadata loop so a large folder can paint, then fill the same
+    // entries: the early rows and the final rows cannot disagree, and an
+    // ordinary folder does not read its directory twice.
+    if (provisional)
+        provisional(named);
+
+    entries->reserve(named.size());
+    QByteArray prefix = root;
+    if (!prefix.endsWith('/'))
+        prefix += '/';
+    for (int index = 0; index < named.size(); ++index) {
+        const QByteArray full = prefix + rawNames.at(index);
+        Entry entry = named.at(index);
 
         struct stat link;
         const bool linkKnown = ::lstat(full.constData(), &link) == 0;
@@ -186,7 +211,6 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         entry.unreadable = !targetKnown;
         entries->append(entry);
     }
-    ::closedir(handle);
 #else
     // System includes entries whose target stat fails, notably dangling
     // symlinks. Without it QDir silently drops them, so they cannot be shown or
@@ -210,15 +234,31 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
         return false;
     }
 
-    entries->reserve(infos.size());
+    QVector<Entry> named;
+    named.reserve(infos.size());
+    for (const QFileInfo &info : infos) {
+        const QString name = info.fileName();
+        if (name == QLatin1String(".") || name == QLatin1String(".."))
+            continue;
+        Entry entry;
+        entry.name = name;
+        named.append(entry);
+    }
 
+    // Qt already read the attributes with the names, so this is the one
+    // directory read on Windows too. Hand over the names before the metadata
+    // conversion so a large folder can paint while the rows are built.
+    if (provisional)
+        provisional(named);
+
+    entries->reserve(named.size());
+    int namedIndex = 0;
     for (const QFileInfo &info : infos) {
         const QString name = info.fileName();
         if (name == QLatin1String(".") || name == QLatin1String(".."))
             continue;
 
-        Entry entry;
-        entry.name = name;
+        Entry entry = named.at(namedIndex++);
         entry.isSymLink = info.isSymLink();
         entry.isDir = info.isDir();
         entry.size = entry.isDir ? 0 : info.size();

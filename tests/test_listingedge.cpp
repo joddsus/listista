@@ -102,6 +102,7 @@ private slots:
     void symlinkLoopsDoNotHangListing();
     void veryLongNameIsListed();
     void refreshIntoAnUnreadableFolderClearsTheRows();
+    void largeFolderWithARawNameMatchesTheFirstRows();
     void namesThatAreNotUtf8StillAppear();
     void undecodableNameCanBecomeAnOrdinaryName();
     void caseOnlyRenameIsNotACollision();
@@ -951,6 +952,36 @@ void TestListingEdge::folderThatCannotBeReadIsReported()
     QVERIFY2(error.contains(QStringLiteral("cannot be read")), qPrintable(error));
 
     QVERIFY(denial.allow());
+}
+
+// The names painted before the metadata and the settled rows come from the same
+// place. When the early pass was a second directory read with its own decoding,
+// a large folder holding a name that is not valid UTF-8 painted the replacement
+// character and then changed the row to its escaped form, so the first rows did
+// not match the finished listing.
+void TestListingEdge::largeFolderWithARawNameMatchesTheFirstRows()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(createManyFiles(folder.path(), 2000));
+
+    const QByteArray raw = QFile::encodeName(folder.path()) + "/raw-\xff.txt";
+    const int fd = ::open(raw.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd >= 0)
+        ::close(fd);
+    const int created = (fd >= 0) ? 1 : 0;
+
+    const LoadedNames load = loadFolder(folder.path(), true, 2000 + created);
+    if (created)
+        ::unlink(raw.constData());
+    const QString mismatch = firstRowsMismatch(load);
+    QVERIFY2(mismatch.isEmpty(), qPrintable(mismatch));
+    if (created)
+        QVERIFY(load.firstRows.contains(QStringLiteral("raw-\\xFF.txt")));
+#endif
 }
 
 // A filename is a byte string on Unix, and not every byte string is UTF-8. Qt's

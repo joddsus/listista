@@ -19,6 +19,7 @@ private slots:
     void orderIsIndependentOfTheListingOrder();
     void veryLongDigitRunsDoNotOverflow();
     void pathsAndExtensionsSortNaturally();
+    void nonAsciiDigitsSortByValue();
 };
 
 void TestNameSort::numbersSortByValue()
@@ -89,6 +90,26 @@ void TestNameSort::pathsAndExtensionsSortNaturally()
     std::sort(names.begin(), names.end(), SortState::nameLess);
     QCOMPARE(names, QStringList({QStringLiteral("part1.zip"), QStringLiteral("part2.zip"),
                                  QStringLiteral("part10.zip")}));
+}
+
+void TestNameSort::nonAsciiDigitsSortByValue()
+{
+    // isDigit() is true for every Unicode decimal digit, so the natural-sort
+    // walk treats these names as numbered. Their numeric value decides the
+    // order, not the code point of the character: 2 is before 10 whichever
+    // script writes the digits.
+    const QChar arabicTwo(0x0662);
+    const QChar arabicOne(0x0661);
+    const QChar arabicZero(0x0660);
+
+    QVERIFY(SortState::nameLess(QStringLiteral("file") + arabicTwo, QStringLiteral("file9")));
+    QVERIFY(SortState::nameLess(QStringLiteral("file") + arabicZero + arabicOne,
+                                QStringLiteral("file2")));
+    QVERIFY(SortState::nameLess(QStringLiteral("file\uFF12"), QStringLiteral("file9")));
+    // A non-ASCII zero is still a leading zero, so "٠١" and "1" are the same
+    // number and the shorter spelling comes first.
+    QVERIFY(SortState::nameLess(QStringLiteral("a1"),
+                                QStringLiteral("a") + arabicZero + arabicOne));
 }
 
 QTEST_GUILESS_MAIN(TestNameSort)

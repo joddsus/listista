@@ -33,9 +33,11 @@ QString normalized(const QString &text)
 int compareDigitRuns(const QString &a, int aBegin, int aEnd, const QString &b, int bBegin,
                      int bEnd)
 {
-    while (aBegin < aEnd && a.at(aBegin) == QLatin1Char('0'))
+    // isDigit() accepts every Unicode decimal digit, so compare digit values
+    // rather than UTF-16 code points: "2" must come before "9" in any script.
+    while (aBegin < aEnd && a.at(aBegin).digitValue() == 0)
         ++aBegin;
-    while (bBegin < bEnd && b.at(bBegin) == QLatin1Char('0'))
+    while (bBegin < bEnd && b.at(bBegin).digitValue() == 0)
         ++bBegin;
 
     const int aLength = aEnd - aBegin;
@@ -44,8 +46,8 @@ int compareDigitRuns(const QString &a, int aBegin, int aEnd, const QString &b, i
         return aLength < bLength ? -1 : 1;
 
     for (int i = 0; i < aLength; ++i) {
-        const QChar aDigit = a.at(aBegin + i);
-        const QChar bDigit = b.at(bBegin + i);
+        const int aDigit = a.at(aBegin + i).digitValue();
+        const int bDigit = b.at(bBegin + i).digitValue();
         if (aDigit != bDigit)
             return aDigit < bDigit ? -1 : 1;
     }

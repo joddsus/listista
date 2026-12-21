@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <cerrno>
+#include <cstring>
 #endif
 
 namespace {
@@ -138,8 +139,15 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
         return false;
     }
 
-    QVector<QByteArray> rawNames;
-    QVector<Entry> named;
+    // The byte names go into one flat buffer. Decoding happens as each name is
+    // read, the same way the old first-row pass did, so the wait before the rows
+    // is no longer than it was. A name that is not valid UTF-8 is marked here
+    // and gets its escaped display form before the rows are handed over.
+    QByteArray rawBlob;
+    QVector<int> rawStarts;
+    rawStarts.reserve(256);
+    QStringList names;
+    QVector<int> lossyRows;
     while (const dirent *item = ::readdir(handle)) {
         const char *raw = item->d_name;
         // QDir always leaves out the two dot entries.
@@ -149,20 +157,40 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
         if (!includeHidden && raw[0] == '.')
             continue;
 
-        const QByteArray rawBytes(raw);
-        Entry entry;
-        entry.name = QFile::decodeName(raw);
-        // A name the locale cannot decode has no QString form: it is shown as
-        // escapes and kept, byte for byte, so rename and delete can still act
-        // on the file the row stands for.
-        if (RawName::isLossy(rawBytes, entry.name)) {
-            entry.rawName = rawBytes;
-            entry.name = RawName::display(entry.rawName);
+        // One scan for the length and for any byte above ASCII. A name of
+        // plain ASCII bytes round-trips in every locale, so the UTF-8 test is
+        // skipped for it.
+        int length = 0;
+        unsigned int high = 0;
+        while (const uchar byte = uchar(raw[length])) {
+            high |= byte;
+            ++length;
         }
-        rawNames.append(rawBytes);
-        named.append(entry);
+        rawStarts.append(rawBlob.size());
+        rawBlob.append(raw, length + 1);
+        const QString name = QFile::decodeName(raw);
+        if ((high & 0x80) && RawName::isLossy(raw, length, name))
+            lossyRows.append(names.size());
+        names.append(name);
     }
     ::closedir(handle);
+
+    // The row vector is reserved now that its count is known, so building the
+    // rows does not move them while it grows.
+    QVector<Entry> named;
+    named.reserve(names.size());
+    int nextLossy = 0;
+    for (int row = 0; row < names.size(); ++row) {
+        Entry entry;
+        if (nextLossy < lossyRows.size() && lossyRows.at(nextLossy) == row) {
+            entry.rawName = QByteArray(rawBlob.constData() + rawStarts.at(row));
+            entry.name = RawName::display(entry.rawName);
+            ++nextLossy;
+        } else {
+            entry.name = std::move(names[row]);
+        }
+        named.append(std::move(entry));
+    }
 
     // The names are complete from this one directory read. Hand them over
     // before the metadata loop so a large folder can paint, then fill the same
@@ -176,8 +204,8 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
     if (!prefix.endsWith('/'))
         prefix += '/';
     for (int index = 0; index < named.size(); ++index) {
-        const QByteArray full = prefix + rawNames.at(index);
         Entry entry = named.at(index);
+        const QByteArray full = prefix + (rawBlob.constData() + rawStarts.at(index));
 
         struct stat link;
         const bool linkKnown = ::lstat(full.constData(), &link) == 0;

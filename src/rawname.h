@@ -40,9 +40,9 @@ namespace detail {
 // The length of the well-formed UTF-8 sequence at `at`, or 0 when the bytes
 // there are not one. Overlong forms, surrogates and values past the last code
 // point are not valid UTF-8, so they are 0 too.
-inline int utf8Length(const QByteArray &raw, int at)
+inline int utf8Length(const char *data, int size, int at)
 {
-    const uchar lead = uchar(raw.at(at));
+    const uchar lead = uchar(data[at]);
     int length = 0;
     uint code = 0;
     if (lead < 0x80)
@@ -60,10 +60,10 @@ inline int utf8Length(const QByteArray &raw, int at)
         return 0;
     }
 
-    if (at + length > raw.size())
+    if (at + length > size)
         return 0;
     for (int i = 1; i < length; ++i) {
-        const uchar next = uchar(raw.at(at + i));
+        const uchar next = uchar(data[at + i]);
         if ((next & 0xC0) != 0x80)
             return 0;
         code = (code << 6) | (next & 0x3F);
@@ -75,18 +75,35 @@ inline int utf8Length(const QByteArray &raw, int at)
     return length;
 }
 
+inline int utf8Length(const QByteArray &raw, int at)
+{
+    return utf8Length(raw.constData(), raw.size(), at);
+}
+
 } // namespace detail
 
 // True when every byte is part of a well-formed UTF-8 sequence.
-inline bool isValidUtf8(const QByteArray &raw)
+inline bool isValidUtf8(const char *data, int size)
 {
-    for (int i = 0; i < raw.size();) {
-        const int length = detail::utf8Length(raw, i);
+    int at = 0;
+    while (at < size) {
+        // Most names are plain ASCII. A byte below 0x80 is always one valid
+        // character, so the common case is one compare per byte.
+        if (uchar(data[at]) < 0x80) {
+            ++at;
+            continue;
+        }
+        const int length = detail::utf8Length(data, size, at);
         if (length <= 0)
             return false;
-        i += length;
+        at += length;
     }
     return true;
+}
+
+inline bool isValidUtf8(const QByteArray &raw)
+{
+    return isValidUtf8(raw.constData(), raw.size());
 }
 
 // True when the system codec is UTF-8, which is what every desktop Unix uses
@@ -116,14 +133,20 @@ inline bool localeIsUtf8()
 // round trip is the honest test, because there a byte that is not UTF-8 can
 // still decode and encode back unchanged.
 // The listing passes the decoded form it already holds, so an ordinary folder
-// pays no second decode.
-inline bool isLossy(const QByteArray &raw, const QString &decoded)
+// pays no second decode. The pointer form lets the listing check a name in place,
+// without making a QByteArray for every ordinary name.
+inline bool isLossy(const char *raw, int size, const QString &decoded)
 {
-    if (raw.isEmpty())
+    if (size <= 0)
         return false;
     if (localeIsUtf8())
-        return !isValidUtf8(raw);
-    return QFile::encodeName(decoded) != raw;
+        return !isValidUtf8(raw, size);
+    return QFile::encodeName(decoded) != QByteArray(raw, size);
+}
+
+inline bool isLossy(const QByteArray &raw, const QString &decoded)
+{
+    return isLossy(raw.constData(), raw.size(), decoded);
 }
 
 inline bool isLossy(const QByteArray &raw)

@@ -46,8 +46,14 @@ bool isSafePathComponent(const QString &name)
         return false;
     if (name == QStringLiteral(".") || name == QStringLiteral(".."))
         return false;
-    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')))
+    if (name.contains(QLatin1Char('/')))
         return false;
+#ifdef Q_OS_WIN
+    // Only Windows treats a backslash as a separator. On Unix filesystems it
+    // is an ordinary character, and a name that holds one can be listed there.
+    if (name.contains(QLatin1Char('\\')))
+        return false;
+#endif
     if (hasControlChars(name))
         return false;
     if (name.endsWith(QLatin1Char(' ')) || name.endsWith(QLatin1Char('.')))

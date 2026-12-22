@@ -108,6 +108,7 @@ private slots:
     void renameAcceptsAPathWithATrailingSlash();
     void trashReportsAnUnwritableFolderInsteadOfCopyingIt();
     void trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved();
+    void backslashNameCopiesAndRenamesOnUnix();
 };
 
 namespace {
@@ -1240,6 +1241,41 @@ void TestFileOps::copyKeepsAwkwardNames()
         QCOMPARE(copy.readAll(), name == QStringLiteral("empty.bin") ? QByteArray()
                                                                      : name.toUtf8());
     }
+}
+
+// On Unix a backslash is an ordinary character in a name. The listing shows
+// such a name, so a rename to one and a transfer through the URI path must
+// keep it instead of refusing it as unsafe.
+void TestFileOps::backslashNameCopiesAndRenamesOnUnix()
+{
+#ifndef Q_OS_WIN
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/a\\b.txt");
+    writeFile(source, QByteArray("backslash"));
+
+    QString renamed;
+    QString error;
+    QVERIFY2(FileOps::rename(source, QStringLiteral("c\\d.txt"), &renamed, &error),
+             qPrintable(error));
+    QCOMPARE(QFileInfo(renamed).fileName(), QStringLiteral("c\\d.txt"));
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    FileOps::CopyItem item;
+    // The app spells a local URI without percent-encoding, as DirModel does.
+    item.uri = QStringLiteral("file://") + renamed;
+    const FileOps::Result result
+        = FileOps::copyUrisResult({item}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(error));
+    QCOMPARE(result.itemsCopied, 1);
+
+    QFile copy(targetDir + QStringLiteral("/c\\d.txt"));
+    QVERIFY2(copy.open(QIODevice::ReadOnly), "the backslash name did not arrive");
+    QCOMPARE(copy.readAll(), QByteArray("backslash"));
+#else
+    QSKIP("A backslash is a path separator on Windows");
+#endif
 }
 
 // Recursive descent must survive a tree that is deeper than a windowpane, not

@@ -19,6 +19,12 @@ const QSet<QString> &reservedNames()
     return names;
 }
 
+bool hasNulChar(const QString &value)
+{
+    return value.contains(QChar(0));
+}
+
+#ifdef Q_OS_WIN
 bool hasControlChars(const QString &value)
 {
     for (const QChar ch : value) {
@@ -28,6 +34,7 @@ bool hasControlChars(const QString &value)
     }
     return false;
 }
+#endif
 
 } // namespace
 
@@ -54,6 +61,14 @@ bool isSafePathComponent(const QString &name)
     if (name.contains(QLatin1Char('\\')))
         return false;
 #endif
+    // A NUL byte can never be part of a file name on any filesystem.
+    if (hasNulChar(name))
+        return false;
+
+#ifdef Q_OS_WIN
+    // Control characters, trailing dots or spaces and the reserved device
+    // names are Windows rules. Unix filesystems store them as ordinary names,
+    // so a listing there can hold them and must be able to copy or rename them.
     if (hasControlChars(name))
         return false;
     if (name.endsWith(QLatin1Char(' ')) || name.endsWith(QLatin1Char('.')))
@@ -65,6 +80,7 @@ bool isSafePathComponent(const QString &name)
         upper = upper.left(dot);
     if (reservedNames().contains(upper))
         return false;
+#endif
 
     return true;
 }

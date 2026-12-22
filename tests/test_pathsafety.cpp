@@ -19,9 +19,30 @@ private slots:
         QVERIFY(!PathSafety::isSafePathComponent(QStringLiteral(".")));
         QVERIFY(!PathSafety::isSafePathComponent(QStringLiteral("..")));
         QVERIFY(!PathSafety::isSafePathComponent(QStringLiteral("a/b")));
+#ifdef Q_OS_WIN
         QVERIFY(!PathSafety::isSafePathComponent(QStringLiteral("CON")));
         QVERIFY(!PathSafety::isSafePathComponent(QStringLiteral("CON.txt")));
+#endif
         QVERIFY(!PathSafety::isSafePathComponent(QString(300, QLatin1Char('a'))));
+        QVERIFY(!PathSafety::isSafePathComponent(QString(QChar(0))));
+        QVERIFY(!PathSafety::isSafePathComponent(QStringLiteral("a") + QChar(0) + QStringLiteral("b")));
+    }
+
+    void unixNamesAreAccepted()
+    {
+#ifndef Q_OS_WIN
+        // Unix keeps these as ordinary names. A listing can show them, so a
+        // copy or rename must not refuse them.
+        QVERIFY(PathSafety::isSafePathComponent(QStringLiteral("CON")));
+        QVERIFY(PathSafety::isSafePathComponent(QStringLiteral("CON.txt")));
+        QVERIFY(PathSafety::isSafePathComponent(QStringLiteral("NUL")));
+        QVERIFY(PathSafety::isSafePathComponent(QStringLiteral("README.")));
+        QVERIFY(PathSafety::isSafePathComponent(QStringLiteral("name ")));
+        QVERIFY(PathSafety::isSafePathComponent(QStringLiteral("tab\tname")));
+        QVERIFY(PathSafety::isSafePathComponent(QStringLiteral("new\nline")));
+#else
+        QSKIP("Windows reserves device names and refuses these characters");
+#endif
     }
 
     void relativePaths()
@@ -67,7 +88,12 @@ private slots:
         QVERIFY(PathSafety::safeJoin(base, QStringLiteral("../x")).isEmpty());
         QVERIFY(PathSafety::safeJoin(base, QStringLiteral("a/b")).isEmpty());
         QVERIFY(PathSafety::safeJoin(base, QString()).isEmpty());
+#ifdef Q_OS_WIN
         QVERIFY(PathSafety::safeJoin(base, QStringLiteral("CON")).isEmpty());
+#else
+        QCOMPARE(PathSafety::safeJoin(base, QStringLiteral("CON")),
+                 QStringLiteral("/tmp/dest/CON"));
+#endif
     }
 
     void split()

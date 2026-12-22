@@ -8,8 +8,9 @@
 namespace PathSafety {
 
 // Returns true when `name` is a single, safe path component: no separators,
-// no "." or "..", no control or null characters, no reserved device names on
-// Windows, and within a sane length limit.
+// no "." or "..", no null character, and within a sane length limit. On
+// Windows it also refuses backslashes, control characters, trailing dots or
+// spaces and reserved device names.
 bool isSafePathComponent(const QString &name);
 
 // Returns true when `relativePath` contains only safe components and does not

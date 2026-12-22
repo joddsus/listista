@@ -109,6 +109,7 @@ private slots:
     void trashReportsAnUnwritableFolderInsteadOfCopyingIt();
     void trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved();
     void backslashNameCopiesAndRenamesOnUnix();
+    void unixAwkwardNamesCopyAndRename();
 };
 
 namespace {
@@ -1275,6 +1276,82 @@ void TestFileOps::backslashNameCopiesAndRenamesOnUnix()
     QCOMPARE(copy.readAll(), QByteArray("backslash"));
 #else
     QSKIP("A backslash is a path separator on Windows");
+#endif
+}
+
+// Control characters, trailing dots or spaces and the reserved DOS device
+// names are legal on Unix. A file the listing shows with such a name must
+// copy and rename without an "Unsafe file name" error.
+void TestFileOps::unixAwkwardNamesCopyAndRename()
+{
+#ifndef Q_OS_WIN
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(sourceDir));
+    const QStringList names = {
+        QStringLiteral("CON"),
+        QStringLiteral("CON.txt"),
+        QStringLiteral("README."),
+        QStringLiteral("name "),
+        QStringLiteral("tab\tname.txt"),
+        QStringLiteral("new\nline.txt"),
+    };
+    QStringList sources;
+    for (const QString &name : names) {
+        const QString path = sourceDir + QLatin1Char('/') + name;
+        writeFile(path, name.toUtf8());
+        sources.append(path);
+    }
+
+    // A rename to a reserved name and to a trailing dot must succeed.
+    const QString renameSource = sourceDir + QStringLiteral("/plain.txt");
+    writeFile(renameSource, QByteArray("plain"));
+    QString renamed;
+    QString error;
+    QVERIFY2(FileOps::rename(sources.at(0), QStringLiteral("PRN"), &renamed, &error),
+             qPrintable(error));
+    QCOMPARE(QFileInfo(renamed).fileName(), QStringLiteral("PRN"));
+    QVERIFY2(FileOps::rename(renameSource, QStringLiteral("TRAIL."), &renamed, &error),
+             qPrintable(error));
+    QCOMPARE(QFileInfo(renamed).fileName(), QStringLiteral("TRAIL."));
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+
+    // Recursive copy of the folder must keep every awkward name.
+    const FileOps::Result copy
+        = FileOps::copyAllResult({sourceDir}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(copy.failed.isEmpty(), qPrintable(error));
+    const QString copyDir = targetDir + QStringLiteral("/source");
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/CON.txt")));
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/README.")));
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/name ")));
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/tab\tname.txt")));
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/new\nline.txt")));
+    // The renames above changed the source folder; the copies use new names.
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/PRN")));
+    QVERIFY(QFileInfo::exists(copyDir + QStringLiteral("/TRAIL.")));
+
+    // A transfer through the URI path must keep the same names.
+    const QString uriDir = tmp.path() + QStringLiteral("/uri");
+    QVERIFY(QDir().mkpath(uriDir));
+    QList<FileOps::CopyItem> items;
+    for (const QString &name : {QStringLiteral("CON.txt"), QStringLiteral("README."),
+                                QStringLiteral("tab\tname.txt")}) {
+        FileOps::CopyItem item;
+        item.uri = QStringLiteral("file://") + copyDir + QLatin1Char('/') + name;
+        items.append(item);
+    }
+    const FileOps::Result uriCopy
+        = FileOps::copyUrisResult(items, uriDir, false, &error, FileOps::Progress());
+    QVERIFY2(uriCopy.failed.isEmpty(), qPrintable(error));
+    QCOMPARE(uriCopy.itemsCopied, items.size());
+    QVERIFY(QFileInfo::exists(uriDir + QStringLiteral("/CON.txt")));
+    QVERIFY(QFileInfo::exists(uriDir + QStringLiteral("/README.")));
+    QVERIFY(QFileInfo::exists(uriDir + QStringLiteral("/tab\tname.txt")));
+#else
+    QSKIP("Windows reserves these names and refuses these characters");
 #endif
 }
 

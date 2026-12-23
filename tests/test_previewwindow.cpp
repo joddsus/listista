@@ -737,7 +737,7 @@ private slots:
     void trashingARawNameMovesItOutOfTheFolder();
     void rawNameRefusesChecksumsWithAReason();
     void rawNameRefusesBatchRenameAndProperties();
-    void flatViewSaysItCannotShowARawName();
+    void flatViewKeepsARawName();
     void undoOfACopiedRawNameRemovesTheCopy();
     void undoOfAMovedRawNamePutsTheBytesBack();
     void clipboardCopyAndPasteKeepARawName();
@@ -1296,7 +1296,9 @@ void TestPreviewWindow::rawNameRefusesBatchRenameAndProperties()
 #endif
 }
 
-void TestPreviewWindow::flatViewSaysItCannotShowARawName()
+// Flat View walks with raw reads now, so it keeps a name that is not valid
+// UTF-8 and says that it is showing the tree.
+void TestPreviewWindow::flatViewKeepsARawName()
 {
 #if !defined(Q_OS_UNIX)
     QSKIP("Windows has no byte-only file names");
@@ -1312,8 +1314,11 @@ void TestPreviewWindow::flatViewSaysItCannotShowARawName()
 
     runCommand(QStringLiteral("view.flat"));
     QCOMPARE(window.statusBar()->currentMessage(),
-             QStringLiteral("Flat View cannot show names that are not valid UTF-8; they are "
-                            "left out."));
+             QStringLiteral("Flat View: showing the whole local tree."));
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    const Entry entry = panel->model()->entriesForRows({0}).value(0);
+    QCOMPARE(entry.name, QStringLiteral("raw-flat-\\xFF.txt"));
+    QCOMPARE(entry.rawName, QByteArrayLiteral("raw-flat-\xff.txt"));
     window.close();
 #endif
 }

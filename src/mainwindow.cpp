@@ -4764,23 +4764,12 @@ void MainWindow::registerCommands()
                       if (!panel)
                           return;
                       const bool flat = !panel->flatView();
-                      // Flat View walks with a QString-only scan, so it cannot
-                      // list such a name. Say that when it would happen instead
-                      // of letting the folder look complete.
-                      const bool hidesRawNames = flat && panel->model()->hasRawNames();
                       panel->setFlatView(flat);
-                      if (hidesRawNames) {
-                          statusBar()->showMessage(
-                              tr("Flat View cannot show names that are not valid UTF-8; they "
-                                 "are left out."),
-                              8000);
-                      } else {
-                          statusBar()->showMessage(flat
-                                                       ? tr("Flat View: showing the whole local "
-                                                            "tree.")
-                                                       : tr("Flat View off."),
-                                                   3000);
-                      }
+                      statusBar()->showMessage(flat
+                                                   ? tr("Flat View: showing the whole local "
+                                                        "tree.")
+                                                   : tr("Flat View off."),
+                                               3000);
                   }});
 
     registry.add({QStringLiteral("view.millerColumns"), tr("Miller columns view"), tr("View"),

@@ -104,6 +104,7 @@ private slots:
     void refreshIntoAnUnreadableFolderClearsTheRows();
     void largeFolderWithARawNameMatchesTheFirstRows();
     void namesThatAreNotUtf8StillAppear();
+    void flatViewListsNamesThatAreNotUtf8();
     void undecodableNameCanBecomeAnOrdinaryName();
     void caseOnlyRenameIsNotACollision();
     void pathLongerThanTheSystemLimitIsReported();
@@ -1070,6 +1071,48 @@ void TestListingEdge::namesThatAreNotUtf8StillAppear()
     // out by their raw bytes or the temporary folder is left behind.
     for (const QByteArray &raw : {first, second})
         ::unlink(raw.constData());
+#endif
+}
+
+// Flat View is a recursion over the same folders, so it must keep the names
+// that are not valid UTF-8 too. The row shows the escaped name and carries the
+// relative bytes that open the real file.
+void TestListingEdge::flatViewListsNamesThatAreNotUtf8()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QByteArray root = QFile::encodeName(folder.path());
+    QCOMPARE(::mkdir((root + "/sub").constData(), 0755), 0);
+    QVERIFY(writeOne(folder.path() + QStringLiteral("/plain.txt")));
+    const QByteArray rawPath = root + QByteArrayLiteral("/sub/raw-\xff.txt");
+    const int fd = ::open(rawPath.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    ::close(fd);
+
+    DirModel model;
+    model.setUri(localUri(folder.path()));
+    model.setFlat(true);
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 3, 10000);
+
+    bool found = false;
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const Entry entry = model.entriesForRows({row}).value(0);
+        QCOMPARE(model.index(row, 0).data(Qt::DisplayRole).toString(), entry.name);
+        if (entry.name != QStringLiteral("sub/raw-\\xFF.txt"))
+            continue;
+        found = true;
+        QCOMPARE(entry.rawName, QByteArrayLiteral("sub/raw-\xff.txt"));
+        const QByteArray openable = RawName::path(root, entry.rawName);
+        QVERIFY2(::access(openable.constData(), F_OK) == 0,
+                 "the Flat View row does not lead to the real file");
+    }
+    QVERIFY2(found, "Flat View dropped the name that is not valid UTF-8");
+
+    ::unlink(rawPath.constData());
 #endif
 }
 

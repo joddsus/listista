@@ -9,10 +9,13 @@
 #endif
 
 #if defined(Q_OS_UNIX)
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "flatscan.h"
+#include "rawname.h"
 
 class TestFlatScan : public QObject
 {
@@ -21,6 +24,7 @@ private slots:
     void listsNestedEntriesWithRelativeNames();
     void hidesHiddenEntriesUnlessRequested();
     void rejectsNonFolderRoots();
+    void listsNamesThatAreNotUtf8();
 #if defined(Q_OS_UNIX)
     void unreadableFolderIsReported();
 #endif
@@ -113,6 +117,68 @@ void TestFlatScan::rejectsNonFolderRoots()
     const QVector<Entry> entries = FlatScan::scanLocal(path, false, &error);
     QVERIFY(entries.isEmpty());
     QVERIFY(!error.isEmpty());
+}
+
+// A filename is a byte string on Unix, and not every byte string is UTF-8.
+// Flat View walks with raw reads so the row is shown with its escaped name and
+// keeps the exact relative bytes, like the ordinary folder view.
+void TestFlatScan::listsNamesThatAreNotUtf8()
+{
+#if defined(Q_OS_UNIX)
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QByteArray root = QFile::encodeName(tmp.path());
+    const QByteArray sub = root + "/sub";
+    QCOMPARE(::mkdir(sub.constData(), 0755), 0);
+
+    const QByteArray rawLeaf = QByteArrayLiteral("raw-\xff.txt");
+    const QByteArray rawPath = sub + '/' + rawLeaf;
+    const int fd = ::open(rawPath.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::write(fd, "data", 4), 4);
+    ::close(fd);
+    writeFile(tmp.path() + QStringLiteral("/plain.txt"), QByteArray("plain"));
+    writeFile(tmp.path() + QStringLiteral("/sub/normal.txt"), QByteArray("normal"));
+
+    QString error;
+    const QVector<Entry> entries = FlatScan::scanLocal(tmp.path(), false, &error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+
+    QStringList names;
+    for (const Entry &entry : entries)
+        names.append(entry.name);
+    QVERIFY2(names.contains(QStringLiteral("plain.txt")), qPrintable(names.join(QStringLiteral(", "))));
+    QVERIFY2(names.contains(QStringLiteral("sub")), qPrintable(names.join(QStringLiteral(", "))));
+    QVERIFY2(names.contains(QStringLiteral("sub/normal.txt")),
+             qPrintable(names.join(QStringLiteral(", "))));
+    QVERIFY2(names.contains(QStringLiteral("sub/raw-\\xFF.txt")),
+             qPrintable(names.join(QStringLiteral(", "))));
+    QVERIFY2(!names.contains(QFile::decodeName(QByteArrayLiteral("sub/raw-\xff.txt"))),
+             "the row was shown with the replacement character");
+
+    bool found = false;
+    for (const Entry &entry : entries) {
+        if (entry.name == QStringLiteral("plain.txt")
+            || entry.name == QStringLiteral("sub/normal.txt")) {
+            QVERIFY(entry.rawName.isEmpty());
+        }
+        if (entry.name != QStringLiteral("sub/raw-\\xFF.txt"))
+            continue;
+        found = true;
+        QCOMPARE(entry.rawName, QByteArrayLiteral("sub/raw-\xff.txt"));
+        QVERIFY(!entry.isDir);
+        QCOMPARE(entry.size, 4);
+        const QByteArray reachable = RawName::path(root, entry.rawName);
+        QVERIFY2(::access(reachable.constData(), F_OK) == 0,
+                 "the raw relative path does not reach the file");
+    }
+    QVERIFY2(found, "Flat View dropped the name that is not valid UTF-8");
+
+    ::unlink(rawPath.constData());
+#else
+    QSKIP("Windows has no byte-only file names");
+#endif
 }
 
 #if defined(Q_OS_UNIX)

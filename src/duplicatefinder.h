@@ -1,9 +1,11 @@
 #pragma once
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 
 #include <QList>
+#include <QVector>
 
 #include <functional>
 
@@ -16,6 +18,9 @@ struct Group
     qint64 size = 0;
     QString digest;
     QStringList paths;
+    // Exact full path bytes for each entry in `paths`, in the same order.
+    // A name that is not valid UTF-8 opens only through these bytes.
+    QVector<QByteArray> rawPaths;
 };
 
 // Scans `root` recursively and returns groups of files that share the same

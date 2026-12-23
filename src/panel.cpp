@@ -17,7 +17,7 @@
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
-#include <QDirIterator>
+#include "rawwalk.h"
 #include <QEvent>
 #include <QFileInfo>
 #include <QFrame>
@@ -1159,20 +1159,18 @@ void Panel::updatePreview()
         constexpr int kShown = 20;
         constexpr int kRead = 200;
         QStringList names;
-        QDirIterator it(localPath, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
-                                        | QDir::System,
-                        QDirIterator::NoIteratorFlags);
         bool more = false;
-        while (it.hasNext()) {
-            if (names.size() >= kRead) {
-                more = true;
-                break;
+        QVector<RawWalk::Item> entries;
+        if (RawWalk::readFolder(localPath, true, false, &entries)) {
+            for (const RawWalk::Item &entry : entries) {
+                if (names.size() >= kRead) {
+                    more = true;
+                    break;
+                }
+                names.append(entry.isDir && !entry.isSymLink
+                                 ? entry.name + QLatin1Char('/')
+                                 : entry.name);
             }
-            it.next();
-            const QFileInfo entry = it.fileInfo();
-            names.append(entry.isDir() && !entry.isSymLink()
-                             ? entry.fileName() + QLatin1Char('/')
-                             : entry.fileName());
         }
         if (names.isEmpty()) {
             m_preview->setPixmap(QPixmap());

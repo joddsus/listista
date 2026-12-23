@@ -5,7 +5,13 @@
 #include <QDir>
 
 #include "foldercompare.h"
+#include "rawname.h"
 #include "testplatform.h"
+
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 class TestFolderCompare : public QObject
 {
@@ -24,6 +30,7 @@ private slots:
     void relativeLinksCompareEqual();
     void brokenLinksCompareByText();
     void unreadableSubtreeIsIncomplete();
+    void namesThatAreNotUtf8CompareByTheirBytes();
 };
 
 static void writeFile(const QString &path, const QByteArray &data)
@@ -250,6 +257,63 @@ void TestFolderCompare::unreadableSubtreeIsIncomplete()
     QVERIFY(r.unreadable.first().contains(QStringLiteral("left")));
     // The hidden file inside must not be reported as a match-worthy result.
     QCOMPARE(r.items.size(), 0);
+}
+
+// Folder Compare walks both trees with the shared raw walker, so a name that
+// is not valid UTF-8 is compared, hashed if needed, and its result carries the
+// exact relative bytes that open the file.
+void TestFolderCompare::namesThatAreNotUtf8CompareByTheirBytes()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir left;
+    QTemporaryDir right;
+    QVERIFY(left.isValid() && right.isValid());
+    const QByteArray rawLeaf = QByteArrayLiteral("raw-\xff.txt");
+    QByteArray rawLeft;
+    QByteArray rawRight;
+    for (int side = 0; side < 2; ++side) {
+        const QString root = side == 0 ? left.path() : right.path();
+        writeFile(root + QStringLiteral("/plain.txt"), QByteArray("plain"));
+        const QByteArray raw = QFile::encodeName(root) + '/' + rawLeaf;
+        const int fd = ::open(raw.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0)
+            QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+        QCOMPARE(::write(fd, "same body", 9), 9);
+        ::close(fd);
+        (side == 0 ? rawLeft : rawRight) = raw;
+    }
+
+    FolderCompare::Options options;
+    options.compareContents = true;
+    FolderCompare::Result same = FolderCompare::run(left.path(), right.path(), options);
+    QVERIFY2(same.error.isEmpty(), qPrintable(same.error));
+    QVERIFY(!same.incomplete);
+    QCOMPARE(same.items.size(), 0);
+    QCOMPARE(same.filesCompared, 2);
+
+    // Change the content behind the odd name on the right only. The size is the
+    // same, so the content check has to open the raw path to see the difference.
+    const int fd = ::open(rawRight.constData(), O_WRONLY | O_TRUNC, 0644);
+    QVERIFY(fd >= 0);
+    QCOMPARE(::write(fd, "otherbody", 9), 9);
+    ::close(fd);
+
+    FolderCompare::Result changed = FolderCompare::run(left.path(), right.path(), options);
+    QVERIFY2(changed.error.isEmpty(), qPrintable(changed.error));
+    QCOMPARE(changed.items.size(), 1);
+    const FolderCompare::Item item = changed.items.first();
+    QCOMPARE(item.kind, FolderCompare::Difference::ContentChanged);
+    QCOMPARE(item.relativePath, QStringLiteral("raw-\\xFF.txt"));
+    QCOMPARE(item.rawPath, rawLeaf);
+    const QByteArray openable = RawName::path(QFile::encodeName(left.path()), item.rawPath);
+    QVERIFY2(::access(openable.constData(), F_OK) == 0,
+             "the compare result does not lead to the real file");
+
+    ::unlink(rawLeft.constData());
+    ::unlink(rawRight.constData());
+#endif
 }
 
 QTEST_MAIN(TestFolderCompare)

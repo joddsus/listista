@@ -7,9 +7,13 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include "searchscan.h"
+#include "rawname.h"
 #include "testplatform.h"
 #include "vfs.h"
 #include "vfs_archive.h"
@@ -39,6 +43,7 @@ private slots:
     void vfsReportsAnUnreadableLocationAndCancels();
     void vfsSaysContentSearchWasSkipped();
     void vfsDoesNotFollowSymlinkedFolders();
+    void findsNamesThatAreNotUtf8AndKeepsTheirBytes();
     void initTestCase();
 };
 
@@ -534,6 +539,61 @@ void TestSearchScan::vfsDoesNotFollowSymlinkedFolders()
     result = SearchScan::runVfs(root, findFolder);
     QVERIFY(result.matches.isEmpty());
     QCOMPARE(links->listCalls, 1);
+}
+
+// Local search reads folders with the shared raw walker, so a name that is not
+// valid UTF-8 is matched by its escaped display name and the result keeps the
+// exact bytes that open the real file.
+void TestSearchScan::findsNamesThatAreNotUtf8AndKeepsTheirBytes()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    write(tmp.path() + QStringLiteral("/plain.txt"), "plain");
+    const QByteArray raw = QFile::encodeName(tmp.path()) + QByteArrayLiteral("/raw-\xff.txt");
+    const int fd = ::open(raw.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::write(fd, "needle", 6), 6);
+    ::close(fd);
+
+    SearchScan::Query byName;
+    byName.nameContains = QStringLiteral("raw-");
+    const SearchScan::Result named = SearchScan::run(tmp.path(), byName);
+    QCOMPARE(named.matches.size(), 1);
+    QCOMPARE(named.rawMatches.size(), 1);
+    QVERIFY2(named.matches.first().contains(QStringLiteral("raw-\\xFF.txt")),
+             qPrintable(named.matches.first()));
+    QCOMPARE(named.rawMatches.first(), raw);
+    QVERIFY2(::access(named.rawMatches.first().constData(), F_OK) == 0,
+             "the search result does not open the real file");
+
+    // Content search must read the raw file too, and a size filter must stat it.
+    SearchScan::Query byContent;
+    byContent.nameContains = QStringLiteral("needle");
+    byContent.searchContents = true;
+    const SearchScan::Result content = SearchScan::run(tmp.path(), byContent);
+    QCOMPARE(content.matches.size(), 1);
+    QCOMPARE(content.rawMatches.size(), 1);
+    QCOMPARE(content.rawMatches.first(), raw);
+
+    SearchScan::Query bySize;
+    bySize.minBytes = 5;
+    const SearchScan::Result sized = SearchScan::run(tmp.path(), bySize);
+    QVERIFY2(sized.matches.contains(tmp.path() + QStringLiteral("/raw-\\xFF.txt")),
+             qPrintable(sized.matches.join(QStringLiteral(", "))));
+    QCOMPARE(sized.rawMatches.size(), sized.matches.size());
+    bool sawRaw = false;
+    for (const QByteArray &path : sized.rawMatches) {
+        if (path == raw)
+            sawRaw = true;
+    }
+    QVERIFY(sawRaw);
+
+    ::unlink(raw.constData());
+#endif
 }
 
 QTEST_MAIN(TestSearchScan)

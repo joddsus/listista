@@ -1,10 +1,15 @@
 #include "propertiesbatch.h"
 
-#include <QDirIterator>
+#include <QDir>
 #include <QFileInfo>
 #include <QSet>
 
 #include <algorithm>
+
+#include "rawwalk.h"
+#if defined(Q_OS_UNIX)
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -34,8 +39,80 @@ QFile::Permissions withOwnerAliases(QFile::Permissions permissions)
     return permissions;
 }
 
-bool applyOne(const QString &path, const PropertiesBatch::Change &change, QString *why)
+bool applyOne(const QString &path, const QByteArray &rawPath,
+              const PropertiesBatch::Change &change, QString *why)
 {
+    if (!rawPath.isEmpty()) {
+#if defined(Q_OS_UNIX)
+        // A name that is not valid UTF-8 has no QString path, so read and set
+        // the mode on its exact bytes.
+        struct stat info;
+        if (::lstat(rawPath.constData(), &info) != 0) {
+            *why = QStringLiteral("does not exist");
+            return false;
+        }
+        if (S_ISLNK(info.st_mode))
+            return true;
+        const auto modeFromPermissions = [](QFile::Permissions p) {
+            mode_t mode = 0;
+            if (p & (QFile::ReadOwner | QFile::ReadUser))
+                mode |= S_IRUSR;
+            if (p & (QFile::WriteOwner | QFile::WriteUser))
+                mode |= S_IWUSR;
+            if (p & (QFile::ExeOwner | QFile::ExeUser))
+                mode |= S_IXUSR;
+            if (p & QFile::ReadGroup)
+                mode |= S_IRGRP;
+            if (p & QFile::WriteGroup)
+                mode |= S_IWGRP;
+            if (p & QFile::ExeGroup)
+                mode |= S_IXGRP;
+            if (p & QFile::ReadOther)
+                mode |= S_IROTH;
+            if (p & QFile::WriteOther)
+                mode |= S_IWOTH;
+            if (p & QFile::ExeOther)
+                mode |= S_IXOTH;
+            return mode;
+        };
+        const auto permissionsFromMode = [](mode_t mode) {
+            QFile::Permissions p;
+            if (mode & S_IRUSR)
+                p |= QFile::ReadOwner;
+            if (mode & S_IWUSR)
+                p |= QFile::WriteOwner;
+            if (mode & S_IXUSR)
+                p |= QFile::ExeOwner;
+            if (mode & S_IRGRP)
+                p |= QFile::ReadGroup;
+            if (mode & S_IWGRP)
+                p |= QFile::WriteGroup;
+            if (mode & S_IXGRP)
+                p |= QFile::ExeGroup;
+            if (mode & S_IROTH)
+                p |= QFile::ReadOther;
+            if (mode & S_IWOTH)
+                p |= QFile::WriteOther;
+            if (mode & S_IXOTH)
+                p |= QFile::ExeOther;
+            return p;
+        };
+        const QFile::Permissions current = withOwnerAliases(permissionsFromMode(info.st_mode));
+        const QFile::Permissions next = (current & ~withOwnerAliases(change.clear))
+            | withOwnerAliases(change.set);
+        if (next == current)
+            return true;
+        const mode_t mode = (info.st_mode & ~mode_t(0777)) | modeFromPermissions(next);
+        if (::chmod(rawPath.constData(), mode) != 0) {
+            *why = QStringLiteral("permissions could not be changed");
+            return false;
+        }
+        return true;
+#else
+        return true;
+#endif
+    }
+
     const QFileInfo info(path);
     if (!info.exists()) {
         *why = QStringLiteral("does not exist");
@@ -115,35 +192,50 @@ QStringList apply(const QStringList &localPaths, const Change &change, bool recu
     if (change.isEmpty())
         return failures;
 
-    QStringList targets;
+    struct Target
+    {
+        QString path;
+        QByteArray rawPath;
+        int depth = 0;
+    };
+    QVector<Target> targets;
     for (const QString &path : localPaths) {
-        targets.append(path);
+        targets.append({path, QByteArray(), int(path.count(QLatin1Char('/')))});
         if (!recursive || !QFileInfo(path).isDir())
             continue;
 
         // Collect first, then change from the deepest entries upwards. Taking
         // away read or execute permission on a folder before reading its
-        // children would make the rest of the tree unreachable.
-        QStringList children;
-        QDirIterator it(path, QDir::AllEntries | QDir::Hidden | QDir::System
-                                  | QDir::NoDotAndDotDot,
-                        QDirIterator::Subdirectories);
-        while (it.hasNext())
-            children.append(it.next());
-        std::sort(children.begin(), children.end(), [](const QString &a, const QString &b) {
-            return a.count(QLatin1Char('/')) > b.count(QLatin1Char('/'));
+        // children would make the rest of the tree unreachable. The shared raw
+        // walker keeps a name that is not valid UTF-8, so its mode can change
+        // by its exact bytes.
+        RawWalk::Options options;
+        options.includeHidden = true;
+        options.wantMetadata = true;
+        RawWalk::walk(path, options, [&](const RawWalk::Item &item) {
+            const QString child = QDir::cleanPath(path) == QLatin1String("/")
+                ? QLatin1Char('/') + item.relativePath
+                : QDir::cleanPath(path) + QLatin1Char('/') + item.relativePath;
+            const QByteArray raw = item.rawRelativePath.isEmpty() ? QByteArray()
+                                                                 : item.rawFullPath;
+            targets.append({child, raw, int(child.count(QLatin1Char('/')))});
+            return true;
         });
-        targets.append(children);
     }
+    std::sort(targets.begin(), targets.end(), [](const Target &a, const Target &b) {
+        return a.depth > b.depth;
+    });
 
-    QSet<QString> seen;
-    for (const QString &path : targets) {
-        if (seen.contains(path))
+    QSet<QByteArray> seen;
+    for (const Target &target : targets) {
+        const QByteArray key = target.rawPath.isEmpty() ? QFile::encodeName(target.path)
+                                                        : target.rawPath;
+        if (seen.contains(key))
             continue;
-        seen.insert(path);
+        seen.insert(key);
         QString why;
-        if (!applyOne(path, change, &why))
-            failures.append(QStringLiteral("%1: %2").arg(path, why));
+        if (!applyOne(target.path, target.rawPath, change, &why))
+            failures.append(QStringLiteral("%1: %2").arg(target.path, why));
     }
     return failures;
 }

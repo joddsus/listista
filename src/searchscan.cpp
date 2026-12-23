@@ -8,11 +8,13 @@
 #include <QVector>
 
 #if defined(Q_OS_UNIX)
-#include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "pathsafety.h"
+#include "rawwalk.h"
 #include "vfs.h"
 
 namespace {
@@ -25,6 +27,7 @@ namespace {
 struct ChildEntry
 {
     QString name;
+    QByteArray rawFullPath;
     bool isDir = false;
     bool isSymLink = false;
     bool hasMetadata = false;
@@ -32,96 +35,35 @@ struct ChildEntry
     QDateTime modified;
 };
 
+ChildEntry fromItem(const RawWalk::Item &item)
+{
+    ChildEntry child;
+    child.name = item.name;
+    child.rawFullPath = item.rawFullPath;
+    child.isDir = item.isDir;
+    child.isSymLink = item.isSymLink;
+    child.hasMetadata = item.hasMetadata;
+    child.size = item.size;
+    child.modified = item.modified;
+    return child;
+}
+
 // Fills `children` with one folder's entries, in the order the filesystem
 // returns them. Returns false when the folder cannot be read, so the caller can
 // report it instead of showing an empty result.
-bool readChildren(const QString &dirPath, bool includeHidden, QVector<ChildEntry> *children)
+bool readChildren(const QByteArray &dirRaw, bool includeHidden, QVector<ChildEntry> *children)
 {
     children->clear();
-#if defined(Q_OS_UNIX)
-    const QByteArray root = QFile::encodeName(dirPath);
-    DIR *handle = ::opendir(root.constData());
-    if (!handle)
+    // The shared raw walker reads the names with raw readdir bytes on Unix and
+    // uses Qt's listing on Windows. No contents are read and, on Unix, no stat
+    // is done for an ordinary file or folder.
+    QVector<RawWalk::Item> items;
+    if (!RawWalk::readFolderBytes(dirRaw, includeHidden, false, &items))
         return false;
-    while (const dirent *item = ::readdir(handle)) {
-        const char *raw = item->d_name;
-        // QDir always leaves out the two dot entries.
-        if (raw[0] == '.' && (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0')))
-            continue;
-        // On Unix Qt's Hidden filter means a name that starts with a dot.
-        if (!includeHidden && raw[0] == '.')
-            continue;
-
-        ChildEntry child;
-        child.name = QFile::decodeName(raw);
-
-        // d_type is the file's kind straight from the directory read: no stat
-        // for an ordinary file or folder. A link still needs the target's kind,
-        // because a link to a folder is neither listed nor walked, and a
-        // filesystem that reports DT_UNKNOWN needs a stat to say anything.
-        switch (item->d_type) {
-        case DT_DIR:
-            child.isDir = true;
-            break;
-        case DT_REG:
-            break;
-        case DT_LNK: {
-            child.isSymLink = true;
-            QByteArray full = root;
-            if (!full.endsWith('/'))
-                full += '/';
-            full += raw;
-            struct stat target;
-            child.isDir = ::stat(full.constData(), &target) == 0 && S_ISDIR(target.st_mode);
-            break;
-        }
-        default: {
-            QByteArray full = root;
-            if (!full.endsWith('/'))
-                full += '/';
-            full += raw;
-            struct stat info;
-            if (::lstat(full.constData(), &info) == 0) {
-                child.isSymLink = S_ISLNK(info.st_mode);
-                child.isDir = S_ISDIR(info.st_mode);
-                if (child.isSymLink) {
-                    struct stat target;
-                    child.isDir = ::stat(full.constData(), &target) == 0
-                        && S_ISDIR(target.st_mode);
-                }
-            }
-            break;
-        }
-        }
-        children->append(child);
-    }
-    ::closedir(handle);
+    children->reserve(items.size());
+    for (const RawWalk::Item &item : items)
+        children->append(fromItem(item));
     return true;
-#else
-    QDir dir(dirPath);
-    if (!dir.isReadable())
-        return false;
-
-    QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
-    if (includeHidden)
-        filters |= QDir::Hidden;
-
-    // Qt reads the name and the attributes of every entry in the same directory
-    // call on Windows, so its metadata comes for free here.
-    const QFileInfoList entries = dir.entryInfoList(filters, QDir::Name);
-    children->reserve(entries.size());
-    for (const QFileInfo &info : entries) {
-        ChildEntry child;
-        child.name = info.fileName();
-        child.isDir = info.isDir();
-        child.isSymLink = info.isSymLink();
-        child.hasMetadata = true;
-        child.size = child.isDir ? 0 : info.size();
-        child.modified = info.lastModified();
-        children->append(child);
-    }
-    return true;
-#endif
 }
 
 // True when the query rejects the entry on its extension, size or date. A
@@ -156,13 +98,13 @@ bool filtersPass(const SearchScan::Query &query, const ChildEntry &child, const 
     qint64 size = child.size;
     QDateTime modified = child.modified;
     if (!child.hasMetadata) {
-        const QFileInfo info(path);
-        // A folder has no file size for a search filter. On Unix its directory
-        // entry has a non-zero st_size, while the Windows reader reports zero;
-        // using that number made size filters include or exclude folders by
-        // platform instead of by their contents.
-        size = child.isDir ? 0 : info.size();
-        modified = info.lastModified();
+        Q_UNUSED(path)
+        // Stat by the exact bytes so a name that is not valid UTF-8 is read
+        // too. A folder has no file size for a search filter: using its
+        // directory entry's st_size made size filters depend on the platform.
+        const RawWalk::Stat info = RawWalk::statPath(child.rawFullPath);
+        size = child.isDir ? 0 : (info.ok ? info.size : 0);
+        modified = info.modified;
     }
     if (query.minBytes > 0 && size < query.minBytes)
         return false;
@@ -203,40 +145,61 @@ bool matchesName(const SearchScan::Query &query, const QString &name)
         || name.contains(query.nameContains, Qt::CaseInsensitive);
 }
 
-} // namespace
-
-namespace SearchScan {
-
-bool contentMatches(const QString &path, const QString &needle, qint64 maxBytes, QString *error)
+bool contentMatchesImpl(const QString &displayPath, const QByteArray &rawPath,
+                        const QString &needle, qint64 maxBytes, QString *error)
 {
     if (needle.isEmpty())
         return false;
 
-    const QFileInfo info(path);
-    if (!info.isFile() || info.isSymLink()) {
+    const RawWalk::Stat info = RawWalk::statPath(rawPath);
+    if (!info.isFile || info.isSymLink) {
         // A path that is not there, or not a regular file, cannot be read.
         // Report it as such instead of failing silently, so callers can tell
         // "not found" apart from "binary".
-        if (error && !info.exists())
-            *error = QObject::tr("Could not read %1").arg(path);
+        if (error && !info.ok)
+            *error = QObject::tr("Could not read %1").arg(displayPath);
         return false;
     }
-    if (maxBytes > 0 && info.size() > maxBytes)
+    if (maxBytes > 0 && info.size > maxBytes)
         return false;
 
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
+    QByteArray data;
+#if defined(Q_OS_UNIX)
+    const int descriptor = ::open(rawPath.constData(), O_RDONLY);
+    if (descriptor < 0) {
         if (error)
-            *error = QObject::tr("Could not read %1").arg(path);
+            *error = QObject::tr("Could not read %1").arg(displayPath);
         return false;
     }
-    const QByteArray data = file.readAll();
+    char buffer[16384];
+    for (;;) {
+        const ssize_t got = ::read(descriptor, buffer, sizeof buffer);
+        if (got < 0) {
+            ::close(descriptor);
+            if (error)
+                *error = QObject::tr("Could not read %1").arg(displayPath);
+            return false;
+        }
+        if (got == 0)
+            break;
+        data.append(buffer, int(got));
+    }
+    ::close(descriptor);
+#else
+    QFile file(QFile::decodeName(rawPath));
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QObject::tr("Could not read %1").arg(displayPath);
+        return false;
+    }
+    data = file.readAll();
     file.close();
     if (file.error() != QFile::NoError) {
         if (error)
-            *error = QObject::tr("Could not read %1").arg(path);
+            *error = QObject::tr("Could not read %1").arg(displayPath);
         return false;
     }
+#endif
 
     // Binary detection covers the first 8 KB only, as documented: a NUL byte
     // there makes the file binary, and no error is reported for it.
@@ -245,6 +208,15 @@ bool contentMatches(const QString &path, const QString &needle, qint64 maxBytes,
         return false;
 
     return QString::fromUtf8(data).contains(needle, Qt::CaseInsensitive);
+}
+
+} // namespace
+
+namespace SearchScan {
+
+bool contentMatches(const QString &path, const QString &needle, qint64 maxBytes, QString *error)
+{
+    return contentMatchesImpl(path, QFile::encodeName(path), needle, maxBytes, error);
 }
 
 Result run(const QString &root, const Query &query, const Callbacks &callbacks)
@@ -262,12 +234,13 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
         return false;
     };
 
-    std::function<void(const QString &)> scan = [&](const QString &dirPath) {
+    std::function<void(const QString &, const QByteArray &)> scan
+        = [&](const QString &dirPath, const QByteArray &rawDir) {
         if (stopped())
             return;
 
         QVector<ChildEntry> children;
-        if (!readChildren(dirPath, query.includeHidden, &children)) {
+        if (!readChildren(rawDir, query.includeHidden, &children)) {
             result.unreadableFolders.append(dirPath);
             return;
         }
@@ -280,6 +253,9 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
 
             ++result.scannedEntries;
             const QString path = base + child.name;
+            const QByteArray rawPath = child.rawFullPath.isEmpty()
+                ? QFile::encodeName(path)
+                : child.rawFullPath;
             if (callbacks.current)
                 callbacks.current(path);
 
@@ -293,6 +269,7 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
                 if (query.includeFolders && filtersPass(query, child, path)
                     && matchesName(query, child.name)) {
                     result.matches.append(path);
+                    result.rawMatches.append(rawPath);
                     if (callbacks.matched)
                         callbacks.matched(int(result.matches.size()));
                     if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -300,7 +277,7 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
                         return;
                     }
                 }
-                scan(path);
+                scan(path, rawPath);
                 continue;
             }
 
@@ -317,20 +294,22 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
                 // a file that is too large, missing or not a regular file is
                 // rejected before any read, so counting it would overstate how
                 // much work the search did.
-                const QFileInfo contentInfo(path);
-                const bool willRead = contentInfo.isFile() && !contentInfo.isSymLink()
+                const RawWalk::Stat contentInfo = RawWalk::statPath(rawPath);
+                const bool willRead = contentInfo.ok && contentInfo.isFile
+                    && !contentInfo.isSymLink
                     && (query.maxContentBytes <= 0
-                        || contentInfo.size() <= query.maxContentBytes);
+                        || contentInfo.size <= query.maxContentBytes);
                 if (willRead)
                     ++result.contentFilesRead;
-                matched = contentMatches(path, query.nameContains, query.maxContentBytes,
-                                         nullptr);
+                matched = contentMatchesImpl(path, rawPath, query.nameContains,
+                                             query.maxContentBytes, nullptr);
             }
 
             if (!matched)
                 continue;
 
             result.matches.append(path);
+            result.rawMatches.append(rawPath);
             if (callbacks.matched)
                 callbacks.matched(int(result.matches.size()));
             if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -340,7 +319,7 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
         }
     };
 
-    scan(root);
+    scan(root, QFile::encodeName(root));
     return result;
 }
 
@@ -397,6 +376,7 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
                     && matchesFilters(query, entry.name, entry.size, entry.modified)
                     && matchesName(query, entry.name)) {
                     result.matches.append(child);
+                    result.rawMatches.append(QByteArray());
                     if (callbacks.matched)
                         callbacks.matched(int(result.matches.size()));
                     if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -414,6 +394,7 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
             }
 
             result.matches.append(child);
+            result.rawMatches.append(QByteArray());
             if (callbacks.matched)
                 callbacks.matched(int(result.matches.size()));
             if (maximumResults > 0 && result.matches.size() >= maximumResults) {

@@ -6,6 +6,12 @@
 #include "propertiesbatch.h"
 #include "testplatform.h"
 
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 class TestPropertiesBatch : public QObject
 {
     Q_OBJECT
@@ -16,6 +22,7 @@ private slots:
     void appliesRecursively();
     void preservesPartiallyChangedBits();
     void appliesOnlyChangedFieldsRecursively();
+    void appliesRecursivelyToANameThatIsNotUtf8();
 };
 
 namespace {
@@ -222,6 +229,46 @@ void TestPropertiesBatch::appliesOnlyChangedFieldsRecursively()
     QVERIFY(QFileInfo(sharedFile).permissions() & QFile::WriteGroup);
     QVERIFY(!(QFileInfo(privateFile).permissions() & QFile::ReadGroup));
     QVERIFY(!(QFileInfo(privateFile).permissions() & QFile::ExeGroup));
+}
+
+// The recursive permission change walks with the shared raw walker, so a name
+// that is not valid UTF-8 is included and its mode changes by its exact bytes.
+void TestPropertiesBatch::appliesRecursivelyToANameThatIsNotUtf8()
+{
+    if (!TestPlatform::hasPosixPermissions())
+        QSKIP("Windows has no mode bits for a permission change to round-trip.");
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString normal = writeFile(dir.path(), QStringLiteral("plain.txt"), QByteArray("plain"));
+    QVERIFY(!normal.isEmpty());
+    setPermissions(normal, QFile::ReadOwner | QFile::WriteOwner);
+
+    const QByteArray raw = QFile::encodeName(dir.path()) + QByteArrayLiteral("/raw-\xff.txt");
+    const int fd = ::open(raw.constData(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    ::close(fd);
+
+    PropertiesBatch::Change change;
+    change.clear = QFile::WriteOwner;
+    const QStringList failures = PropertiesBatch::apply({dir.path()}, change, true);
+    QVERIFY2(failures.isEmpty(), qPrintable(failures.join(QLatin1Char('\n'))));
+
+    struct stat rawInfo;
+    QCOMPARE(::lstat(raw.constData(), &rawInfo), 0);
+    QVERIFY2(!(rawInfo.st_mode & S_IWUSR), "the raw name kept its write bit");
+    QVERIFY(rawInfo.st_mode & S_IRUSR);
+    QVERIFY(!(QFileInfo(normal).permissions() & QFile::WriteOwner));
+
+    // Put the tree back so QTemporaryDir can remove it, then unlink the raw name.
+    setPermissions(dir.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    setPermissions(normal, QFile::ReadOwner | QFile::WriteOwner);
+    QCOMPARE(::chmod(raw.constData(), 0600), 0);
+    QCOMPARE(::unlink(raw.constData()), 0);
+#endif
 }
 
 QTEST_MAIN(TestPropertiesBatch)

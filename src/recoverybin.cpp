@@ -1,6 +1,7 @@
 #include "recoverybin.h"
 
 #include "rawname.h"
+#include "rawwalk.h"
 #include "treesnapshot.h"
 
 #include <QCryptographicHash>
@@ -293,13 +294,17 @@ qint64 treeSize(const QString &path)
     if (info.isSymLink() || !info.isDir())
         return info.isDir() ? 0 : info.size();
 
+    // The shared raw walker counts files whose names are not valid UTF-8 too,
+    // using their exact bytes; it only stats entries and reads no contents.
     qint64 total = 0;
-    QDirIterator it(path, QDir::Files | QDir::Hidden | QDir::System,
-                    QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        it.next();
-        total += it.fileInfo().size();
-    }
+    RawWalk::Options options;
+    options.includeHidden = true;
+    options.wantMetadata = true;
+    RawWalk::walk(path, options, [&total](const RawWalk::Item &item) {
+        if (item.isFile)
+            total += item.size;
+        return true;
+    });
     return total;
 }
 

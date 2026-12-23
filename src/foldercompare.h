@@ -36,6 +36,10 @@ struct Item
     qint64 leftSize = -1;
     qint64 rightSize = -1;
     QString detail;
+    // Exact relative path bytes from the left root, or from the right root when
+    // the item is only on the right. A name that is not valid UTF-8 opens only
+    // through these bytes.
+    QByteArray rawPath;
 };
 
 struct Result

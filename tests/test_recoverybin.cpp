@@ -58,6 +58,7 @@ private slots:
     void takeRawKeepsTheNameAndRestorePutsItBack();
     void takeRawRefusesANameThatIsNotOneLeaf();
     void purgeAndChangeChecksCoverARawItem();
+    void storedBytesCountsNamesThatAreNotUtf8();
 
 private:
     QTemporaryDir m_home;
@@ -984,6 +985,30 @@ void TestRecoveryBin::takeRawKeepsTheNameAndRestorePutsItBack()
     QVERIFY(RecoveryBin::list(bin).isEmpty());
 
     ::unlink(file.constData());
+#endif
+}
+
+// The bin's size walk uses the shared raw walker, so a stored folder holding a
+// name that is not valid UTF-8 reports its real size instead of dropping it.
+void TestRecoveryBin::storedBytesCountsNamesThatAreNotUtf8()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QString session = RecoveryBin::baseRoot() + QStringLiteral("/session-raw-size");
+    QVERIFY(QDir().mkpath(session));
+    writeFile(session + QStringLiteral("/plain.txt"), QByteArray("abc"));
+    const QByteArray raw = QFile::encodeName(session) + QByteArrayLiteral("/raw-\xff.txt");
+    const int fd = ::open(raw.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::write(fd, "12345", 5), 5);
+    ::close(fd);
+
+    QCOMPARE(RecoveryBin::storedBytes(), qint64(8));
+
+    ::unlink(raw.constData());
+    QDir(session).removeRecursively();
 #endif
 }
 

@@ -20,6 +20,11 @@
 
 #include <memory>
 
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 bool writeFile(const QString &path, const QByteArray &data)
@@ -67,6 +72,7 @@ private slots:
     void init();
     void cleanup();
     void folderPreviewShowsWhatTheFolderHolds();
+    void folderPreviewListsNamesThatAreNotUtf8();
     void emptyFolderSaysItIsEmpty();
     void textFilePreviewShowsItsText();
     void binaryFilePreviewShowsItsType();
@@ -148,6 +154,39 @@ void TestPreviewPane::folderPreviewShowsWhatTheFolderHolds()
     QVERIFY2(preview->text().contains(QStringLiteral("x")), qPrintable(preview->text()));
     QVERIFY2(!preview->text().contains(QStringLiteral("deeper/")), qPrintable(preview->text()));
     window.close();
+}
+
+// The folder preview lists one folder through the shared raw reader, so a name
+// that is not valid UTF-8 is shown with its escaped name beside an ordinary one.
+void TestPreviewPane::folderPreviewListsNamesThatAreNotUtf8()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    const QString source = QDir(m_root.path()).filePath(QStringLiteral("source"));
+    QVERIFY(QDir(source).mkpath(QStringLiteral("sub")));
+    QVERIFY(writeFile(QDir(source).filePath(QStringLiteral("sub/inside.txt")), QByteArray("x")));
+    const QByteArray raw
+        = QFile::encodeName(QDir(source).filePath(QStringLiteral("sub")))
+        + QByteArrayLiteral("/raw-\xff.txt");
+    const int fd = ::open(raw.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    ::close(fd);
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_VERIFY_WITH_TIMEOUT(rowOf(panel, QStringLiteral("sub")) >= 0, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("sub")));
+    const QString text = previewOf(panel)->text();
+    QVERIFY2(text.contains(QStringLiteral("inside.txt")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("raw-\\xFF.txt")), qPrintable(text));
+    QVERIFY2(!text.contains(QString::fromUtf8("raw-\xff.txt")), qPrintable(text));
+    window.close();
+
+    ::unlink(raw.constData());
+    QDir(QDir(source).filePath(QStringLiteral("sub"))).removeRecursively();
+#endif
 }
 
 void TestPreviewPane::emptyFolderSaysItIsEmpty()

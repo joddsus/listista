@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
@@ -34,6 +35,10 @@ struct Result
 {
     // Local scans return absolute paths; a VFS scan returns full entry URIs.
     QStringList matches;
+    // Exact path bytes for each entry in `matches`, in the same order, on a
+    // local Unix scan. Empty for a VFS entry. A name that is not valid UTF-8
+    // can only be opened through these bytes.
+    QVector<QByteArray> rawMatches;
     QStringList unreadableFolders;
     int scannedEntries = 0;
     int contentFilesRead = 0;

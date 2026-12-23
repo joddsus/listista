@@ -260,7 +260,7 @@ inline bool readFolderWindows(const QString &dirPath, bool includeHidden, QVecto
     items->clear();
     const QFileInfo dirInfo(dirPath);
     if (!dirInfo.isDir() || !dirInfo.isReadable())
-        return;
+        return false;
 
     QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
     if (includeHidden)
@@ -283,10 +283,12 @@ inline bool readFolderWindows(const QString &dirPath, bool includeHidden, QVecto
             item.linkTarget = info.symLinkTarget();
             item.rawLinkTarget = QFile::encodeName(item.linkTarget);
         }
-        items->append(item);
+                items->append(item);
     }
     *ok = true;
+    return true;
 }
+
 #endif
 
 } // namespace detail

@@ -1186,7 +1186,12 @@ void TestListingEdge::namesOnlyListingOfALargeFolderSkipsMetadata()
     QVector<Entry> withHidden;
     QVERIFY2(Vfs::instance().listNames(localUri(folder.path()), true, &withHidden, &error),
              qPrintable(error));
+#if defined(Q_OS_UNIX)
     QCOMPARE(withHidden.size(), expected + 1);
+#else
+    // A dot name is not hidden on Windows, so the toggle adds no row.
+    QCOMPARE(withHidden.size(), expected);
+#endif
     bool sawHidden = false;
     for (const Entry &entry : withHidden) {
         QVERIFY(!entry.hasSize);

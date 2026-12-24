@@ -1,6 +1,7 @@
 #include "vfs_local.h"
 #include "atomicfile.h"
 #include "rawname.h"
+#include "rawwalk.h"
 #include "winpath.h"
 
 #include <QDateTime>
@@ -84,6 +85,73 @@ bool LocalBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *e
 {
     return listWithProvisional(uri, includeHidden, entries, error,
                                std::function<void(const QVector<Entry> &)>());
+}
+
+bool LocalBackend::listNames(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
+                             QString *error)
+{
+    entries->clear();
+    const QDir dir(uri.path);
+    if (!dir.exists()) {
+#if defined(Q_OS_UNIX)
+        struct stat st;
+        if (::stat(QFile::encodeName(uri.path).constData(), &st) != 0 && errno == ENAMETOOLONG) {
+            if (error)
+                *error = QStringLiteral("%1 is too long to open").arg(uri.path);
+            return false;
+        }
+#endif
+        if (error)
+            *error = QStringLiteral("%1 does not exist").arg(uri.path);
+        return false;
+    }
+    if (!dir.isReadable()) {
+        if (error)
+            *error = QStringLiteral("%1 cannot be read").arg(uri.path);
+        return false;
+    }
+
+#if defined(Q_OS_UNIX)
+    // The shared raw reader takes the kind from d_type when the filesystem
+    // reports it and stats only a link or an unknown kind. No size or date is
+    // read, so the entries keep hasSize false and an invalid date.
+    QVector<RawWalk::Item> items;
+    if (!RawWalk::readFolder(uri.path, includeHidden, false, &items)) {
+        if (error)
+            *error = QStringLiteral("%1 cannot be read").arg(uri.path);
+        return false;
+    }
+    entries->reserve(items.size());
+    for (const RawWalk::Item &item : items) {
+        Entry entry;
+        entry.name = item.name;
+        entry.rawName = item.rawName;
+        entry.isDir = item.isDir;
+        entry.isSymLink = item.isSymLink;
+        entry.unreadable = item.unreadable;
+        entries->append(entry);
+    }
+    return true;
+#else
+    // Windows gets the attributes with the names in the one directory read,
+    // so the full listing already costs no extra call per entry; drop the
+    // size and date so the answer has the same shape as the Unix one.
+    QVector<Entry> full;
+    QString reason;
+    if (!list(uri, includeHidden, &full, &reason)) {
+        if (error)
+            *error = reason;
+        return false;
+    }
+    entries->reserve(full.size());
+    for (Entry entry : full) {
+        entry.size = 0;
+        entry.hasSize = false;
+        entry.modified = QDateTime();
+        entries->append(entry);
+    }
+    return true;
+#endif
 }
 
 bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,

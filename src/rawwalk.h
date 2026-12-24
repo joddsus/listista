@@ -178,6 +178,8 @@ inline void readFolderUnix(const QByteArray &dirRaw, bool includeHidden, bool wa
                     item.isDir = targetKnown && S_ISDIR(target.st_mode);
                     item.isFile = targetKnown && S_ISREG(target.st_mode);
                     item.unreadable = !targetKnown;
+                } else {
+                    item.unreadable = true;
                 }
                 break;
             }

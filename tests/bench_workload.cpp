@@ -11,6 +11,9 @@
 //   enum-flat    LocalBackend::list over a folder of 20,000 files, which is
 //                readdir plus one stat per entry, the same work a panel does
 //                before it sorts.
+//   names-flat   LocalBackend::listNames over the same folder: the listing a
+//                caller that only needs names and kinds asks for, with the
+//                kind taken from d_type and no stat per ordinary entry.
 //   search-name  SearchScan::run with a name query over a tree of 20,000 files
 //                in 200 folders, exactly what the Search dialog runs.
 //   copy-small   FileOps::copyAllResult of a 5,000-file, 5 MB tree, which is
@@ -149,6 +152,20 @@ int main(int argc, char **argv)
             qInfo("enum failed: %s", qPrintable(error));
     }
     report("enum-flat", enumRounds, QStringLiteral("rows=%1").arg(rows));
+
+    // The same folder for a caller that only needs names and kinds: readdir
+    // and d_type, no stat per ordinary entry.
+    QVector<double> namesRounds;
+    int nameRows = 0;
+    for (int round = 0; round < rounds; ++round) {
+        clock.start();
+        const bool ok = backend.listNames(flatUri, true, &entries, &error);
+        namesRounds.append(double(clock.elapsed()));
+        nameRows = entries.size();
+        if (!ok)
+            qInfo("names failed: %s", qPrintable(error));
+    }
+    report("names-flat", namesRounds, QStringLiteral("rows=%1").arg(nameRows));
 
     // Recursive name search: the same call the Search dialog puts on a worker
     // thread. The tree holds 20,000 files in 200 folders and 20 names that

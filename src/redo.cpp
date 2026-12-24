@@ -48,9 +48,11 @@ bool lookUp(const QString &uri, bool *found, Entry *listed, QString *error)
         return true;
     }
 
+    // The lookup asks for the name and kind of one entry only; a large parent
+    // folder must not stat every entry to find it.
     QVector<Entry> entries;
     QString listError;
-    if (!Vfs::instance().list(VfsUri::parentUri(uri), true, &entries, &listError)) {
+    if (!Vfs::instance().listNames(VfsUri::parentUri(uri), true, &entries, &listError)) {
         if (error)
             *error = listError;
         return false;

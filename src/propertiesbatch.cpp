@@ -211,7 +211,10 @@ QStringList apply(const QStringList &localPaths, const Change &change, bool recu
         // by its exact bytes.
         RawWalk::Options options;
         options.includeHidden = true;
-        options.wantMetadata = true;
+        // Only the names, the exact bytes and the folder kind are needed to
+        // collect the targets. The kind comes from d_type on Unix, so the walk
+        // does not stat each file in a large tree.
+        options.wantMetadata = false;
         RawWalk::walk(path, options, [&](const RawWalk::Item &item) {
             const QString child = QDir::cleanPath(path) == QLatin1String("/")
                 ? QLatin1Char('/') + item.relativePath

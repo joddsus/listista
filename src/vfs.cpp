@@ -358,6 +358,21 @@ bool Vfs::list(const QString &uri, bool includeHidden, QVector<Entry> *entries, 
     return backend->list(parsed, includeHidden, entries, error);
 }
 
+bool Vfs::listNames(const QString &uri, bool includeHidden, QVector<Entry> *entries,
+                    QString *error)
+{
+    const VfsUri parsed = VfsUri::parse(uri);
+    VfsBackend *backend = backendFor(parsed.scheme);
+    if (!backend) {
+        if (error)
+            *error = QStringLiteral("Unknown protocol: %1").arg(parsed.scheme);
+        return false;
+    }
+    if (error)
+        error->clear();
+    return backend->listNames(parsed, includeHidden, entries, error);
+}
+
 bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error,
                 const std::function<void(qint64, qint64)> &progress,
                 const std::function<bool()> &cancelled)

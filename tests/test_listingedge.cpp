@@ -104,6 +104,7 @@ private slots:
     void refreshIntoAnUnreadableFolderClearsTheRows();
     void largeFolderWithARawNameMatchesTheFirstRows();
     void namesThatAreNotUtf8StillAppear();
+    void namesOnlyListingOfALargeFolderSkipsMetadata();
     void flatViewListsNamesThatAreNotUtf8();
     void undecodableNameCanBecomeAnOrdinaryName();
     void caseOnlyRenameIsNotACollision();
@@ -1071,6 +1072,134 @@ void TestListingEdge::namesThatAreNotUtf8StillAppear()
     // out by their raw bytes or the temporary folder is left behind.
     for (const QByteArray &raw : {first, second})
         ::unlink(raw.constData());
+#endif
+}
+
+// A caller that only needs names and kinds (a parent-folder name check, a
+// folder upload, a recursive batch property change) must not pay one stat per
+// entry. The local name-only listing takes the kind from d_type on Unix and
+// leaves hasSize false, which is the observable proof that no size or date was
+// read. The large folder also holds a name that is not valid UTF-8, so the fast
+// path has to keep its exact bytes, its kind and a path that opens it.
+void TestListingEdge::namesOnlyListingOfALargeFolderSkipsMetadata()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QDir dir(folder.path());
+
+    const QByteArray rawLeaf = QByteArrayLiteral("raw-\xff.txt");
+    QByteArray rawPath;
+    bool rawCreated = false;
+#if defined(Q_OS_UNIX)
+    rawPath = QFile::encodeName(folder.path()) + '/' + rawLeaf;
+    const int fd = ::open(rawPath.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::write(fd, "x", 1), 1);
+    ::close(fd);
+    rawCreated = true;
+#endif
+
+    const int count = 20000;
+    QVERIFY(createManyFiles(folder.path(), count));
+    QVERIFY(dir.mkdir(QStringLiteral("sub")));
+    QVERIFY(writeOne(dir.filePath(QStringLiteral(".hidden"))));
+
+    bool dirLink = false;
+    bool danglingLink = false;
+#if defined(Q_OS_UNIX)
+    dirLink = QFile::link(dir.filePath(QStringLiteral("sub")),
+                          dir.filePath(QStringLiteral("dirlink")));
+    danglingLink = QFile::link(dir.filePath(QStringLiteral("missing")),
+                               dir.filePath(QStringLiteral("dangling")));
+#endif
+
+    const int expected = count + 1 + (rawCreated ? 1 : 0) + (dirLink ? 1 : 0)
+        + (danglingLink ? 1 : 0);
+
+    QVector<Entry> entries;
+    QString error;
+    QVERIFY2(Vfs::instance().listNames(localUri(folder.path()), false, &entries, &error),
+             qPrintable(error));
+    QCOMPARE(entries.size(), expected);
+
+    bool sawNormal = false;
+    bool sawDir = false;
+    bool sawRaw = false;
+    bool sawDirLink = false;
+    bool sawDangling = false;
+    QSet<QString> names;
+    for (const Entry &entry : entries) {
+        names.insert(entry.name);
+        // No size or date was read: that is what the name-only listing promises.
+        QVERIFY2(!entry.hasSize, qPrintable(entry.name));
+        QCOMPARE(entry.size, qint64(0));
+        QVERIFY(!entry.modified.isValid());
+        if (entry.name == QLatin1String("file_00000.dat")) {
+            sawNormal = true;
+            QVERIFY(!entry.isDir && !entry.isSymLink && !entry.unreadable);
+        } else if (entry.name == QLatin1String("sub")) {
+            sawDir = true;
+            QVERIFY(entry.isDir && !entry.isSymLink && !entry.unreadable);
+        } else if (entry.name == QLatin1String("dirlink")) {
+            sawDirLink = true;
+            QVERIFY(entry.isSymLink && entry.isDir && !entry.unreadable);
+        } else if (entry.name == QLatin1String("dangling")) {
+            sawDangling = true;
+            QVERIFY(entry.isSymLink && !entry.isDir && entry.unreadable);
+        }
+#if defined(Q_OS_UNIX)
+        if (entry.rawName == rawLeaf) {
+            sawRaw = true;
+            QCOMPARE(entry.name, RawName::display(rawLeaf));
+            QVERIFY(!entry.isDir && !entry.isSymLink && !entry.unreadable);
+            const QByteArray reachable = RawName::path(QFile::encodeName(folder.path()), rawLeaf);
+            QVERIFY2(::access(reachable.constData(), F_OK) == 0,
+                     "the name-only listing does not lead to the real file");
+        }
+#endif
+    }
+    QCOMPARE(names.size(), expected);
+    QVERIFY(!names.contains(QStringLiteral(".hidden")));
+    QVERIFY(sawNormal);
+    QVERIFY(sawDir);
+    if (rawCreated)
+        QVERIFY2(sawRaw, "the name-only listing dropped the name that is not valid UTF-8");
+    if (dirLink)
+        QVERIFY(sawDirLink);
+    if (danglingLink)
+        QVERIFY(sawDangling);
+
+    // Hidden entries follow the same rule, and still carry no metadata.
+    QVector<Entry> withHidden;
+    QVERIFY2(Vfs::instance().listNames(localUri(folder.path()), true, &withHidden, &error),
+             qPrintable(error));
+    QCOMPARE(withHidden.size(), expected + 1);
+    bool sawHidden = false;
+    for (const Entry &entry : withHidden) {
+        QVERIFY(!entry.hasSize);
+        if (entry.name == QLatin1String(".hidden")) {
+            sawHidden = true;
+            QVERIFY(!entry.isDir);
+        }
+    }
+    QVERIFY(sawHidden);
+
+    // The full listing still reads sizes and dates for the same folder.
+    QVector<Entry> full;
+    QVERIFY2(Vfs::instance().list(localUri(folder.path()), false, &full, &error),
+             qPrintable(error));
+    QCOMPARE(full.size(), expected);
+    for (const Entry &entry : full) {
+        if (entry.name == QLatin1String("file_00000.dat")) {
+            QVERIFY(entry.hasSize);
+            QCOMPARE(entry.size, qint64(1));
+            QVERIFY(entry.modified.isValid());
+        }
+    }
+
+#if defined(Q_OS_UNIX)
+    ::unlink(rawPath.constData());
 #endif
 }
 

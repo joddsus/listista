@@ -59,6 +59,15 @@ public:
     virtual QString scheme() const = 0;
     virtual bool list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                       QString *error) = 0;
+    // Listing for a caller that only needs names and kinds: size and date may
+    // be left out (hasSize false). The local backend reads the names with no
+    // stat per entry on Unix; backends that get attributes with the names can
+    // fall back to list().
+    virtual bool listNames(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
+                           QString *error)
+    {
+        return list(uri, includeHidden, entries, error);
+    }
     // Listing that can be stopped while a backend reads a long stream: the
     // archive reader decompresses the whole archive to list it. `cancelled` is
     // polled while reading; backends that cannot stop mid-read list whole and
@@ -154,6 +163,10 @@ public:
 
     bool list(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error,
               const std::function<bool()> &cancelled = std::function<bool()>());
+    // Names and kinds only, for a caller that has no use for sizes or dates.
+    // A local folder is read without one stat per entry on Unix; the entries
+    // leave hasSize false, size zero and an invalid date.
+    bool listNames(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error);
     bool fetch(const QString &uri, const QString &targetFile, QString *error,
                const std::function<void(qint64, qint64)> &progress = std::function<void(qint64, qint64)>(),
                const std::function<bool()> &cancelled = std::function<bool()>());

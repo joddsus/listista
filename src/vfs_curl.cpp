@@ -521,7 +521,8 @@ bool CurlBackend::remove(const VfsUri &uri, bool recursive, QString *error)
         QVector<Entry> entries;
         QString listError;
         // uri.path may be a file path; listing a file fails, which is fine.
-        if (Vfs::instance().list(uri.toString(), true, &entries, &listError)) {
+        // Only the names are needed to remove the children.
+        if (Vfs::instance().listNames(uri.toString(), true, &entries, &listError)) {
             for (const Entry &entry : entries) {
                 const QString childUri = VfsUri::childUri(uri.toString(), entry.name);
                 if (!remove(VfsUri::parse(childUri), true, error))

@@ -2747,7 +2747,7 @@ FileOps::Result undoMovesOutResult(const QVector<UploadRecord::MoveOutItem> &ite
 
         QVector<Entry> entries;
         QString listError;
-        if (!Vfs::instance().list(item.sourceParentUri, true, &entries, &listError)) {
+        if (!Vfs::instance().listNames(item.sourceParentUri, true, &entries, &listError)) {
             result.failed.append(item.localPath);
             if (error)
                 *error = listError;
@@ -3141,7 +3141,7 @@ FileOps::Result undoRemoteMovesResult(const QVector<UploadRecord::RemoteMoveItem
         const UploadRecord::RemoteMoveItem &item = items.at(i);
         QVector<Entry> entries;
         QString listError;
-        if (!Vfs::instance().list(item.sourceParentUri, true, &entries, &listError)) {
+        if (!Vfs::instance().listNames(item.sourceParentUri, true, &entries, &listError)) {
             result.failed.append(item.destinationUri);
             if (error)
                 *error = listError;
@@ -3410,8 +3410,10 @@ namespace {
 
 bool uploadParentHasEntry(const QString &parentUri, const QString &name, Entry *found = nullptr)
 {
+    // Only the name and, for a folder, the kind are asked for here: a large
+    // destination folder must not stat every entry to answer this check.
     QVector<Entry> entries;
-    if (!Vfs::instance().list(parentUri, true, &entries, nullptr))
+    if (!Vfs::instance().listNames(parentUri, true, &entries, nullptr))
         return false;
     for (const Entry &entry : entries) {
         if (entry.name == name) {
@@ -3427,7 +3429,7 @@ QString uniqueUploadName(const QString &parentUri, const QString &name)
 {
     QVector<Entry> entries;
     QSet<QString> taken;
-    if (Vfs::instance().list(parentUri, true, &entries, nullptr)) {
+    if (Vfs::instance().listNames(parentUri, true, &entries, nullptr)) {
         for (const Entry &entry : entries)
             taken.insert(entry.name);
     }
@@ -3610,8 +3612,10 @@ UploadOutcome uploadDirectory(const UploadContext &context, const QString &sourc
         createdHere = true;
     }
 
+    // The walk only needs each entry's name and whether it is a folder, so it
+    // uses the name-only listing and pays no stat per ordinary entry.
     QVector<Entry> entries;
-    if (!Vfs::instance().list(sourceUri, true, &entries, error))
+    if (!Vfs::instance().listNames(sourceUri, true, &entries, error))
         return UploadOutcome::Failed;
 
     bool anySkipped = false;

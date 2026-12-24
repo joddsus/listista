@@ -12,6 +12,11 @@ public:
     QString scheme() const override { return QStringLiteral("file"); }
     bool list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
               QString *error) override;
+    // Names and kinds only. On Unix the kind comes from the directory entry
+    // (d_type) and only a link or an unknown kind is stat'ed, so a large folder
+    // pays no stat per ordinary entry. The entries leave hasSize false.
+    bool listNames(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
+                   QString *error) override;
     // The same listing, but the names are handed to `named` before their
     // metadata is read, from the one directory read this backend makes. The
     // entries in that call carry names only; the returned listing is the same.

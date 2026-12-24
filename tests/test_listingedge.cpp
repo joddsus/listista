@@ -1114,8 +1114,16 @@ void TestListingEdge::namesOnlyListingOfALargeFolderSkipsMetadata()
                                dir.filePath(QStringLiteral("dangling")));
 #endif
 
+    // On Unix a leading dot is the hidden rule; on Windows a dot name is an
+    // ordinary entry unless the hidden attribute is set, and writeOne() does
+    // not set it.
+#if defined(Q_OS_UNIX)
+    const bool dotFileIsHidden = true;
+#else
+    const bool dotFileIsHidden = false;
+#endif
     const int expected = count + 1 + (rawCreated ? 1 : 0) + (dirLink ? 1 : 0)
-        + (danglingLink ? 1 : 0);
+        + (danglingLink ? 1 : 0) + (dotFileIsHidden ? 0 : 1);
 
     QVector<Entry> entries;
     QString error;
@@ -1160,7 +1168,11 @@ void TestListingEdge::namesOnlyListingOfALargeFolderSkipsMetadata()
 #endif
     }
     QCOMPARE(names.size(), expected);
+#if defined(Q_OS_UNIX)
     QVERIFY(!names.contains(QStringLiteral(".hidden")));
+#else
+    QVERIFY(names.contains(QStringLiteral(".hidden")));
+#endif
     QVERIFY(sawNormal);
     QVERIFY(sawDir);
     if (rawCreated)

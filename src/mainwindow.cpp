@@ -1276,6 +1276,21 @@ void MainWindow::viewFiles(bool edit)
             if (Vfs::isLocal(uri) && !rawName.isEmpty()) {
                 const QByteArray rawParent = QFile::encodeName(Vfs::localPathOf(panel->uri()));
                 const QByteArray rawDest = RawName::path(rawParent, rawName);
+                struct stat nowSt;
+                if (::stat(rawDest.constData(), &nowSt) == 0) {
+                    const QDateTime nowModified = QDateTime::fromSecsSinceEpoch(nowSt.st_mtime);
+                    if (nowModified != diskModified || qint64(nowSt.st_size) != diskSize) {
+                        const auto answer = QMessageBox::question(
+                            this, tr("Edit — %1").arg(name),
+                            tr("%1 changed on disk while it was open. Replace those changes?")
+                                .arg(name),
+                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                        if (answer != QMessageBox::Yes) {
+                            content = editor->toPlainText();
+                            continue;
+                        }
+                    }
+                }
                 const QString tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
                     + QStringLiteral("/lister-edit");
                 QDir().mkpath(tempDir);

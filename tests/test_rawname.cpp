@@ -150,6 +150,7 @@ private slots:
     void restorePutsTheExactBytesBack();
     void restoreNeverOverwritesAnExistingName();
     void copyReportsTheDigestItVerified();
+    void copyOpenAndTrashRoundTrip();
     void unsupportedSaysWhatIsWrong();
     void plainNameIsOneLeafAndNothingElse();
     void clipboardPayloadRoundTripsEveryByte();
@@ -689,6 +690,60 @@ void TestRawName::copyReportsTheDigestItVerified()
     QCOMPARE(RawName::fileDigest(destination), digest);
 
     ::unlink(destination.constData());
+    ::unlink(source.constData());
+#endif
+}
+
+void TestRawName::copyOpenAndTrashRoundTrip()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QTemporaryDir base;
+    QVERIFY(folder.isValid());
+    QVERIFY(base.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QVERIFY(QDir(folder.path()).mkpath(QStringLiteral("dest")));
+
+    const QByteArray content = QByteArrayLiteral("round trip bytes");
+    const QByteArray name = QByteArrayLiteral("round-\xff.bin");
+    const QByteArray source = join(folder.path(), name);
+    const QByteArray destination = join(folder.path() + QStringLiteral("/dest"), name);
+    QVERIFY(createRaw(source, content));
+
+    // Copy: bytes and name survive.
+    QString error;
+    QVERIFY2(RawName::copyEntry(source, destination, FileOps::Progress(), &error),
+             qPrintable(error));
+    QVERIFY(existsRaw(destination));
+    QCOMPARE(readRaw(destination), content);
+    QVERIFY(RawName::isLossy(name));
+
+    // Open: the URL carries the exact bytes, so the platform reaches this file.
+    const QUrl url = RawName::fileUrl(destination);
+    QVERIFY(url.isValid());
+    const QByteArray encoded = url.toEncoded();
+    const QByteArray decoded = percentDecode(encoded.mid(encoded.indexOf("file://") + 7));
+    QCOMPARE(decoded, destination);
+    QVERIFY(::access(decoded.constData(), F_OK) == 0);
+    QCOMPARE(readRaw(decoded), content);
+
+    // Trash: the source-side copy is removed and recorded by its bytes.
+    QVERIFY2(RawName::trash(destination, QFile::encodeName(base.path()), &error),
+             qPrintable(error));
+    QVERIFY(!existsRaw(destination));
+    QDir files(base.path() + QStringLiteral("/files"));
+    const QStringList stored = files.entryList(QDir::Files | QDir::NoDotAndDotDot);
+    QCOMPARE(stored.size(), 1);
+    QCOMPARE(readRaw(QFile::encodeName(files.filePath(stored.first()))), content);
+    QDir info(base.path() + QStringLiteral("/info"));
+    const QStringList records = info.entryList(QDir::Files | QDir::NoDotAndDotDot);
+    QCOMPARE(records.size(), 1);
+    const QByteArray record = readRaw(QFile::encodeName(info.filePath(records.first())));
+    QVERIFY(record.contains("%FF"));
+
     ::unlink(source.constData());
 #endif
 }

@@ -1067,6 +1067,8 @@ void MainWindow::viewFiles(bool edit)
         statusBar()->showMessage(tr("Select something first."), 4000);
         return;
     }
+    if (refuseRawSelection(edit ? tr("editing") : tr("viewing")))
+        return;
 
     for (const QString &uri : uris) {
         const QString name = vfsLeafName(uri);
@@ -3256,6 +3258,8 @@ void MainWindow::registerCommands()
                       Panel *panel = activePanel();
                       const QStringList uris = panel->selectedUris();
                       if (uris.isEmpty())
+                          return;
+                      if (refuseRawSelection(tr("opening with another application")))
                           return;
                       const QString app = QFileDialog::getOpenFileName(
                           this, tr("Choose application"), QStringLiteral("/usr/bin"));

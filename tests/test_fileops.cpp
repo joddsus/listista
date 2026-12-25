@@ -3270,8 +3270,15 @@ void TestFileOps::copyUnderRawNamedFolderKeepsXattrsAndHardLinks()
     const QString sourceDir = tmp.path() + QStringLiteral("/tree");
     QVERIFY(QDir().mkpath(sourceDir));
     const QByteArray root = QFile::encodeName(sourceDir);
+    // Probe first, as the older raw-name test does: macOS APFS refuses a name
+    // that is not valid UTF-8 and this test must skip there, not fail.
+    const QByteArray probe = root + QByteArrayLiteral("/probe-\xfc");
+    if (!createRawFile(probe, QByteArray("probe")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::unlink(probe.constData()), 0);
     const QByteArray rawFolder = root + QByteArrayLiteral("/raw-\xfd");
-    QCOMPARE(::mkdir(rawFolder.constData(), 0755), 0);
+    if (::mkdir(rawFolder.constData(), 0755) != 0)
+        QSKIP("this filesystem does not accept a folder name that is not valid UTF-8");
     const QByteArray first = rawFolder + "/one.txt";
     const QByteArray second = rawFolder + "/two.txt";
     const QByteArray payload(4096, 'r');

@@ -159,6 +159,10 @@ private:
                    const std::function<void(const TaskOutcome &)> &onDone = {});
     void startNextTask();
     void taskFinished(const TaskOutcome &outcome);
+    // Pauses every panel's folder watcher while a task runs, so the task's own
+    // writes do not set off a full rescan of the folder it is changing. The
+    // panels are refreshed when the task ends.
+    void setWatchersPaused(bool paused);
     // The pane of a panel needs a file read from an archive or a server. It
     // runs on its own task, apart from the transfer queue, so a cursor that
     // keeps moving never waits behind a copy and a copy never waits behind a

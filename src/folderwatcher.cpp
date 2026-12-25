@@ -834,14 +834,33 @@ FolderWatcher::FolderWatcher(QObject *parent)
     m_timer->setInterval(250);
 
     connect(m_timer, &QTimer::timeout, this, [this]() {
-        if (!m_folder.isEmpty())
+        if (!m_folder.isEmpty() && !m_paused)
             emit folderChanged(m_folder);
     });
     connect(m_watcher, &QFileSystemWatcher::directoryChanged, this,
-            [this](const QString &) { m_timer->start(); });
+            [this](const QString &) { noteChange(); });
 }
 
 FolderWatcher::~FolderWatcher() = default;
+
+void FolderWatcher::setPaused(bool paused)
+{
+    if (m_paused == paused)
+        return;
+    m_paused = paused;
+    // A report already waiting for its timer belongs to the change that paused
+    // it, so it is dropped, not replayed when the task ends. From then on every
+    // change during the pause is dropped at once.
+    if (m_paused)
+        m_timer->stop();
+}
+
+void FolderWatcher::noteChange()
+{
+    if (m_paused)
+        return;
+    m_timer->start();
+}
 
 void FolderWatcher::setFolder(const QString &folder)
 {
@@ -865,7 +884,7 @@ void FolderWatcher::setFolder(const QString &folder)
     // ends in a dot or a space as written.
     {
         auto *watch = new DeepFolderWatch(this);
-        watch->onChange = [this]() { m_timer->start(); };
+        watch->onChange = [this]() { noteChange(); };
         watch->onLost = [this]() { notifyLoss(); };
         if (watch->start(m_folder)) {
             m_platformWatch = watch;
@@ -880,7 +899,7 @@ void FolderWatcher::setFolder(const QString &folder)
     // Every folder in the tree is watched, so a change several levels down is
     // reported as one in the folder itself would be.
     auto *watch = new PlatformFolderWatch(this);
-    watch->onChange = [this]() { m_timer->start(); };
+    watch->onChange = [this]() { noteChange(); };
     watch->onLost = [this]() { notifyLoss(); };
     if (watch->start(m_folder)) {
         m_platformWatch = watch;

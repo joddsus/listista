@@ -26,6 +26,13 @@ public:
     void setFolder(const QString &folder);
     QString folder() const { return m_folder; }
 
+    // While paused, changes are not reported and a pending report is dropped.
+    // The window pauses its panels while a task runs, because the task's own
+    // writes would otherwise rescan the folder again and again, and it
+    // refreshes the panels when the task ends. The watch itself stays open.
+    void setPaused(bool paused);
+    bool isPaused() const { return m_paused; }
+
 signals:
     void folderChanged(const QString &folder);
 
@@ -37,10 +44,12 @@ signals:
 private:
     void removeWatch();
     void notifyLoss();
+    void noteChange();
 
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_timer = nullptr;
     QString m_folder;
+    bool m_paused = false;
     // The watcher of the whole tree below the folder: the handle form on
     // Windows for every folder, inotify on Linux, a watched folder (and on
     // FreeBSD a watched file) per entry on macOS and FreeBSD. Null when Qt's

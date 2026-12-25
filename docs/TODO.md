@@ -2147,3 +2147,23 @@ Open follow-ups in the same corner: extended attributes and hard links are not
 carried for files below a byte-only folder name (the top-level raw copy has the
 same limit), and `RecentFiles` still lists folders with Qt's reader, so a
 raw-named file is missing from recent-file results.
+
+### No rescan storm while a task writes into the shown folder
+
+A task that writes into a folder an open panel is showing — a copy, a move, a
+trim, an extraction — used to wake that panel's folder watcher on every burst
+of writes. Each wake-up ran a full rescan of the growing folder while the task
+was still running, so putting 5,000 files into the visible folder did dozens of
+listings besides the copy itself, and every finished job then reloaded once
+more through the window's own refresh.
+
+`FolderWatcher::setPaused` now keeps the watch open but drops change reports
+and any timer already waiting for its debounce. `MainWindow::startTask` pauses
+the watchers of every panel in every tab for the duration of the task, and
+`taskFinished` resumes them right after its own `refreshBoth()`, so the folder
+is listed once with the final contents. The test
+`TestFolderWatcher::pausesAndResumesWithoutReplayingChanges` writes a file,
+pauses before the debounce fires, waits past it, checks that no report came,
+and then checks that the watch still reports a later write. Nothing was
+measured on a window here: the number of rescans is kept out by construction,
+not timed.

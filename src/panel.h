@@ -69,6 +69,9 @@ public:
 
     void setActive(bool active);
     bool isActive() const { return m_active; }
+    // The window pauses the folder watcher while a task runs, so the task's
+    // own writes do not trigger repeated full rescans of this panel.
+    void setWatchPaused(bool paused);
 
     void setPreviewVisible(bool visible);
     bool previewVisible() const { return m_previewVisible; }

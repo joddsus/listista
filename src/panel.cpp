@@ -300,6 +300,11 @@ void Panel::updateWatchPath()
     m_watcher->setFolder(Vfs::isLocal(uri()) ? Vfs::localPathOf(uri()) : QString());
 }
 
+void Panel::setWatchPaused(bool paused)
+{
+    m_watcher->setPaused(paused);
+}
+
 void Panel::setActive(bool active)
 {
     if (m_active == active)

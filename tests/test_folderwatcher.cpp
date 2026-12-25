@@ -65,6 +65,7 @@ private slots:
     void reportsAChangeInTheWatchedFolder();
     void ignoresMissingFolders();
     void reportsOnceForABurst();
+    void pausesAndResumesWithoutReplayingChanges();
     void rewatchesAfterBeingCleared();
     void watchingABigTreeDoesNotWalkItBeforeReturning();
 
@@ -234,6 +235,32 @@ void TestFolderWatcher::reportsOnceForABurst()
     // signal per file.
     QTest::qWait(400);
     QCOMPARE(changed.count(), 1);
+}
+
+// While a task runs, the window pauses the watcher: the task's own writes
+// must not set off a rescan of the folder it is changing. A change that was
+// already waiting for the timer when the pause starts is dropped too, and the
+// watch keeps working after it resumes.
+void TestFolderWatcher::pausesAndResumesWithoutReplayingChanges()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    FolderWatcher watcher;
+    QSignalSpy changed(&watcher, &FolderWatcher::folderChanged);
+    watcher.setFolder(dir.path());
+
+    QVERIFY(writeFile(QDir(dir.path()).filePath(QStringLiteral("during.txt"))));
+    watcher.setPaused(true);
+    QVERIFY(watcher.isPaused());
+    QTest::qWait(600);
+    QCOMPARE(changed.count(), 0);
+
+    watcher.setPaused(false);
+    QVERIFY(!watcher.isPaused());
+    QVERIFY(writeFile(QDir(dir.path()).filePath(QStringLiteral("after.txt"))));
+    QTRY_VERIFY_WITH_TIMEOUT(changed.count() >= 1, 5000);
+    QCOMPARE(changed.last().first().toString(), QDir(dir.path()).absolutePath());
 }
 
 void TestFolderWatcher::rewatchesAfterBeingCleared()

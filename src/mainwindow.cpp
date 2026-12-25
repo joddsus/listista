@@ -1962,6 +1962,20 @@ void MainWindow::refreshBoth()
     m_dest->model()->refresh();
 }
 
+void MainWindow::setWatchersPaused(bool paused)
+{
+    if (m_source)
+        m_source->setWatchPaused(paused);
+    if (m_dest)
+        m_dest->setWatchPaused(paused);
+    for (const Tab &tab : m_tabs) {
+        if (tab.source)
+            tab.source->setWatchPaused(paused);
+        if (tab.dest)
+            tab.dest->setWatchPaused(paused);
+    }
+}
+
 void MainWindow::registerCommands()
 {
     CommandRegistry &registry = CommandRegistry::instance();
@@ -6321,6 +6335,7 @@ bool MainWindow::startTask(const QString &title, const FileTask::Job &job,
     m_lastJobSkipped = 0;
     refreshOperationsView();
 
+    setWatchersPaused(true);
     m_task = FileTask::start(title, job, this);
 
     auto *dialog = new OperationDialog(title, this);
@@ -6379,6 +6394,7 @@ void MainWindow::taskFinished(const TaskOutcome &outcome)
     }
 
     refreshBoth();
+    setWatchersPaused(false);
 
     if (!m_currentJobId.isEmpty()) {
         m_jobReports.progress(m_currentJobId, outcome.bytesTransferred,

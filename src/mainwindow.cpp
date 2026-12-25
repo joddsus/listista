@@ -1,4 +1,7 @@
 #include "mainwindow.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "command.h"
 #include "commandpalette.h"
 #include "dirmodel.h"
@@ -1067,8 +1070,14 @@ void MainWindow::viewFiles(bool edit)
         statusBar()->showMessage(tr("Select something first."), 4000);
         return;
     }
-    if (refuseRawSelection(edit ? tr("editing") : tr("viewing")))
-        return;
+
+    // A raw-named entry has no lossless QString path, so the viewer keeps its
+    // name as bytes and reads/writes through the byte path instead.
+    const QVector<Entry> selectedEntries = panel->selectedEntries();
+    QHash<QString, QByteArray> rawNameByUri;
+    for (int i = 0; i < uris.size() && i < selectedEntries.size(); ++i)
+        if (!selectedEntries[i].rawName.isEmpty())
+            rawNameByUri.insert(uris[i], selectedEntries[i].rawName);
 
     for (const QString &uri : uris) {
         const QString name = vfsLeafName(uri);
@@ -1086,6 +1095,16 @@ void MainWindow::viewFiles(bool edit)
             isText = name.endsWith(QLatin1String(".txt")) || name.endsWith(QLatin1String(".md"))
                      || name.endsWith(QLatin1String(".cpp")) || name.endsWith(QLatin1String(".h"))
                      || name.endsWith(QLatin1String(".py")) || name.endsWith(QLatin1String(".js"));
+        }
+
+        const QByteArray rawName = rawNameByUri.value(uri);
+        if (!rawName.isEmpty() && Vfs::isLocal(uri)) {
+            // A raw-named binary is opened by its bytes: the URL carries them
+            // percent-encoded, and the desktop decodes them before running.
+            const QByteArray rawPath = RawName::path(
+                QFile::encodeName(Vfs::localPathOf(panel->uri())), rawName);
+            QDesktopServices::openUrl(RawName::fileUrl(rawPath));
+            continue;
         }
 
         if (!isText) {
@@ -1117,7 +1136,38 @@ void MainWindow::viewFiles(bool edit)
         // A file written on Windows uses CRLF; the editor itself only holds
         // '\n', so the line endings are put back on save.
         bool crlf = false;
-        if (Vfs::isLocal(uri)) {
+        if (Vfs::isLocal(uri) && !rawName.isEmpty()) {
+            // Read the raw-named file through its bytes: a QString path would
+            // carry replacement characters and open the wrong file or none.
+            const QByteArray rawPath = RawName::path(
+                QFile::encodeName(Vfs::localPathOf(panel->uri())), rawName);
+            int fd = ::open(rawPath.constData(), O_RDONLY);
+            if (fd >= 0) {
+                struct stat st;
+                if (::fstat(fd, &st) == 0) {
+                    QByteArray raw;
+                    raw.resize(st.st_size);
+                    ssize_t got = 0;
+                    while (got < st.st_size) {
+                        ssize_t r = ::read(fd, raw.data() + got, st.st_size - got);
+                        if (r <= 0)
+                            break;
+                        got += r;
+                    }
+                    raw.resize(got);
+                    ::close(fd);
+                    bool latin1 = false;
+                    content = TextDiff::decodeText(raw, true, &latin1);
+                    encoding = latin1 ? TextDiff::Encoding::Latin1 : TextDiff::Encoding::Utf8;
+                    crlf = TextDiff::usesCrLf(raw);
+                    readable = true;
+                    diskModified = QDateTime::fromSecsSinceEpoch(st.st_mtime);
+                    diskSize = st.st_size;
+                } else {
+                    ::close(fd);
+                }
+            }
+        } else if (Vfs::isLocal(uri)) {
             const QString path = Vfs::localPathOf(uri);
             QFile f(path);
             // Opening a pipe or a device would wait for data that is not there
@@ -1222,6 +1272,36 @@ void MainWindow::viewFiles(bool edit)
             // The editor only holds '\n'; a CRLF file keeps its own line
             // endings instead of every line changing under the save.
             newData = TextDiff::withLineEndings(newData, crlf);
+
+            if (Vfs::isLocal(uri) && !rawName.isEmpty()) {
+                const QByteArray rawParent = QFile::encodeName(Vfs::localPathOf(panel->uri()));
+                const QByteArray rawDest = RawName::path(rawParent, rawName);
+                const QString tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
+                    + QStringLiteral("/lister-edit");
+                QDir().mkpath(tempDir);
+                const QString tempPath = QDir(tempDir).filePath(name);
+                QString saveError;
+                if (!FileOps::writeFileAtomically(tempPath, newData, &saveError)) {
+                    QMessageBox::warning(this, tr("Save"),
+                                         saveError.isEmpty() ? tr("Could not save %1.").arg(name)
+                                                             : saveError);
+                    content = editor->toPlainText();
+                    continue;
+                }
+                QString copyError;
+                if (!RawName::copyEntry(QFile::encodeName(tempPath), rawDest,
+                                        FileOps::Progress(), &copyError, nullptr, true)) {
+                    QFile::remove(tempPath);
+                    QMessageBox::warning(this, tr("Save"),
+                                         copyError.isEmpty() ? tr("Could not save %1.").arg(name)
+                                                             : copyError);
+                    content = editor->toPlainText();
+                    continue;
+                }
+                QFile::remove(tempPath);
+                saved = true;
+                continue;
+            }
 
             if (Vfs::isLocal(uri)) {
                 const QString path = Vfs::localPathOf(uri);

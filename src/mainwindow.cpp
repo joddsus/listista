@@ -1641,6 +1641,9 @@ void MainWindow::recentlyModified()
 
             auto *name = new QTableWidgetItem(entry.name);
             name->setData(Qt::UserRole, entry.path);
+            // The exact bytes travel with the row so Open and Show in folder
+            // can reach a file whose name is not valid UTF-8.
+            name->setData(Qt::UserRole + 1, entry.rawPath);
             name->setToolTip(QDir::toNativeSeparators(entry.path));
 
             auto *folder = new QTableWidgetItem(QDir::toNativeSeparators(entry.folder));
@@ -1709,7 +1712,20 @@ void MainWindow::recentlyModified()
         return item ? item->data(Qt::UserRole).toString() : QString();
     };
 
+    const auto currentRawPath = [table]() {
+        const int row = table->currentRow();
+        if (row < 0)
+            return QByteArray();
+        const QTableWidgetItem *item = table->item(row, 0);
+        return item ? item->data(Qt::UserRole + 1).toByteArray() : QByteArray();
+    };
+
     const auto openSelected = [&]() {
+        const QByteArray rawPath = currentRawPath();
+        if (!rawPath.isEmpty()) {
+            QDesktopServices::openUrl(RawName::fileUrl(rawPath));
+            return;
+        }
         const QString path = currentPath();
         if (path.isEmpty())
             return;
@@ -1719,10 +1735,29 @@ void MainWindow::recentlyModified()
     // Show in folder moves the active panel, the same way a search result does,
     // so the list does not have to remember a folder per result.
     const auto revealSelected = [&]() {
+        Panel *panel = activePanel();
+        const QByteArray rawPath = currentRawPath();
+        if (!rawPath.isEmpty()) {
+            // Walk up to the nearest folder whose name has a QString form. The
+            // first child below it is selected by the display name the listing
+            // gives that entry, so a raw-named file in an ordinary folder lands
+            // on the file and one below a raw-named folder lands on that folder.
+            QByteArray ancestor = RawName::detail::parentPath(rawPath);
+            QByteArray child = rawPath;
+            while (RawName::isLossy(ancestor) && ancestor != QByteArrayLiteral("/")) {
+                child = ancestor;
+                ancestor = RawName::detail::parentPath(ancestor);
+            }
+            const QString folder = QFile::decodeName(ancestor);
+            panel->setUri(VfsUri::parse(folder).toString());
+            panel->selectName(RawName::detail::leafDisplay(child));
+            panel->focusLister();
+            dialog.accept();
+            return;
+        }
         const QString path = currentPath();
         if (path.isEmpty())
             return;
-        Panel *panel = activePanel();
         const QFileInfo info(path);
         panel->setUri(VfsUri::parse(info.absolutePath()).toString());
         panel->selectName(info.fileName());

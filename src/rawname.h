@@ -1024,6 +1024,24 @@ inline QString display(const QByteArray &raw)
     return QFile::decodeName(raw);
 }
 
+namespace detail {
+inline QByteArray parentPath(const QByteArray &target)
+{
+    const int slash = target.lastIndexOf('/');
+    if (slash < 0)
+        return QByteArray(".");
+    if (slash == 0)
+        return QByteArray("/");
+    return target.left(slash);
+}
+
+inline QString leafDisplay(const QByteArray &path)
+{
+    const int slash = path.lastIndexOf('/');
+    return display(slash < 0 ? path : path.mid(slash + 1));
+}
+} // namespace detail
+
 inline QByteArray path(const QByteArray &parent, const QByteArray &rawName)
 {
     return parent + '/' + rawName;

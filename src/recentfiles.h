@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
@@ -38,11 +39,18 @@ struct Query
 
 struct Entry
 {
+    // Display paths. A name that is not valid UTF-8 keeps its escaped display
+    // form here (bytes such as 0xFF become \xFF), so two different names never
+    // look the same.
     QString path;  // absolute local path
     QString name;  // file name without its folder
     QString folder; // the folder that holds it, absolute
     qint64 bytes = 0;
     QDateTime modified;
+    // Exact absolute bytes when the file's name, or a folder above it, has no
+    // QString form; empty otherwise. A caller opens or reveals the file by
+    // these bytes, because no QString path reaches it.
+    QByteArray rawPath;
 };
 
 struct Result

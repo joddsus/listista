@@ -4,9 +4,11 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
-#include <QFileInfoList>
 
 #include <algorithm>
+
+#include "rawname.h"
+#include "rawwalk.h"
 
 namespace RecentFiles {
 namespace {
@@ -18,6 +20,7 @@ struct Candidate
     QString folder;
     qint64 bytes;
     QDateTime modified;
+    QByteArray rawPath;
 };
 
 // A total order: newest first, and two files of the same age by path, so the
@@ -90,16 +93,21 @@ Result scan(const Query &query, const Callbacks &callbacks)
     QElapsedTimer clock;
     clock.start();
 
-    QDir::Filters filters = QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::NoSymLinks;
-    if (query.includeHidden)
-        filters |= QDir::Hidden;
-
     const int maximum = qMax(1, query.maximumEntries);
     QVector<Candidate> kept;
     kept.reserve(qMin(maximum, 256));
 
-    QStringList pending;
-    pending.append(root);
+    // A folder the walk has yet to read. A folder whose own name is not valid
+    // UTF-8 has no QString path, so the walk carries the exact bytes and the
+    // escaped display form separately, the same way the shared raw reader does.
+    struct Pending
+    {
+        QByteArray rawPath;
+        QString displayPath;
+        bool lossy = false;
+    };
+    QVector<Pending> pending;
+    pending.append(Pending{QFile::encodeName(root), root, false});
 
     bool stopped = false;
     while (!pending.isEmpty() && !stopped) {
@@ -112,49 +120,59 @@ Result scan(const Query &query, const Callbacks &callbacks)
             break;
         }
 
-        const QString folder = pending.takeLast();
-        if (isExcluded(folder, query.excludedPaths))
+        const Pending folder = pending.takeLast();
+        if (isExcluded(folder.displayPath, query.excludedPaths))
             continue;
 
-        const QDir dir(folder);
-        const QFileInfoList entries = dir.entryInfoList(filters, QDir::NoSort);
-        if (entries.isEmpty()) {
-            // An empty folder and a folder that refuses to be listed look the
-            // same through entryInfoList; only the permission says which it is.
-            if (!dir.isReadable())
-                result.unreadableFolders.append(folder);
-            else
-                ++result.scannedFolders;
+        // The shared raw reader, so a file whose name is not valid UTF-8 is
+        // found and reported with its exact bytes instead of being dropped by
+        // Qt's reader with the rest of the unseen entries.
+        QVector<RawWalk::Item> entries;
+        if (!RawWalk::readFolderBytes(folder.rawPath, query.includeHidden, true, &entries)) {
+            result.unreadableFolders.append(folder.displayPath);
             continue;
         }
         ++result.scannedFolders;
         if (callbacks.current)
-            callbacks.current(folder);
+            callbacks.current(folder.displayPath);
 
-        for (const QFileInfo &info : entries) {
+        for (const RawWalk::Item &item : entries) {
             if (callbacks.cancelled && callbacks.cancelled()) {
                 result.cancelled = true;
                 stopped = true;
                 break;
             }
-            if (info.isDir()) {
-                pending.append(info.absoluteFilePath());
+            // A link is never followed and is not a file this list could open,
+            // which is the same rule the Qt reader applied before.
+            if (item.isSymLink)
+                continue;
+            const bool lossy = folder.lossy || !item.rawName.isEmpty();
+            // The full display path of a lossy name is escaped as a whole, so
+            // its leaf has the same spelling the full path shows.
+            const QString displayPath = lossy
+                ? RawName::display(item.rawFullPath)
+                : folder.displayPath + QLatin1Char('/') + item.name;
+            if (item.isDir) {
+                pending.append(Pending{item.rawFullPath, displayPath, lossy});
                 continue;
             }
-            // Regular files only. A link, socket or device was not modified by
+            // Regular files only. A socket or device was not modified by
             // anything this list could open, so it is not a recent file.
-            if (!info.isFile())
+            if (!item.isFile || !item.hasMetadata)
                 continue;
             ++result.scannedFiles;
 
-            const QDateTime modified = info.lastModified();
+            const QDateTime modified = item.modified;
             if (!modified.isValid())
                 continue;
             if (query.modifiedAfter.isValid() && modified < query.modifiedAfter)
                 continue;
 
-            Candidate candidate{info.absoluteFilePath(), info.fileName(), folder,
-                                info.size(), modified};
+            const QString name = lossy
+                ? displayPath.section(QLatin1Char('/'), -1)
+                : item.name;
+            Candidate candidate{displayPath, name, folder.displayPath, item.size, modified,
+                                lossy ? item.rawFullPath : QByteArray()};
             if (kept.size() < maximum) {
                 kept.append(candidate);
                 continue;
@@ -182,6 +200,7 @@ Result scan(const Query &query, const Callbacks &callbacks)
         entry.folder = candidate.folder;
         entry.bytes = candidate.bytes;
         entry.modified = candidate.modified;
+        entry.rawPath = candidate.rawPath;
         result.entries.append(entry);
     }
     return result;

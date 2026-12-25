@@ -6,10 +6,12 @@
 #include <QThread>
 #include <QTemporaryDir>
 
+#include "rawname.h"
 #include "recentfiles.h"
 #include "testplatform.h"
 
 #ifdef Q_OS_UNIX
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -65,6 +67,7 @@ private slots:
     void equalTimesOrderByPath();
     void cutoffAndAge();
     void summaryNamesEveryShortfall();
+    void resolvesNamesThatAreNotUtf8();
 };
 
 void TestRecentFiles::newestFirstAndCutoff()
@@ -322,6 +325,72 @@ void TestRecentFiles::summaryNamesEveryShortfall()
 
     result.cancelled = true;
     QCOMPARE(RecentFiles::summary(result), QStringLiteral("Stopped. The list is incomplete."));
+}
+
+// A recent file whose name is not valid UTF-8 must be in the list, with the
+// exact bytes that reach it. The same holds for an ordinary file inside a
+// raw-named folder. Before, Qt's reader skipped both with no error.
+void TestRecentFiles::resolvesNamesThatAreNotUtf8()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QByteArray root = QFile::encodeName(dir.path());
+    const QByteArray rawLeaf = QByteArrayLiteral("raw-\xff.txt");
+    const QByteArray rawFile = root + '/' + rawLeaf;
+    const int descriptor = ::open(rawFile.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (descriptor < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::write(descriptor, "raw-bytes", 9), ssize_t(9));
+    ::close(descriptor);
+
+    const QByteArray rawFolder = root + QByteArrayLiteral("/folder-\xfe");
+    QCOMPARE(::mkdir(rawFolder.constData(), 0755), 0);
+    const QByteArray nestedFile = rawFolder + QByteArrayLiteral("/inside.txt");
+    const int nestedDescriptor = ::open(nestedFile.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    QVERIFY(nestedDescriptor >= 0);
+    QCOMPARE(::write(nestedDescriptor, "nested", 6), ssize_t(6));
+    ::close(nestedDescriptor);
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("plain.txt")), "plain",
+                      QDateTime::currentDateTime()));
+
+    RecentFiles::Query query;
+    query.root = dir.path();
+    query.modifiedAfter = RecentFiles::cutoff(1, QDateTime::currentDateTime());
+    const RecentFiles::Result result = RecentFiles::scan(query);
+
+    bool sawRaw = false;
+    bool sawNested = false;
+    bool sawPlain = false;
+    for (const RecentFiles::Entry &entry : result.entries) {
+        if (entry.rawPath == rawFile) {
+            sawRaw = true;
+            QCOMPARE(entry.name, RawName::display(rawLeaf));
+            QVERIFY(entry.path.contains(QStringLiteral("raw-\\xFF.txt")));
+            QCOMPARE(entry.folder, QFileInfo(dir.path()).absoluteFilePath());
+            QCOMPARE(entry.bytes, qint64(9));
+            QVERIFY(entry.modified.isValid());
+        } else if (entry.rawPath == nestedFile) {
+            sawNested = true;
+            QCOMPARE(entry.name, QStringLiteral("inside.txt"));
+            QVERIFY(entry.path.contains(QStringLiteral("folder-\\xFE")));
+            QVERIFY(entry.folder.contains(QStringLiteral("folder-\\xFE")));
+            QCOMPARE(entry.bytes, qint64(6));
+            // The bytes really reach the file on disk.
+            QVERIFY(::access(entry.rawPath.constData(), F_OK) == 0);
+        } else if (entry.name == QStringLiteral("plain.txt")) {
+            sawPlain = true;
+            QVERIFY(entry.rawPath.isEmpty());
+        }
+    }
+    QVERIFY2(sawRaw, "RecentFiles dropped a file whose name is not valid UTF-8");
+    QVERIFY2(sawNested, "RecentFiles dropped a file inside a folder with byte-only name");
+    QVERIFY(sawPlain);
+
+    QVERIFY(RawName::removeTree(root, nullptr));
+#endif
 }
 
 QTEST_GUILESS_MAIN(TestRecentFiles)

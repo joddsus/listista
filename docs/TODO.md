@@ -2167,3 +2167,26 @@ pauses before the debounce fires, waits past it, checks that no report came,
 and then checks that the watch still reports a later write. Nothing was
 measured on a window here: the number of rescans is kept out by construction,
 not timed.
+
+### Stop a stale folder scan instead of letting it finish
+
+`DirWorker` has one worker thread. When the user left a slow folder — a local
+folder with tens of thousands of entries, a flat scan of a big tree, or an
+archive or server — the old scan ran to the end before the new folder could
+start, and its result was then thrown away by the token check in `DirModel`.
+
+`DirModel::startScan` now stores the new token on the worker before the scan is
+queued (`DirWorker::setCurrentToken`, one relaxed atomic). The running scan
+polls its token:
+- `FlatScan::scanLocal` stops in its visitor and returns an empty list;
+- `LocalBackend::listWithProvisional` checks while reading names (every 256)
+  and while reading metadata (every 64), then returns failure with
+  "Stopped";
+- remote and archive backends already accept a `cancelled` callback through
+  `Vfs::list`, which is now passed.
+
+A stopped or stale scan emits nothing. Tests:
+`TestFlatScan::stopsWhenCancelled` checks a stopped scan returns no partial
+listing, and `TestListingEdge::staleScanTokenStopsBeforeListing` checks a scan
+with an old token emits no `scanned`, `failed` or `provisional` signal while
+the current token lists normally. The mid-listing stop was not timed here.

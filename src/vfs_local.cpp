@@ -156,7 +156,8 @@ bool LocalBackend::listNames(const VfsUri &uri, bool includeHidden, QVector<Entr
 
 bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
                                        QVector<Entry> *entries, QString *error,
-                                       const std::function<void(const QVector<Entry> &)> &provisional)
+                                       const std::function<void(const QVector<Entry> &)> &provisional,
+                                       const std::function<bool()> &cancelled)
 {
     // Paths reach Qt as they are. Qt's Windows file engine builds the
     // extended-length form itself for every open, stat, rename and delete it
@@ -216,7 +217,14 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
     rawStarts.reserve(256);
     QStringList names;
     QVector<int> lossyRows;
+    int scanned = 0;
     while (const dirent *item = ::readdir(handle)) {
+        if ((++scanned & 0xFF) == 0 && cancelled && cancelled()) {
+            ::closedir(handle);
+            if (error)
+                *error = QStringLiteral("Stopped");
+            return false;
+        }
         const char *raw = item->d_name;
         // QDir always leaves out the two dot entries.
         if (raw[0] == '.' && (raw[1] == '\0' || (raw[1] == '.' && raw[2] == '\0')))
@@ -260,6 +268,12 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
         named.append(std::move(entry));
     }
 
+    if (cancelled && cancelled()) {
+        if (error)
+            *error = QStringLiteral("Stopped");
+        return false;
+    }
+
     // The names are complete from this one directory read. Hand them over
     // before the metadata loop so a large folder can paint, then fill the same
     // entries: the early rows and the final rows cannot disagree, and an
@@ -272,6 +286,12 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
     if (!prefix.endsWith('/'))
         prefix += '/';
     for (int index = 0; index < named.size(); ++index) {
+        if ((index & 0x3F) == 0 && cancelled && cancelled()) {
+            if (error)
+                *error = QStringLiteral("Stopped");
+            entries->clear();
+            return false;
+        }
         Entry entry = named.at(index);
         const QByteArray full = prefix + (rawBlob.constData() + rawStarts.at(index));
 

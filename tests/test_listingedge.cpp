@@ -12,6 +12,7 @@
 #include <QUrl>
 
 #include "dirmodel.h"
+#include "dirworker.h"
 #include "fileops.h"
 #include "folderwatcher.h"
 #include "listingfixtures.h"
@@ -109,6 +110,7 @@ private slots:
     void undecodableNameCanBecomeAnOrdinaryName();
     void caseOnlyRenameIsNotACollision();
     void pathLongerThanTheSystemLimitIsReported();
+    void staleScanTokenStopsBeforeListing();
 
 private:
     QTemporaryDir m_config;
@@ -1365,6 +1367,33 @@ void TestListingEdge::pathLongerThanTheSystemLimitIsReported()
     QVERIFY2(model.lastError().contains(QStringLiteral("too long")),
              qPrintable(model.lastError()));
 #endif
+}
+
+// A scan for a folder the window has left must stop before it lists anything
+// and must not deliver rows or an error for the old folder. The token set by
+// the model before a newer scan is queued is what the worker checks.
+void TestListingEdge::staleScanTokenStopsBeforeListing()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QVERIFY(writeOne(folder.path() + QStringLiteral("/a.txt")));
+
+    DirWorker worker;
+    QSignalSpy scanned(&worker, &DirWorker::scanned);
+    QSignalSpy failed(&worker, &DirWorker::failed);
+    QSignalSpy provisional(&worker, &DirWorker::provisional);
+
+    worker.setCurrentToken(2);
+    worker.scan(localUri(folder.path()), 1, true, false);
+    QCOMPARE(scanned.count(), 0);
+    QCOMPARE(failed.count(), 0);
+    QCOMPARE(provisional.count(), 0);
+
+    worker.setCurrentToken(3);
+    worker.scan(localUri(folder.path()), 3, true, false);
+    QCOMPARE(scanned.count(), 1);
+    QCOMPARE(scanned.first().at(1).toULongLong(), quint64(3));
+    QCOMPARE(failed.count(), 0);
 }
 
 QTEST_GUILESS_MAIN(TestListingEdge)

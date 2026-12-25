@@ -7,7 +7,8 @@
 
 namespace FlatScan {
 
-QVector<Entry> scanLocal(const QString &root, bool showHidden, QString *error, int maxEntries)
+QVector<Entry> scanLocal(const QString &root, bool showHidden, QString *error, int maxEntries,
+                         const std::function<bool()> &cancelled)
 {
     QVector<Entry> entries;
     if (!QFileInfo(root).isDir()) {
@@ -22,7 +23,9 @@ QVector<Entry> scanLocal(const QString &root, bool showHidden, QString *error, i
     options.maxEntries = maxEntries;
     if (!RawWalk::walk(
             root, options,
-            [&entries](const RawWalk::Item &item) {
+            [&entries, &cancelled](const RawWalk::Item &item) {
+                if (cancelled && cancelled())
+                    return false;
                 Entry entry;
                 entry.name = item.relativePath;
                 entry.rawName = item.rawRelativePath;
@@ -38,6 +41,8 @@ QVector<Entry> scanLocal(const QString &root, bool showHidden, QString *error, i
             error, nullptr)) {
         return QVector<Entry>();
     }
+    if (cancelled && cancelled())
+        return QVector<Entry>();
     return entries;
 }
 

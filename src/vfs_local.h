@@ -20,9 +20,13 @@ public:
     // The same listing, but the names are handed to `named` before their
     // metadata is read, from the one directory read this backend makes. The
     // entries in that call carry names only; the returned listing is the same.
+    // `cancelled` is polled while the metadata is read; a true answer stops
+    // the listing early and reports failure, so a stale scan can get out of
+    // the way of a newer folder. A caller that does not pass it lists whole.
     bool listWithProvisional(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                              QString *error,
-                             const std::function<void(const QVector<Entry> &)> &named);
+                             const std::function<void(const QVector<Entry> &)> &named,
+                             const std::function<bool()> &cancelled = std::function<bool()>());
     bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) override;
     bool writable() const override { return true; }
     bool mkdir(const VfsUri &parent, const QString &name, QString *error) override;

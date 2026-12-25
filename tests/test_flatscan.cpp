@@ -24,6 +24,7 @@ private slots:
     void listsNestedEntriesWithRelativeNames();
     void hidesHiddenEntriesUnlessRequested();
     void rejectsNonFolderRoots();
+    void stopsWhenCancelled();
     void listsNamesThatAreNotUtf8();
 #if defined(Q_OS_UNIX)
     void unreadableFolderIsReported();
@@ -122,6 +123,22 @@ void TestFlatScan::rejectsNonFolderRoots()
 // A filename is a byte string on Unix, and not every byte string is UTF-8.
 // Flat View walks with raw reads so the row is shown with its escaped name and
 // keeps the exact relative bytes, like the ordinary folder view.
+// A scan that belongs to a folder the window already left must stop and give
+// nothing back: a partial tree would look like a listing.
+void TestFlatScan::stopsWhenCancelled()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    for (int i = 0; i < 8; ++i)
+        writeFile(tmp.path() + QStringLiteral("/file%1.txt").arg(i));
+
+    int checks = 0;
+    const QVector<Entry> entries = FlatScan::scanLocal(
+        tmp.path(), false, nullptr, 20000, [&checks]() { return ++checks >= 2; });
+    QVERIFY(checks >= 2);
+    QVERIFY2(entries.isEmpty(), "a stopped scan must not look like a listing");
+}
+
 void TestFlatScan::listsNamesThatAreNotUtf8()
 {
 #if defined(Q_OS_UNIX)

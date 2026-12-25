@@ -7,6 +7,11 @@
 // provisional paint would only cause a visible flash and a second reset.
 static constexpr int kProvisionalRows = 2000;
 
+void DirWorker::setCurrentToken(quint64 token)
+{
+    m_currentToken.storeRelaxed(token);
+}
+
 void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool flat)
 {
     QVector<Entry> entries;
@@ -15,12 +20,24 @@ void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool fl
     if (uri.isEmpty())
         return;
 
+    // A scan whose token is no longer current belongs to a folder the window
+    // has already left. It stops at its next check and says nothing, so the
+    // newer scan does not wait behind it and no stale result is delivered.
+    const auto cancelled = [this, token]() {
+        return m_currentToken.loadRelaxed() != token;
+    };
+    if (cancelled())
+        return;
+
     if (flat) {
         if (!Vfs::isLocal(uri)) {
             emit failed(uri, token, QObject::tr("Flat View works in local folders."));
             return;
         }
-        entries = FlatScan::scanLocal(Vfs::localPathOf(uri), showHidden, &error);
+        entries = FlatScan::scanLocal(Vfs::localPathOf(uri), showHidden, &error, 20000,
+                                      cancelled);
+        if (cancelled())
+            return;
         if (!error.isEmpty()) {
             emit failed(uri, token, error);
             return;
@@ -41,9 +58,14 @@ void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool fl
             const bool ok = local->listWithProvisional(
                 VfsUri::parse(uri), showHidden, &entries, &error,
                 [this, &uri, token](const QVector<Entry> &names) {
+                    if (m_currentToken.loadRelaxed() != token)
+                        return;
                     if (names.size() >= kProvisionalRows)
                         emit provisional(uri, token, names);
-                });
+                },
+                cancelled);
+            if (cancelled())
+                return;
             if (!ok) {
                 emit failed(uri, token, error);
                 return;
@@ -53,10 +75,14 @@ void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool fl
         }
     }
 
-    if (!Vfs::instance().list(uri, showHidden, &entries, &error)) {
+    if (!Vfs::instance().list(uri, showHidden, &entries, &error, cancelled)) {
+        if (cancelled())
+            return;
         emit failed(uri, token, error);
         return;
     }
+    if (cancelled())
+        return;
 
     emit scanned(uri, token, entries);
 }

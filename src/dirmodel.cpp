@@ -159,6 +159,9 @@ void DirModel::startScan()
         return;
 
     const quint64 token = ++m_token;
+    // Tell the worker before the scan is queued, so a scan already running for
+    // the folder just left stops instead of holding up this one.
+    m_worker->setCurrentToken(token);
     if (qEnvironmentVariableIsSet("LISTISTA_LOG_LOAD_MS")) {
         if (!m_scanClock)
             m_scanClock = new QElapsedTimer;

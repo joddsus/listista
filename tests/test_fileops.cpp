@@ -116,6 +116,7 @@ private slots:
     void backslashNameCopiesAndRenamesOnUnix();
     void unixAwkwardNamesCopyAndRename();
     void copyMoveAndDeleteKeepChildrenWithNonUtf8Names();
+    void copyUnderRawNamedFolderKeepsXattrsAndHardLinks();
 };
 
 namespace {
@@ -169,6 +170,32 @@ QByteArray userAttribute(const QString &path, const QByteArray &name)
     const ssize_t size = ::extattr_get_file(QFile::encodeName(path).constData(),
                                             EXTATTR_NAMESPACE_USER, name.constData(),
                                             buffer, sizeof buffer);
+#endif
+    return size < 0 ? QByteArray() : QByteArray(buffer, int(size));
+}
+
+// The same two calls for a path that only exists as bytes.
+bool setUserAttributeAt(const QByteArray &path, const QByteArray &name, const QByteArray &value)
+{
+#if defined(__linux__)
+    return ::lsetxattr(path.constData(), name.constData(), value.constData(),
+                       size_t(value.size()), 0)
+        == 0;
+#else
+    return ::extattr_set_file(path.constData(), EXTATTR_NAMESPACE_USER, name.constData(),
+                              value.constData(), size_t(value.size()))
+        == int(value.size());
+#endif
+}
+
+QByteArray userAttributeAt(const QByteArray &path, const QByteArray &name)
+{
+    char buffer[256];
+#if defined(__linux__)
+    const ssize_t size = ::lgetxattr(path.constData(), name.constData(), buffer, sizeof buffer);
+#else
+    const ssize_t size = ::extattr_get_file(path.constData(), EXTATTR_NAMESPACE_USER,
+                                            name.constData(), buffer, sizeof buffer);
 #endif
     return size < 0 ? QByteArray() : QByteArray(buffer, int(size));
 }
@@ -3206,6 +3233,82 @@ void TestFileOps::copyMoveAndDeleteKeepChildrenWithNonUtf8Names()
         QCOMPARE(readRawFile(movedFile), QByteArray("moved-bytes"));
         QVERIFY(RawName::removeTree(QFile::encodeName(moveTarget), nullptr));
     }
+
+    QVERIFY(RawName::removeTree(root, nullptr));
+    QVERIFY(RawName::removeTree(QFile::encodeName(targetDir), nullptr));
+#endif
+}
+
+// A subtree that sits below a raw-named folder must keep the file's extended
+// attributes and its hard-link identity, not only its bytes. The raw copy used
+// the byte-exact single-entry copy, which carried mode and times but neither
+// of these.
+void TestFileOps::copyUnderRawNamedFolderKeepsXattrsAndHardLinks()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/tree");
+    QVERIFY(QDir().mkpath(sourceDir));
+    const QByteArray root = QFile::encodeName(sourceDir);
+    const QByteArray rawFolder = root + QByteArrayLiteral("/raw-\xfd");
+    QCOMPARE(::mkdir(rawFolder.constData(), 0755), 0);
+    const QByteArray first = rawFolder + "/one.txt";
+    const QByteArray second = rawFolder + "/two.txt";
+    const QByteArray payload(4096, 'r');
+    QVERIFY(createRawFile(first, payload));
+    if (::link(first.constData(), second.constData()) != 0)
+        QSKIP("this filesystem cannot make a hard link");
+
+    const QByteArray attrName("listista.test");
+    const QByteArray attrValue("kept-under-raw");
+    bool attrs = false;
+#if defined(__linux__) || defined(__FreeBSD__)
+    attrs = setUserAttributeAt(first, attrName, attrValue)
+        && setUserAttributeAt(rawFolder, attrName, attrValue);
+    if (attrs)
+        QCOMPARE(userAttributeAt(first, attrName), attrValue);
+    // A read-only source file is the case that refuses an attribute write on
+    // the copy unless the copy adds the owner write bit for it.
+    QCOMPARE(::chmod(first.constData(), 0444), 0);
+#else
+    Q_UNUSED(attrName)
+    Q_UNUSED(attrValue)
+#endif
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({sourceDir}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(result.failed.isEmpty(), qPrintable(error));
+
+    const QByteArray copiedFolder
+        = QFile::encodeName(targetDir + QStringLiteral("/tree")) + QByteArrayLiteral("/raw-\xfd");
+    const QByteArray copiedFirst = copiedFolder + "/one.txt";
+    const QByteArray copiedSecond = copiedFolder + "/two.txt";
+    QCOMPARE(readRawFile(copiedFirst), payload);
+    QCOMPARE(readRawFile(copiedSecond), payload);
+
+    struct stat firstStat = {};
+    struct stat secondStat = {};
+    QVERIFY(::lstat(copiedFirst.constData(), &firstStat) == 0);
+    QVERIFY(::lstat(copiedSecond.constData(), &secondStat) == 0);
+    QVERIFY2(firstStat.st_dev == secondStat.st_dev && firstStat.st_ino == secondStat.st_ino,
+             "two names of one file below a raw folder became two separate copies");
+    QCOMPARE(firstStat.st_mode & 07777, mode_t(0444));
+
+#if defined(__linux__) || defined(__FreeBSD__)
+    if (attrs) {
+        QCOMPARE(userAttributeAt(copiedFirst, attrName), attrValue);
+        QCOMPARE(userAttributeAt(copiedSecond, attrName), attrValue);
+        QCOMPARE(userAttributeAt(copiedFolder, attrName), attrValue);
+    }
+#else
+    Q_UNUSED(attrs)
+#endif
 
     QVERIFY(RawName::removeTree(root, nullptr));
     QVERIFY(RawName::removeTree(QFile::encodeName(targetDir), nullptr));

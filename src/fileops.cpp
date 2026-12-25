@@ -375,6 +375,118 @@ void applyXattrs(const QString &path, const FileMetadata &metadata)
     }
 }
 
+#if defined(Q_OS_UNIX)
+// The same user attributes, read and written through exact bytes, for a file
+// or folder that sits below a name with no QString form.
+QVector<QPair<QByteArray, QByteArray>> readUserXattrsRaw(const QByteArray &native)
+{
+    QVector<QPair<QByteArray, QByteArray>> result;
+#if defined(LISTISTA_XATTR_LINUX)
+    const ssize_t size = ::llistxattr(native.constData(), nullptr, 0);
+    if (size <= 0)
+        return result;
+    QByteArray names;
+    names.resize(int(size));
+    const ssize_t read = ::llistxattr(native.constData(), names.data(), size_t(size));
+    if (read <= 0)
+        return result;
+    int offset = 0;
+    while (offset < read) {
+        const QByteArray name = names.mid(offset, int(qstrlen(names.constData() + offset)));
+        offset += name.size() + 1;
+        if (!name.startsWith("user."))
+            continue;
+        const ssize_t valueSize = ::lgetxattr(native.constData(), name.constData(), nullptr, 0);
+        if (valueSize < 0)
+            continue;
+        QByteArray value;
+        value.resize(int(valueSize));
+        if (valueSize > 0
+            && ::lgetxattr(native.constData(), name.constData(), value.data(), size_t(valueSize))
+                   != valueSize) {
+            continue;
+        }
+        result.append(qMakePair(name, value));
+    }
+#elif defined(LISTISTA_XATTR_EXTATTR)
+    const ssize_t size
+        = ::extattr_list_link(native.constData(), EXTATTR_NAMESPACE_USER, nullptr, 0);
+    if (size <= 0)
+        return result;
+    QByteArray names;
+    names.resize(int(size));
+    const ssize_t read = ::extattr_list_link(native.constData(), EXTATTR_NAMESPACE_USER,
+                                             names.data(), size_t(size));
+    if (read <= 0)
+        return result;
+    int offset = 0;
+    while (offset < read) {
+        const int length = static_cast<unsigned char>(names.at(offset));
+        ++offset;
+        if (length <= 0 || offset + length > read)
+            break;
+        const QByteArray name = names.mid(offset, length);
+        offset += length;
+        const ssize_t valueSize = ::extattr_get_link(native.constData(), EXTATTR_NAMESPACE_USER,
+                                                    name.constData(), nullptr, 0);
+        if (valueSize < 0)
+            continue;
+        QByteArray value;
+        value.resize(int(valueSize));
+        if (valueSize > 0
+            && ::extattr_get_link(native.constData(), EXTATTR_NAMESPACE_USER, name.constData(),
+                                  value.data(), size_t(valueSize))
+                   != valueSize) {
+            continue;
+        }
+        result.append(qMakePair(QByteArray("user.") + name, value));
+    }
+#else
+    Q_UNUSED(native)
+#endif
+    return result;
+}
+
+void applyXattrsRaw(const QByteArray &native,
+                    const QVector<QPair<QByteArray, QByteArray>> &xattrs)
+{
+#if defined(LISTISTA_XATTR_LINUX)
+    for (const auto &attribute : xattrs) {
+        ::lsetxattr(native.constData(), attribute.first.constData(),
+                    attribute.second.constData(), size_t(attribute.second.size()), 0);
+    }
+#elif defined(LISTISTA_XATTR_EXTATTR)
+    for (const auto &attribute : xattrs) {
+        if (!attribute.first.startsWith("user."))
+            continue;
+        const QByteArray bare = attribute.first.mid(5);
+        ::extattr_set_link(native.constData(), EXTATTR_NAMESPACE_USER, bare.constData(),
+                           attribute.second.constData(), size_t(attribute.second.size()));
+    }
+#else
+    Q_UNUSED(native)
+    Q_UNUSED(xattrs)
+#endif
+}
+
+// A copied file can carry a read-only mode, which refuses a user-attribute
+// write from its owner. Add the owner write bit for the write and put the
+// mode back; chmod does not change the modification time the copy restored.
+void applyXattrsRawKeepingMode(const QByteArray &target,
+                               const QVector<QPair<QByteArray, QByteArray>> &xattrs,
+                               mode_t mode)
+{
+    if (xattrs.isEmpty())
+        return;
+    const bool writable = (mode & S_IWUSR) != 0;
+    if (!writable)
+        ::chmod(target.constData(), mode | S_IWUSR);
+    applyXattrsRaw(target, xattrs);
+    if (!writable)
+        ::chmod(target.constData(), mode);
+}
+#endif
+
 void applyMetadata(const QString &path, const FileMetadata &metadata)
 {
     applyXattrs(path, metadata);
@@ -637,6 +749,9 @@ struct CopyJob
 {
     DirectorySyncBatch dirSync;
     QHash<SourceInode, QString> hardLinks;
+    // First destination of a source file seen below a byte-only folder name;
+    // kept as bytes because that target has no QString form.
+    QHash<SourceInode, QByteArray> rawHardLinks;
 };
 
 #if defined(Q_OS_WIN)
@@ -1013,10 +1128,23 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     const bool linkable = job && regularFileKnown && sourceInodeOf(in, &identity, &sourceTimes);
     if (linkable) {
         const QString first = job->hardLinks.value(identity);
-        if (!first.isEmpty()) {
+        const QByteArray firstRaw
+            = first.isEmpty() ? job->rawHardLinks.value(identity) : QByteArray();
+        if (!first.isEmpty() || !firstRaw.isEmpty()) {
             const QString stagedLink = AtomicFile::stagingPath(target, QStringLiteral("link"));
             QFile::remove(stagedLink);
-            if (makeHardLink(first, stagedLink)) {
+            bool linked = false;
+#if defined(Q_OS_UNIX)
+            // A first copy below a raw-named folder has no QString path; its
+            // bytes are linked to a staged sibling of this ordinary target.
+            if (!firstRaw.isEmpty())
+                linked = ::link(firstRaw.constData(), QFile::encodeName(stagedLink).constData()) == 0;
+            else
+                linked = makeHardLink(first, stagedLink);
+#else
+            linked = makeHardLink(first, stagedLink);
+#endif
+            if (linked) {
                 TimedPhase phase(timing ? &timing->publishNs : nullptr);
                 if (!AtomicFile::publish(stagedLink, target, error, true, job == nullptr)) {
                     QFile::remove(stagedLink);
@@ -1518,7 +1646,7 @@ bool copiesIntoSource(const QString &source, const QString &targetDir)
 // and times the way an ordinary folder copy does.
 FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targetIn,
                                 const QString &displayLeaf, QString *error,
-                                const FileOps::Progress &progress)
+                                const FileOps::Progress &progress, CopyJob *job)
 {
     waitIfPaused(progress);
     if (cancelledNow(progress))
@@ -1583,8 +1711,48 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
                 replace = true;
             }
         }
+        // A source file with more than one name is copied once; its other
+        // names become hard links to the first destination, the same way the
+        // ordinary copy keeps them. The first name can be an ordinary path or
+        // a byte-only one from another folder of the same job.
+        SourceInode identity;
+        const bool linkable = job && S_ISREG(info.st_mode) && info.st_nlink >= 2;
+        if (linkable) {
+            identity.device = quint64(info.st_dev);
+            identity.inode = quint64(info.st_ino);
+            QByteArray first = job->rawHardLinks.value(identity);
+            if (first.isEmpty()) {
+                const QString ordinary = job->hardLinks.value(identity);
+                if (!ordinary.isEmpty())
+                    first = QFile::encodeName(ordinary);
+            }
+            if (!first.isEmpty()) {
+                const QByteArray staged = RawName::detail::stagedPath(target);
+                ::unlink(staged.constData());
+                if (::link(first.constData(), staged.constData()) == 0
+                    && ::rename(staged.constData(), target.constData()) == 0) {
+                    RawName::detail::syncParent(target);
+                    if (progress.step)
+                        progress.step(qint64(info.st_size));
+                    if (progress.itemDone)
+                        progress.itemDone();
+                    job->rawHardLinks.insert(identity, target);
+                    return FileOps::CopyOk;
+                }
+                ::unlink(staged.constData());
+            }
+        }
+
         if (!RawName::copyEntry(source, target, progress, error, nullptr, replace))
             return cancelledNow(progress) ? FileOps::CopyAborted : FileOps::CopyFailed;
+        if (S_ISREG(info.st_mode)) {
+            // The extended attributes are read and written by the exact bytes
+            // of the source and the destination; losing them here was silent.
+            const QVector<QPair<QByteArray, QByteArray>> xattrs = readUserXattrsRaw(source);
+            applyXattrsRawKeepingMode(target, xattrs, mode_t(info.st_mode & 07777));
+            if (linkable)
+                job->rawHardLinks.insert(identity, target);
+        }
         return FileOps::CopyOk;
     }
 
@@ -1611,7 +1779,10 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
             created = false;
         }
     }
-    if (created && ::mkdir(target.constData(), mode_t(info.st_mode & 07777)) != 0) {
+    // Created with the owner write bit so the children can be written even
+    // when the source folder is read-only; the source mode goes on at the end.
+    if (created
+        && ::mkdir(target.constData(), mode_t((info.st_mode & 07777) | S_IWUSR)) != 0) {
         if (error)
             *error = QObject::tr("Could not create %1").arg(displayLeaf);
         return FileOps::CopyFailed;
@@ -1637,7 +1808,7 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
         const QByteArray leaf = RawWalk::detail::leafOf(child.rawFullPath, source);
         const FileOps::CopyStatus status
             = copyRawTree(child.rawFullPath, RawName::path(target, leaf), child.name, error,
-                          progress);
+                          progress, job);
         if (status == FileOps::CopyFailed) {
             aggregate = FileOps::CopyFailed;
             break;
@@ -1656,6 +1827,8 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
     // folder is merged into and keeps its own. The parent is synced so the new
     // names are durable, like every other published name of a copy job.
     if (created && aggregate == FileOps::CopyOk) {
+        // Attributes first, while the owner write bit is still there.
+        applyXattrsRaw(target, readUserXattrsRaw(source));
         ::chmod(target.constData(), mode_t(info.st_mode & 07777));
         struct timespec times[2];
 #if defined(Q_OS_MACOS)
@@ -1809,7 +1982,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
                 const QByteArray targetRaw
                     = RawName::path(QFile::encodeName(destination), child.rawName);
                 const FileOps::CopyStatus status
-                    = copyRawTree(child.rawFullPath, targetRaw, child.name, error, progress);
+                    = copyRawTree(child.rawFullPath, targetRaw, child.name, error, progress, job);
                 if (status == FileOps::CopyFailed) {
                     aggregate = FileOps::CopyFailed;
                     break;

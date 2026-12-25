@@ -2143,10 +2143,9 @@ files, a nested raw-named file and a raw-named folder, then copy, compare
 snapshots, delete, and move across filesystems (`/dev/shm`). Linux runs them for
 real; macOS skips the on-disk raw cases (`EILSEQ`), Windows uses Qt's listing.
 
-Open follow-ups in the same corner: extended attributes and hard links are not
-carried for files below a byte-only folder name (the top-level raw copy has the
-same limit), and `RecentFiles` still lists folders with Qt's reader, so a
-raw-named file is missing from recent-file results.
+The raw subtree copy now also keeps extended attributes and hard-link identity
+for files below a byte-only folder name, and `RecentFiles` reads folders with
+the same raw reader; both are described below.
 
 ### No rescan storm while a task writes into the shown folder
 
@@ -2190,3 +2189,37 @@ A stopped or stale scan emits nothing. Tests:
 listing, and `TestListingEdge::staleScanTokenStopsBeforeListing` checks a scan
 with an old token emits no `scanned`, `failed` or `provisional` signal while
 the current token lists normally. The mid-listing stop was not timed here.
+
+### Raw-name corner closed: attributes, hard links, recent files
+
+Two gaps were still recorded as open after the first raw-name pass:
+
+- `copyRawTree` copied a file below a byte-only folder name through
+  `RawName::copyEntry`, which carries bytes, mode and times but not extended
+  attributes and not hard-link identity. `CopyJob` now keeps a byte-path map of
+  the first destination of each multiply-named source file, beside the ordinary
+  path map, so a second name under a raw folder becomes a hard link to the
+  first, and a name under a raw folder and one outside it still reach one file.
+  User extended attributes are read and written with the exact path bytes
+  (`readUserXattrsRaw`, `applyXattrsRaw`); a copied read-only file gets the
+  owner write bit for the write and gets its mode back afterwards. A created
+  raw-named folder is made writable while its children are copied, receives its
+  attributes, then takes its source mode and times. The test
+  `TestFileOps::copyUnderRawNamedFolderKeepsXattrsAndHardLinks` copies a
+  raw-named folder holding a read-only hard-linked pair with a user attribute
+  and checks contents, inode identity, mode and attributes on the copy. It
+  skips on platforms without user attributes or hard links through the same
+  checks the older attribute and hard-link tests use.
+
+- `RecentFiles::scan` listed folders with `QDir::entryInfoList`, whose reader
+  drops a name that is not valid UTF-8, so such a file never reached the list.
+  It now reads each folder with `RawWalk::readFolderBytes` and carries exact
+  bytes beside the display path in `RecentFiles::Entry::rawPath`. The list shows
+  the escaped display name and folder, and "Open" and "Show in folder" use the
+  exact bytes (`RawName::fileUrl`, nearest representable ancestor plus display
+  name) so the action reaches the real file. The test
+  `TestRecentFiles::resolvesNamesThatAreNotUtf8` covers a raw-named file and an
+  ordinary file inside a raw-named folder, checks the bytes on disk, the
+  escaped display form, the size and that an ordinary file keeps an empty
+  `rawPath`. The dialog actions are wired through the same entry data but are
+  not driven by an offscreen window test.

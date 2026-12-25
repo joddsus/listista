@@ -151,6 +151,7 @@ private slots:
     void restoreNeverOverwritesAnExistingName();
     void copyReportsTheDigestItVerified();
     void copyOpenAndTrashRoundTrip();
+    void rawFolderUrlCarriesTheExactBytes();
     void unsupportedSaysWhatIsWrong();
     void plainNameIsOneLeafAndNothingElse();
     void clipboardPayloadRoundTripsEveryByte();
@@ -745,6 +746,34 @@ void TestRawName::copyOpenAndTrashRoundTrip()
     QVERIFY(record.contains("%FF"));
 
     ::unlink(source.constData());
+#endif
+}
+
+void TestRawName::rawFolderUrlCarriesTheExactBytes()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    const QByteArray name = QByteArrayLiteral("folder-\xff");
+    const QByteArray path = join(folder.path(), name);
+    QVERIFY(::mkdir(path.constData(), 0755) == 0);
+    QVERIFY(RawName::exists(path));
+    struct stat st;
+    QVERIFY(::stat(path.constData(), &st) == 0);
+    QVERIFY(S_ISDIR(st.st_mode));
+
+    const QUrl url = RawName::fileUrl(path);
+    QVERIFY(url.isValid());
+    const QByteArray encoded = url.toEncoded();
+    const QByteArray decoded = percentDecode(encoded.mid(encoded.indexOf("file://") + 7));
+    QCOMPARE(decoded, path);
+    QVERIFY(::access(decoded.constData(), F_OK) == 0);
+
+    ::rmdir(path.constData());
 #endif
 }
 

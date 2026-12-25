@@ -2211,6 +2211,14 @@ Two gaps were still recorded as open after the first raw-name pass:
   skips on platforms without user attributes or hard links through the same
   checks the older attribute and hard-link tests use.
 
+- The older `TestFileOps::copyKeepsUserExtendedAttributes` never ran on Linux:
+  the test helper passed a bare `listista.test` name to `setxattr`, which Linux
+  rejects because user attributes need the `user.` prefix, and the test then
+  skipped itself with "this filesystem does not store user extended
+  attributes". The helper now adds the prefix on Linux (FreeBSD still takes the
+  bare name), so the case runs for real and passes, along with the new raw-name
+  attribute checks; the full suite on Linux reports no skipped test.
+
 - `RecentFiles::scan` listed folders with `QDir::entryInfoList`, whose reader
   drops a name that is not valid UTF-8, so such a file never reached the list.
   It now reads each folder with `RawWalk::readFolderBytes` and carries exact

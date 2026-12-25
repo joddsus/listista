@@ -147,10 +147,24 @@ private:
 // The platform's own user-attribute calls. The test asks the filesystem
 // directly, so it checks what the copy really left behind instead of trusting
 // the same helpers FileOps uses.
+// Linux names every user attribute with the "user." prefix; FreeBSD takes the
+// bare name in its user namespace. The test spells the bare name, so Linux adds
+// the prefix here. Without it setxattr rejected the name and the attribute case
+// skipped itself on Linux instead of testing anything.
+QByteArray linuxAttributeName(const QByteArray &name)
+{
+#if defined(__linux__)
+    return name.startsWith("user.") ? name : QByteArray("user.") + name;
+#else
+    return name;
+#endif
+}
+
 bool setUserAttribute(const QString &path, const QByteArray &name, const QByteArray &value)
 {
 #if defined(__linux__)
-    return ::setxattr(QFile::encodeName(path).constData(), name.constData(),
+    const QByteArray key = linuxAttributeName(name);
+    return ::setxattr(QFile::encodeName(path).constData(), key.constData(),
                       value.constData(), size_t(value.size()), 0)
         == 0;
 #else
@@ -164,7 +178,8 @@ QByteArray userAttribute(const QString &path, const QByteArray &name)
 {
     char buffer[256];
 #if defined(__linux__)
-    const ssize_t size = ::getxattr(QFile::encodeName(path).constData(), name.constData(),
+    const QByteArray key = linuxAttributeName(name);
+    const ssize_t size = ::getxattr(QFile::encodeName(path).constData(), key.constData(),
                                     buffer, sizeof buffer);
 #else
     const ssize_t size = ::extattr_get_file(QFile::encodeName(path).constData(),
@@ -178,7 +193,8 @@ QByteArray userAttribute(const QString &path, const QByteArray &name)
 bool setUserAttributeAt(const QByteArray &path, const QByteArray &name, const QByteArray &value)
 {
 #if defined(__linux__)
-    return ::lsetxattr(path.constData(), name.constData(), value.constData(),
+    const QByteArray key = linuxAttributeName(name);
+    return ::lsetxattr(path.constData(), key.constData(), value.constData(),
                        size_t(value.size()), 0)
         == 0;
 #else
@@ -192,7 +208,8 @@ QByteArray userAttributeAt(const QByteArray &path, const QByteArray &name)
 {
     char buffer[256];
 #if defined(__linux__)
-    const ssize_t size = ::lgetxattr(path.constData(), name.constData(), buffer, sizeof buffer);
+    const QByteArray key = linuxAttributeName(name);
+    const ssize_t size = ::lgetxattr(path.constData(), key.constData(), buffer, sizeof buffer);
 #else
     const ssize_t size = ::extattr_get_file(path.constData(), EXTATTR_NAMESPACE_USER,
                                             name.constData(), buffer, sizeof buffer);

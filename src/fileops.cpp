@@ -3,6 +3,7 @@
 #include "atomicfile.h"
 #include "pathsafety.h"
 #include "rawname.h"
+#include "rawwalk.h"
 #include "transferplan.h"
 #include "treesnapshot.h"
 #include "vfs.h"
@@ -163,20 +164,23 @@ bool entryExists(const QString &path)
 }
 
 // Bytes that a copy is about to move, so the progress bar can start out honest
-// instead of creeping up on its own.
+// instead of creeping up on its own. The raw walker counts a child whose name
+// has no QString form too, so the total is not lower than what the copy moves.
 qint64 treeBytes(const QString &path)
 {
-    const QFileInfo info(path);
-    if (info.isSymLink() || !info.isDir())
-        return info.isDir() ? 0 : info.size();
+    const RawWalk::Stat root = RawWalk::statPath(QFile::encodeName(path));
+    if (!root.ok || root.isSymLink || !root.isDir)
+        return root.isDir ? 0 : root.size;
 
     qint64 total = 0;
-    QDirIterator it(path, QDir::Files | QDir::Hidden | QDir::System,
-                    QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        it.next();
-        total += it.fileInfo().size();
-    }
+    RawWalk::Options options;
+    options.includeHidden = true;
+    options.wantMetadata = true;
+    RawWalk::walk(path, options, [&total](const RawWalk::Item &item) {
+        if (item.isFile)
+            total += item.size;
+        return true;
+    });
     return total;
 }
 
@@ -1353,10 +1357,75 @@ QString uniqueTargetAvoiding(const QString &targetDir, const QString &name,
                              const QSet<QString> &taken);
 QString uniqueTarget(const QString &targetDir, const QString &name);
 
+#if defined(Q_OS_UNIX)
+// Removes one entry by its exact bytes. A folder is read with the shared raw
+// reader, so a child whose name is not valid UTF-8 is removed too instead of
+// hiding from QDir and leaving the folder behind with a failed rmdir. A link
+// is removed as a link; the folder it names is left alone.
+bool removeTreeRaw(const QByteArray &path, QString *error, const FileOps::Progress &progress)
+{
+    waitIfPaused(progress);
+    if (cancelledNow(progress))
+        return false;
+
+    const QString name = RawName::detail::leafDisplay(path);
+    struct stat info;
+    if (::lstat(path.constData(), &info) != 0) {
+        if (error)
+            *error = QObject::tr("Could not delete %1").arg(name);
+        return false;
+    }
+
+    if (!S_ISDIR(info.st_mode)) {
+        if (::unlink(path.constData()) != 0) {
+            if (error)
+                *error = QObject::tr("Could not delete %1").arg(name);
+            return false;
+        }
+        if (progress.step)
+            progress.step(S_ISREG(info.st_mode) ? qint64(info.st_size) : 0);
+        if (progress.itemDone)
+            progress.itemDone();
+        return true;
+    }
+
+    if (progress.current)
+        progress.current(name);
+
+    QVector<RawWalk::Item> children;
+    if (!RawWalk::readFolderBytes(path, true, false, &children)) {
+        if (error)
+            *error = QObject::tr("Could not delete the folder %1").arg(name);
+        return false;
+    }
+    // Same stable name order the Qt listing gave: a folder that stops half
+    // way removes the same children on every platform.
+    std::sort(children.begin(), children.end(),
+              [](const RawWalk::Item &a, const RawWalk::Item &b) {
+                  return QString::compare(a.name, b.name, Qt::CaseSensitive) < 0;
+              });
+    for (const RawWalk::Item &child : children) {
+        if (!removeTreeRaw(RawName::path(path, RawWalk::detail::leafOf(child.rawFullPath, path)),
+                           error, progress))
+            return false;
+    }
+
+    if (::rmdir(path.constData()) != 0) {
+        if (error)
+            *error = QObject::tr("Could not delete the folder %1").arg(name);
+        return false;
+    }
+    return true;
+}
+#endif
+
 // Removing an entry never walks into a symlink: the link is the thing the
 // user selected, not the folder it names.
 bool removeTreeLocal(const QString &path, QString *error, const FileOps::Progress &progress)
 {
+#if defined(Q_OS_UNIX)
+    return removeTreeRaw(QFile::encodeName(path), error, progress);
+#else
     waitIfPaused(progress);
     if (cancelledNow(progress))
         return false;
@@ -1392,6 +1461,7 @@ bool removeTreeLocal(const QString &path, QString *error, const FileOps::Progres
         return false;
     }
     return true;
+#endif
 }
 
 // A canonical path, even when the entry itself does not exist yet: resolve
@@ -1439,6 +1509,123 @@ bool copiesIntoSource(const QString &source, const QString &targetDir)
     return pathIsInside(canonicalLocalPath(source), canonicalLocalPath(targetDir),
                         localPathCase());
 }
+
+#if defined(Q_OS_UNIX)
+// Copies one entry that sits below a name with no QString form. The ordinary
+// copy cannot spell that path, so this walks the subtree by its exact bytes
+// with the shared raw reader. Files and links use the byte-exact copy that
+// stages, checks and publishes under the real name; a folder keeps its mode
+// and times the way an ordinary folder copy does.
+FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &target,
+                                const QString &displayLeaf, QString *error,
+                                const FileOps::Progress &progress)
+{
+    waitIfPaused(progress);
+    if (cancelledNow(progress))
+        return FileOps::CopyAborted;
+
+    struct stat info;
+    if (::lstat(source.constData(), &info) != 0) {
+        if (error)
+            *error = QObject::tr("Could not copy %1: it is not there").arg(displayLeaf);
+        return FileOps::CopyFailed;
+    }
+    if (progress.current)
+        progress.current(displayLeaf);
+
+    if (!S_ISDIR(info.st_mode)) {
+        if (!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode)) {
+            if (error)
+                *error = QObject::tr("Could not copy %1: it is not a regular file")
+                             .arg(displayLeaf);
+            return FileOps::CopyFailed;
+        }
+        // An existing file or link is replaced only by a complete copy; a
+        // folder is not something a file copy may remove.
+        struct stat existing;
+        bool replace = false;
+        if (::lstat(target.constData(), &existing) == 0) {
+            if (S_ISDIR(existing.st_mode)) {
+                if (error)
+                    *error = QObject::tr("Could not overwrite %1").arg(displayLeaf);
+                return FileOps::CopyFailed;
+            }
+            replace = true;
+        }
+        if (!RawName::copyEntry(source, target, progress, error, nullptr, replace))
+            return cancelledNow(progress) ? FileOps::CopyAborted : FileOps::CopyFailed;
+        return FileOps::CopyOk;
+    }
+
+    struct stat existing;
+    bool created = true;
+    if (::lstat(target.constData(), &existing) == 0) {
+        if (!S_ISDIR(existing.st_mode)) {
+            if (error)
+                *error = QObject::tr("Could not overwrite %1").arg(displayLeaf);
+            return FileOps::CopyFailed;
+        }
+        created = false;
+    } else if (::mkdir(target.constData(), mode_t(info.st_mode & 07777)) != 0) {
+        if (error)
+            *error = QObject::tr("Could not create %1").arg(displayLeaf);
+        return FileOps::CopyFailed;
+    }
+
+    QVector<RawWalk::Item> children;
+    if (!RawWalk::readFolderBytes(source, true, true, &children)) {
+        if (created)
+            ::rmdir(target.constData());
+        if (error)
+            *error = QObject::tr("Could not read the folder %1").arg(displayLeaf);
+        return FileOps::CopyFailed;
+    }
+    std::sort(children.begin(), children.end(),
+              [](const RawWalk::Item &a, const RawWalk::Item &b) {
+                  return QString::compare(a.name, b.name, Qt::CaseSensitive) < 0;
+              });
+
+    FileOps::CopyStatus aggregate = FileOps::CopyOk;
+    for (const RawWalk::Item &child : children) {
+        if (cancelledNow(progress))
+            return FileOps::CopyAborted;
+        const QByteArray leaf = RawWalk::detail::leafOf(child.rawFullPath, source);
+        const FileOps::CopyStatus status
+            = copyRawTree(child.rawFullPath, RawName::path(target, leaf), child.name, error,
+                          progress);
+        if (status == FileOps::CopyFailed) {
+            aggregate = FileOps::CopyFailed;
+            break;
+        }
+        if (status == FileOps::CopyAborted) {
+            aggregate = FileOps::CopyAborted;
+            break;
+        }
+        if (status == FileOps::CopySkipped && aggregate == FileOps::CopyOk)
+            aggregate = FileOps::CopySkipped;
+    }
+    if (cancelledNow(progress))
+        return FileOps::CopyAborted;
+
+    // A folder this copy created takes over the source's metadata; an existing
+    // folder is merged into and keeps its own. The parent is synced so the new
+    // names are durable, like every other published name of a copy job.
+    if (created && aggregate == FileOps::CopyOk) {
+        ::chmod(target.constData(), mode_t(info.st_mode & 07777));
+        struct timespec times[2];
+#if defined(Q_OS_MACOS)
+        times[0] = info.st_atimespec;
+        times[1] = info.st_mtimespec;
+#else
+        times[0] = info.st_atim;
+        times[1] = info.st_mtim;
+#endif
+        ::utimensat(AT_FDCWD, target.constData(), times, 0);
+        RawName::detail::syncParent(target);
+    }
+    return aggregate;
+}
+#endif
 
 FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &target, QString *error,
                                         const FileOps::Progress &progress, bool conflictResolved,
@@ -1543,19 +1730,18 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
             progress.current(info.fileName());
 
         FileOps::CopyStatus aggregate = FileOps::CopyOk;
-        QFileInfoList children;
+        QVector<RawWalk::Item> children;
+        bool listed = false;
         {
             TimedPhase phase(progress.timing ? &progress.timing->listNs : nullptr);
-            children = QDir(source).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot
-                                                      | QDir::Hidden | QDir::System,
-                                                  QDir::Name);
+            listed = RawWalk::readFolder(source, true, false, &children);
         }
-        // A folder this process cannot list returns no entries, which is the
-        // same answer as an empty folder. Reporting it as copied would tell
-        // the user a folder arrived when not one file inside it was even
-        // listed: a silent empty copy. The folder this job created is removed
-        // again, so a refused folder leaves nothing behind.
-        if (children.isEmpty() && !QDir(source).isReadable()) {
+        // A folder this process cannot list must not look like an empty one:
+        // reporting it as copied would tell the user a folder arrived when not
+        // one file inside it was even listed, a silent empty copy. The folder
+        // this job created is removed again, so a refused folder leaves
+        // nothing behind.
+        if (!listed) {
             if (created)
                 QDir().rmdir(destination);
             if (error)
@@ -1563,21 +1749,49 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
                              .arg(QFileInfo(source).fileName());
             return FileOps::CopyFailed;
         }
-        for (const QFileInfo &child : children) {
+        // The same stable name order the Qt listing gave every platform.
+        std::sort(children.begin(), children.end(),
+                  [](const RawWalk::Item &a, const RawWalk::Item &b) {
+                      return QString::compare(a.name, b.name, Qt::CaseSensitive) < 0;
+                  });
+        for (const RawWalk::Item &child : children) {
             if (cancelledNow(progress))
                 return FileOps::CopyAborted;
-            const QString childPath = QDir(destination).filePath(child.fileName());
+#if defined(Q_OS_UNIX)
+            // A child whose own name has no QString form cannot be addressed by
+            // the ordinary path code; copy its whole subtree by its bytes.
+            if (!child.rawName.isEmpty()) {
+                const QByteArray targetRaw
+                    = RawName::path(QFile::encodeName(destination), child.rawName);
+                const FileOps::CopyStatus status
+                    = copyRawTree(child.rawFullPath, targetRaw, child.name, error, progress);
+                if (status == FileOps::CopyFailed) {
+                    aggregate = FileOps::CopyFailed;
+                    break;
+                }
+                if (status == FileOps::CopyAborted) {
+                    aggregate = FileOps::CopyAborted;
+                    break;
+                }
+                if (status == FileOps::CopySkipped && aggregate == FileOps::CopyOk)
+                    aggregate = FileOps::CopySkipped;
+                continue;
+            }
+#endif
+            const QString childSource = QDir(source).filePath(child.name);
+            const QString childPath = QDir(destination).filePath(child.name);
+            const QFileInfo childInfo(childSource);
             // A child folder's canonical path is the parent's plus its name,
             // because it is a real directory (a link is never descended into).
             // A folder this copy created cannot hold an existing link either.
-            const bool childIsFolder = child.isDir() && !child.isSymLink();
+            const bool childIsFolder = child.isDir && !child.isSymLink;
             const FileOps::CopyStatus status = copyRecursivelyImpl(
-                child.absoluteFilePath(), childPath, error, progress, false, job,
-                childIsFolder ? sourcePath + QLatin1Char('/') + child.fileName() : QString(),
-                childIsFolder ? (created ? targetPath + QLatin1Char('/') + child.fileName()
+                childSource, childPath, error, progress, false, job,
+                childIsFolder ? sourcePath + QLatin1Char('/') + child.name : QString(),
+                childIsFolder ? (created ? targetPath + QLatin1Char('/') + child.name
                                          : canonicalLocalPath(childPath))
                               : QString(),
-                &child, created ? 0 : -1);
+                &childInfo, created ? 0 : -1);
             if (status == FileOps::CopyFailed) {
                 aggregate = FileOps::CopyFailed;
                 break;

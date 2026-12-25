@@ -4,7 +4,13 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include "rawname.h"
 #include "treesnapshot.h"
+
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -29,6 +35,7 @@ private slots:
     void missingSymlinkIsDetected();
     void extraItemsAreAllowedForAMerge();
     void fingerprintChangesWithContent();
+    void rawNamedChildIsInTheSnapshot();
 };
 
 void TestTreeSnapshot::completeTreeIsEqual()
@@ -148,6 +155,54 @@ void TestTreeSnapshot::fingerprintChangesWithContent()
     QVERIFY(!first.isEmpty());
     write(path, "two");
     QVERIFY(TreeSnapshot::fingerprint(path) != first);
+}
+
+// A child whose name is not valid UTF-8 must be part of the snapshot. Before,
+// the snapshot missed it, so a move that left it behind passed verification.
+void TestTreeSnapshot::rawNamedChildIsInTheSnapshot()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString source = tmp.path() + QStringLiteral("/source");
+    const QString copy = tmp.path() + QStringLiteral("/copy");
+    QVERIFY(QDir().mkpath(source + QStringLiteral("/sub")));
+    QVERIFY(QDir().mkpath(copy + QStringLiteral("/sub")));
+    write(source + QStringLiteral("/plain.txt"), "plain");
+    write(copy + QStringLiteral("/plain.txt"), "plain");
+
+    const QByteArray rawPath
+        = QFile::encodeName(source) + QByteArrayLiteral("/sub/raw-\xff.txt");
+    const int descriptor = ::open(rawPath.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (descriptor < 0)
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    QCOMPARE(::write(descriptor, "raw", 3), ssize_t(3));
+    ::close(descriptor);
+
+    const TreeSnapshot::Tree expected = TreeSnapshot::capture(source);
+    QVERIFY2(expected.complete, qPrintable(expected.error));
+    bool sawRaw = false;
+    for (const TreeSnapshot::Item &item : expected.items) {
+        if (item.relative != QStringLiteral("sub/raw-\\xFF.txt"))
+            continue;
+        sawRaw = true;
+        QVERIFY(item.kind == TreeSnapshot::Kind::File);
+        QCOMPARE(item.size, qint64(3));
+        QVERIFY(!item.digest.isEmpty());
+    }
+    QVERIFY2(sawRaw, "the snapshot dropped a child whose name is not valid UTF-8");
+
+    const TreeSnapshot::Tree actual = TreeSnapshot::capture(copy);
+    QVERIFY(actual.complete);
+    const QStringList missing = TreeSnapshot::missing(expected, actual);
+    QVERIFY2(!missing.isEmpty(), "a copy without the raw-named child must not verify");
+    QVERIFY(missing.first().contains(QStringLiteral("raw-\\xFF.txt")));
+
+    QVERIFY(RawName::removeTree(QFile::encodeName(source), nullptr));
+    QVERIFY(RawName::removeTree(QFile::encodeName(copy), nullptr));
+#endif
 }
 
 QTEST_MAIN(TestTreeSnapshot)

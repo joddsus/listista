@@ -24,8 +24,13 @@
 #endif
 
 #include "fileops.h"
+#include "rawname.h"
 #include "testplatform.h"
 #include "treesnapshot.h"
+
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#endif
 
 class TestFileOps : public QObject
 {
@@ -110,6 +115,7 @@ private slots:
     void trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved();
     void backslashNameCopiesAndRenamesOnUnix();
     void unixAwkwardNamesCopyAndRename();
+    void copyMoveAndDeleteKeepChildrenWithNonUtf8Names();
 };
 
 namespace {
@@ -3066,6 +3072,122 @@ void TestFileOps::trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved()
     QVERIFY(QDir(stored).removeRecursively());
 #else
     QSKIP("The removal this case is about is refused by Unix folder permissions");
+#endif
+}
+
+#if defined(Q_OS_UNIX)
+// Writes one file whose path is given as exact bytes.
+static bool createRawFile(const QByteArray &path, const QByteArray &data)
+{
+    const int descriptor = ::open(path.constData(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (descriptor < 0)
+        return false;
+    const ssize_t written = ::write(descriptor, data.constData(), size_t(data.size()));
+    ::close(descriptor);
+    return written == ssize_t(data.size());
+}
+
+static QByteArray readRawFile(const QByteArray &path)
+{
+    const int descriptor = ::open(path.constData(), O_RDONLY);
+    if (descriptor < 0)
+        return QByteArray();
+    QByteArray out;
+    char buffer[4096];
+    for (;;) {
+        const ssize_t got = ::read(descriptor, buffer, sizeof buffer);
+        if (got <= 0)
+            break;
+        out.append(buffer, int(got));
+    }
+    ::close(descriptor);
+    return out;
+}
+#endif
+
+// A folder the user copies, moves or deletes can hold children whose names are
+// not valid UTF-8 even when the folder's own name is ordinary. The ordinary
+// path code cannot spell those names, so the copy dropped them silently, the
+// removal failed on the folder and left it behind, and the move verification
+// did not see them at all. Every child must travel with its folder and go with
+// it when the folder is deleted.
+void TestFileOps::copyMoveAndDeleteKeepChildrenWithNonUtf8Names()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Windows has no byte-only file names");
+#else
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    QVERIFY(QDir().mkpath(sourceDir + QStringLiteral("/sub")));
+    writeFile(sourceDir + QStringLiteral("/plain.txt"), QByteArray("plain"));
+
+    const QByteArray root = QFile::encodeName(sourceDir);
+    const QByteArray rawRoot = root + QByteArrayLiteral("/raw-\xfe.txt");
+    const QByteArray rawNested = root + QByteArrayLiteral("/sub/deep-\xff.txt");
+    const QByteArray rawFolder = root + QByteArrayLiteral("/dir-\xfd");
+    const QByteArray rawFolderChild = rawFolder + QByteArrayLiteral("/inside.txt");
+    if (!createRawFile(rawRoot, QByteArray("root-bytes"))
+        || !createRawFile(rawNested, QByteArray("nested-bytes"))) {
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    }
+    QCOMPARE(::mkdir(rawFolder.constData(), 0755), 0);
+    QVERIFY(createRawFile(rawFolderChild, QByteArray("folder-child-bytes")));
+
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(targetDir));
+    QString error;
+    const FileOps::Result copy
+        = FileOps::copyAllResult({sourceDir}, targetDir, false, &error, FileOps::Progress());
+    QVERIFY2(copy.failed.isEmpty(), qPrintable(error));
+
+    const QByteArray copied = QFile::encodeName(targetDir) + "/source";
+    const QByteArray copiedRoot = copied + QByteArrayLiteral("/raw-\xfe.txt");
+    const QByteArray copiedNested = copied + QByteArrayLiteral("/sub/deep-\xff.txt");
+    const QByteArray copiedFolderChild
+        = copied + QByteArrayLiteral("/dir-\xfd/inside.txt");
+    QCOMPARE(readRawFile(copiedRoot), QByteArray("root-bytes"));
+    QCOMPARE(readRawFile(copiedNested), QByteArray("nested-bytes"));
+    QCOMPARE(readRawFile(copiedFolderChild), QByteArray("folder-child-bytes"));
+
+    // The snapshot now includes the raw-named children, so the copy verifies.
+    QVERIFY(TreeSnapshot::missing(TreeSnapshot::capture(sourceDir),
+                                  TreeSnapshot::capture(targetDir + QStringLiteral("/source")))
+                .isEmpty());
+
+    // A folder with raw-named children can be deleted completely.
+    QVERIFY2(FileOps::removePermanently({targetDir + QStringLiteral("/source")}, &error,
+                                        FileOps::Progress()),
+             qPrintable(error));
+    QVERIFY(!QFileInfo::exists(targetDir + QStringLiteral("/source")));
+
+    // The same tree moved across filesystems: copy, verify, then remove the
+    // original. Every raw-named child must survive both halves.
+    QTemporaryDir otherRoot(QStringLiteral("/dev/shm/listista-rawmove-XXXXXX"));
+    const QString elsewhere = otherFilesystemPath(otherRoot, tmp.path());
+    if (!elsewhere.isEmpty()) {
+        const QString moveSource = elsewhere + QStringLiteral("/moved");
+        QVERIFY(QDir().mkpath(moveSource + QStringLiteral("/sub")));
+        const QByteArray moveBytes = QFile::encodeName(moveSource) + "/sub";
+        QVERIFY(createRawFile(moveBytes + QByteArrayLiteral("/raw-\xfa.txt"),
+                              QByteArray("moved-bytes")));
+
+        const QString moveTarget = tmp.path() + QStringLiteral("/moved-dest");
+        QVERIFY(QDir().mkpath(moveTarget));
+        const FileOps::Result moved
+            = FileOps::copyAllResult({moveSource}, moveTarget, true, &error,
+                                     FileOps::Progress());
+        QVERIFY2(moved.failed.isEmpty(), qPrintable(error));
+        QVERIFY2(!QFileInfo::exists(moveSource), "the moved source stayed behind");
+        const QByteArray movedFile
+            = QFile::encodeName(moveTarget + QStringLiteral("/moved/sub"))
+            + QByteArrayLiteral("/raw-\xfa.txt");
+        QCOMPARE(readRawFile(movedFile), QByteArray("moved-bytes"));
+        QVERIFY(RawName::removeTree(QFile::encodeName(moveTarget), nullptr));
+    }
+
+    QVERIFY(RawName::removeTree(root, nullptr));
+    QVERIFY(RawName::removeTree(QFile::encodeName(targetDir), nullptr));
 #endif
 }
 

@@ -2116,3 +2116,34 @@ valid UTF-8 (`open` returns `EILSEQ`), so a real `\xFF` file cannot exist there.
 The macOS job therefore builds every byte path and runs all the ordinary cases,
 and the on-disk raw cases report `QSKIP` with that reason. Linux and FreeBSD run
 them for real; Windows has no such names and its stubs refuse them in words.
+
+### Children with byte-only names inside an ordinary folder (copy, move, delete, verify)
+
+A folder whose own name is ordinary can still hold a child whose name is not
+valid UTF-8. The listing showed such a child, but the ordinary transfer path
+listed children with `QDir::entryInfoList`, which cannot spell that name. A
+recursive copy then skipped the child with no error; deleting the folder failed
+on `rmdir` and left the child behind; and `TreeSnapshot` (used to verify a move
+across filesystems and to undo) did not record the child, so a move that lost
+it still passed verification. This was the last known place where data could be
+dropped without a message.
+
+Now `TreeSnapshot::capture` walks with the shared `RawWalk` reader, so every
+child is hashed by its exact bytes. `removeTreeLocal` reads each folder with the
+same raw reader and removes entries by their exact bytes. The copy path lists
+folder children with `RawWalk::readFolder` and copies a lossy child's whole
+subtree by bytes (`copyRawTree`): files and links through the verified
+`RawName::copyEntry`, folders with their mode and times, and the parent folder
+is synced like any other published name. `treeBytes` counts the same children so
+the progress total is honest.
+
+Tests: `TestTreeSnapshot::rawNamedChildIsInTheSnapshot` and
+`TestFileOps::copyMoveAndDeleteKeepChildrenWithNonUtf8Names` create raw-named
+files, a nested raw-named file and a raw-named folder, then copy, compare
+snapshots, delete, and move across filesystems (`/dev/shm`). Linux runs them for
+real; macOS skips the on-disk raw cases (`EILSEQ`), Windows uses Qt's listing.
+
+Open follow-ups in the same corner: extended attributes and hard links are not
+carried for files below a byte-only folder name (the top-level raw copy has the
+same limit), and `RecentFiles` still lists folders with Qt's reader, so a
+raw-named file is missing from recent-file results.

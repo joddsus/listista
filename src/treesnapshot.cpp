@@ -1,6 +1,7 @@
 #include "treesnapshot.h"
 
 #include "filehash.h"
+#include "rawwalk.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -33,59 +34,23 @@ QString kindName(Kind kind)
     return QStringLiteral("other");
 }
 
-bool captureInto(const QString &path, const QString &relative, QVector<Item> *items,
-                 QString *error)
+// The digest of a file the raw walker found, read through the exact bytes of
+// its path, so a name that is not valid UTF-8 is hashed as the real file.
+QString digestOfEntry(const RawWalk::Item &entry, QString *error)
 {
-    const QFileInfo info(path);
-
-    Item item;
-    item.relative = relative;
-
-    if (info.isSymLink()) {
-        item.kind = Kind::SymLink;
-        item.linkTarget = TreeSnapshot::readLinkTarget(path);
-        items->append(item);
-        return true;
-    }
-
-    if (info.isDir()) {
-        item.kind = Kind::Dir;
-        items->append(item);
-
-        QDir dir(path);
-        if (!dir.isReadable()) {
-            *error = QObject::tr("Could not read the folder %1").arg(path);
-            return false;
-        }
-
-        QFileInfoList children = dir.entryInfoList(
-            QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
-        for (const QFileInfo &child : children) {
-            const QString childRelative
-                = relative.isEmpty() ? child.fileName() : relative + QLatin1Char('/') + child.fileName();
-            if (!captureInto(child.absoluteFilePath(), childRelative, items, error))
-                return false;
-        }
-        return true;
-    }
-
-    if (info.isFile()) {
-        item.kind = Kind::File;
-        item.size = info.size();
-        item.digest = FileHash::hexDigest(path, FileHash::Algorithm::Sha256, nullptr);
-        if (item.digest.isEmpty()) {
-            *error = QObject::tr("Could not read the file %1").arg(path);
-            return false;
-        }
-        items->append(item);
-        return true;
-    }
-
-    // Sockets, pipes and devices have no contents to compare, but their
-    // presence still has to be accounted for.
-    item.kind = Kind::Other;
-    items->append(item);
-    return true;
+#if defined(Q_OS_UNIX)
+    const QByteArray raw = RawName::fileDigest(entry.rawFullPath);
+    if (raw.size() == 32)
+        return QString::fromLatin1(raw.toHex());
+#else
+    const QString digest
+        = FileHash::hexDigest(QFile::decodeName(entry.rawFullPath), FileHash::Algorithm::Sha256,
+                              nullptr);
+    if (!digest.isEmpty())
+        return digest;
+#endif
+    *error = QObject::tr("Could not read the file %1").arg(entry.relativePath);
+    return QString();
 }
 
 QHash<QString, Item> byRelative(const QVector<Item> &items)
@@ -124,12 +89,97 @@ namespace TreeSnapshot {
 Tree capture(const QString &root)
 {
     Tree tree;
+    const QFileInfo info(root);
+
+    if (info.isSymLink()) {
+        Item item;
+        item.kind = Kind::SymLink;
+        item.linkTarget = TreeSnapshot::readLinkTarget(root);
+        tree.items.append(item);
+        tree.complete = true;
+        return tree;
+    }
+
+    if (!info.isDir()) {
+        if (info.isFile()) {
+            Item item;
+            item.kind = Kind::File;
+            item.size = info.size();
+            item.digest = FileHash::hexDigest(root, FileHash::Algorithm::Sha256, nullptr);
+            if (item.digest.isEmpty()) {
+                tree.complete = false;
+                tree.error = QObject::tr("Could not read the file %1").arg(root);
+                return tree;
+            }
+            tree.items.append(item);
+            tree.complete = true;
+            return tree;
+        }
+        // Sockets, pipes and devices have no contents to compare, but their
+        // presence still has to be accounted for.
+        Item item;
+        item.kind = Kind::Other;
+        tree.items.append(item);
+        tree.complete = true;
+        return tree;
+    }
+
+    // The root itself is a real folder.
+    Item rootItem;
+    rootItem.kind = Kind::Dir;
+    tree.items.append(rootItem);
+
+    // The same raw walker the listing uses, so a child whose name is not valid
+    // UTF-8 is part of the snapshot instead of silently missing from it. A move
+    // that left such a child behind would otherwise pass verification.
+    RawWalk::Options options;
+    options.includeHidden = true;
+    options.wantMetadata = true;
+    QStringList unreadable;
     QString error;
-    if (!captureInto(root, QString(), &tree.items, &error)) {
+    bool failed = false;
+    const bool walked = RawWalk::walk(
+        root, options,
+        [&](const RawWalk::Item &entry) {
+            Item item;
+            item.relative = entry.relativePath;
+            if (entry.isSymLink) {
+                item.kind = Kind::SymLink;
+                item.linkTarget = entry.linkTarget;
+            } else if (entry.isDir) {
+                item.kind = Kind::Dir;
+            } else if (entry.isFile) {
+                item.kind = Kind::File;
+                item.size = entry.size;
+                item.digest = digestOfEntry(entry, &error);
+                if (item.digest.isEmpty()) {
+                    failed = true;
+                    return false;
+                }
+            } else {
+                item.kind = Kind::Other;
+            }
+            tree.items.append(item);
+            return true;
+        },
+        &error, &unreadable);
+
+    if (!walked) {
+        tree.complete = false;
+        tree.error = QStringLiteral("Could not read the folder %1").arg(root);
+        return tree;
+    }
+    if (failed) {
         tree.complete = false;
         tree.error = error;
         return tree;
     }
+    if (!unreadable.isEmpty()) {
+        tree.complete = false;
+        tree.error = QObject::tr("Could not read the folder %1").arg(unreadable.first());
+        return tree;
+    }
+
     tree.complete = true;
     std::sort(tree.items.begin(), tree.items.end(), [](const Item &a, const Item &b) {
         return a.relative < b.relative;

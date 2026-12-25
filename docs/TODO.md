@@ -2231,3 +2231,14 @@ Two gaps were still recorded as open after the first raw-name pass:
   escaped display form, the size and that an ordinary file keeps an empty
   `rawPath`. The dialog actions are wired through the same entry data but are
   not driven by an offscreen window test.
+
+### Windows CI moved to MSYS2 UCRT64
+
+MSYS2 removed the Qt6 packages from its deprecated MINGW64 environment on
+2026-12-23 (`qt6-base: Drop mingw64`), so the Windows CI job failed in setup
+with `target not found: mingw-w64-x86_64-qt6-base` before it configured or
+ran a test. The job now uses `msystem: UCRT64` and the
+`mingw-w64-ucrt-x86_64-*` packages for GCC, Qt6 base, libarchive, curl, cmake
+and ninja. The build, tests and packaging passed in that environment on run
+51812689471. Linux and FreeBSD passed in the same run; the macOS job did not
+get a runner in that attempt (it was cancelled with no step started).

@@ -1516,7 +1516,7 @@ bool copiesIntoSource(const QString &source, const QString &targetDir)
 // with the shared raw reader. Files and links use the byte-exact copy that
 // stages, checks and publishes under the real name; a folder keeps its mode
 // and times the way an ordinary folder copy does.
-FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &target,
+FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targetIn,
                                 const QString &displayLeaf, QString *error,
                                 const FileOps::Progress &progress)
 {
@@ -1533,6 +1533,22 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
     if (progress.current)
         progress.current(displayLeaf);
 
+    QByteArray target = targetIn;
+    // The name a kept copy takes beside an existing entry, in the same
+    // "stem (2).ext" spelling the ordinary transfer uses.
+    const auto keepBoth = [&target]() {
+        const QByteArray parent = RawName::detail::parentPath(target);
+        const QByteArray leaf = target.mid(target.lastIndexOf('/') + 1);
+        target = RawName::path(parent, RawName::uniqueName(parent, leaf));
+    };
+    const auto ask = [&](int *action) {
+        if (!progress.conflict) {
+            *action = FileOps::ConflictReplace;
+            return;
+        }
+        *action = progress.conflict(RawName::display(source), RawName::display(target));
+    };
+
     if (!S_ISDIR(info.st_mode)) {
         if (!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode)) {
             if (error)
@@ -1541,7 +1557,9 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
             return FileOps::CopyFailed;
         }
         // An existing file or link is replaced only by a complete copy; a
-        // folder is not something a file copy may remove.
+        // folder is not something a file copy may remove. The same question
+        // the ordinary copy asks comes first, so a raw-named child is not
+        // silently overwritten when the user chose Skip.
         struct stat existing;
         bool replace = false;
         if (::lstat(target.constData(), &existing) == 0) {
@@ -1550,7 +1568,20 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
                     *error = QObject::tr("Could not overwrite %1").arg(displayLeaf);
                 return FileOps::CopyFailed;
             }
-            replace = true;
+            int action = FileOps::ConflictReplace;
+            ask(&action);
+            if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll)
+                return FileOps::CopySkipped;
+            if (action == FileOps::ConflictAbort) {
+                if (progress.requestCancel)
+                    progress.requestCancel();
+                return FileOps::CopyAborted;
+            }
+            if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
+                keepBoth();
+            } else {
+                replace = true;
+            }
         }
         if (!RawName::copyEntry(source, target, progress, error, nullptr, replace))
             return cancelledNow(progress) ? FileOps::CopyAborted : FileOps::CopyFailed;
@@ -1565,8 +1596,22 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
                 *error = QObject::tr("Could not overwrite %1").arg(displayLeaf);
             return FileOps::CopyFailed;
         }
-        created = false;
-    } else if (::mkdir(target.constData(), mode_t(info.st_mode & 07777)) != 0) {
+        int action = FileOps::ConflictReplace;
+        ask(&action);
+        if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll)
+            return FileOps::CopySkipped;
+        if (action == FileOps::ConflictAbort) {
+            if (progress.requestCancel)
+                progress.requestCancel();
+            return FileOps::CopyAborted;
+        }
+        if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
+            keepBoth();
+        } else {
+            created = false;
+        }
+    }
+    if (created && ::mkdir(target.constData(), mode_t(info.st_mode & 07777)) != 0) {
         if (error)
             *error = QObject::tr("Could not create %1").arg(displayLeaf);
         return FileOps::CopyFailed;

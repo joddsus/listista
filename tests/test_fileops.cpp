@@ -3155,6 +3155,27 @@ void TestFileOps::copyMoveAndDeleteKeepChildrenWithNonUtf8Names()
                                   TreeSnapshot::capture(targetDir + QStringLiteral("/source")))
                 .isEmpty());
 
+    // A second copy asks before replacing an existing raw-named child, and
+    // Skip keeps the destination bytes.
+    const int overwrite = ::open(rawRoot.constData(), O_WRONLY | O_TRUNC);
+    QVERIFY(overwrite >= 0);
+    QCOMPARE(::write(overwrite, "new-root", 8), ssize_t(8));
+    ::close(overwrite);
+    bool askedRawChild = false;
+    FileOps::Progress skipRawChild;
+    skipRawChild.conflict = [&askedRawChild](const QString &, const QString &target) {
+        if (target.contains(QStringLiteral("raw-"))) {
+            askedRawChild = true;
+            return int(FileOps::ConflictSkip);
+        }
+        return int(FileOps::ConflictReplace);
+    };
+    const FileOps::Result again
+        = FileOps::copyAllResult({sourceDir}, targetDir, false, &error, skipRawChild);
+    QVERIFY2(again.failed.isEmpty(), qPrintable(error));
+    QVERIFY2(askedRawChild, "copying over a raw-named child never asked the conflict question");
+    QCOMPARE(readRawFile(copiedRoot), QByteArray("root-bytes"));
+
     // A folder with raw-named children can be deleted completely.
     QVERIFY2(FileOps::removePermanently({targetDir + QStringLiteral("/source")}, &error,
                                         FileOps::Progress()),

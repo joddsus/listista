@@ -280,7 +280,7 @@ Status redoDelete(UndoStack::Entry *entry, QString *error, const FileOps::Progre
         if (item.rawName.isEmpty())
             paths.append(item.originalPath);
         else
-            rawEntries.append({item.originalPath, item.rawName});
+            rawEntries.append({item.originalPath, item.rawName, {}});
     }
 
     RecoveryBin::TakeResult taken;

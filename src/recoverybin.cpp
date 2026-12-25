@@ -607,7 +607,6 @@ TakeResult takeRaw(const QVector<RawEntry> &entries, const QString &root,
             // Without the record a restart could not find it again, so try to put
             // it back; if that fails too the bytes are still safe in the bin.
             QString backError;
-            bool ignoredCopy = false;
             if (!RawName::renameEntry(stored, entry.source, &backError))
                 RawName::moveEntry(stored, entry.source, FileOps::Progress(), &backError);
             result.failed.append(entry.display);

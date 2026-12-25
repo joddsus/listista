@@ -2809,7 +2809,7 @@ void MainWindow::registerCommands()
                                   trashNames.append(QString::fromLatin1(storedName));
                               } else {
                                   failures.append(rawError);
-                                  rawFailed.append({Vfs::localPathOf(panel->uri()), entry.rawName});
+                                  rawFailed.append({Vfs::localPathOf(panel->uri()), entry.rawName, {}});
                               }
                           }
                           // Undo of a trash is a restore from those records, and
@@ -6172,7 +6172,7 @@ int MainWindow::resolveConflict(const QString &source, const QString &target, in
     QAbstractButton *replaceAllBtn = box.addButton(tr("Replace All"), QMessageBox::AcceptRole);
     QAbstractButton *skipAllBtn = box.addButton(tr("Skip All"), QMessageBox::RejectRole);
     QAbstractButton *keepBothAllBtn = box.addButton(tr("Keep both All"), QMessageBox::AcceptRole);
-    QAbstractButton *abortBtn = box.addButton(tr("Abort"), QMessageBox::DestructiveRole);
+    box.addButton(tr("Abort"), QMessageBox::DestructiveRole);
     box.setDefaultButton(qobject_cast<QPushButton *>(skipBtn));
     box.exec();
     QAbstractButton *clicked = box.clickedButton();

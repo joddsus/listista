@@ -32,8 +32,8 @@ struct SearchTask::State
 SearchTask::SearchTask(const QString &root, const SearchScan::Query &query, bool vfs,
                        QObject *parent)
     : QObject(parent)
-    , m_root(root)
     , m_state(std::make_shared<State>())
+    , m_root(root)
 {
     SearchScan::Callbacks callbacks;
     callbacks.cancelled = [state = m_state]() { return state->cancelled.load(); };

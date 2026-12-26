@@ -1222,9 +1222,11 @@ void MainWindow::viewFiles(bool edit)
         // went wrong.
         // A local file the user cannot write is viewed, not saved: replacing
         // it through a rename would quietly bypass its mode.
-        const bool writable = Vfs::isLocal(uri)
-            ? QFileInfo(Vfs::localPathOf(uri)).isWritable()
-            : needUpload;
+        // A raw name has no lossless QString path, so its writability is
+        // asked of the byte path itself; the lossy path does not exist.
+        const bool writable = rawLocal
+            ? (::access(rawPath.constData(), W_OK) == 0)
+            : Vfs::isLocal(uri) ? QFileInfo(Vfs::localPathOf(uri)).isWritable() : needUpload;
         const bool canSave = edit && writable;
         bool saved = false;
         while (!saved) {

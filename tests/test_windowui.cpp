@@ -23,9 +23,11 @@
 #include <QAbstractButton>
 #include <QCheckBox>
 #include <QDialog>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QLineEdit>
 #include <QSet>
 #include <QTimer>
@@ -33,6 +35,10 @@
 #include <memory>
 
 #include <sys/stat.h>
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -44,6 +50,7 @@
 #include "mainwindow.h"
 #include "millercolumnsview.h"
 #include "panel.h"
+#include "rawname.h"
 #include "vfs.h"
 #include "vfs_local.h"
 
@@ -197,6 +204,46 @@ void inspectPreferencesDialog(PreferencesProbe &probe, bool pressCheckbox,
     }
 }
 
+#if defined(Q_OS_UNIX)
+bool createRawFile(const QByteArray &path, const QByteArray &content)
+{
+    const int fd = ::open(path.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    const bool written = ::write(fd, content.constData(), size_t(content.size())) >= 0;
+    ::close(fd);
+    return written;
+}
+
+QByteArray readRawFile(const QByteArray &path)
+{
+    QByteArray data;
+    const int fd = ::open(path.constData(), O_RDONLY);
+    if (fd < 0)
+        return data;
+    char buffer[64 * 1024];
+    for (;;) {
+        const ssize_t got = ::read(fd, buffer, sizeof buffer);
+        if (got <= 0)
+            break;
+        data.append(buffer, int(got));
+    }
+    ::close(fd);
+    return data;
+}
+#endif
+
+// Catches QDesktopServices::openUrl("file:...") so a test can see the exact
+// URL a raw-named binary is handed to the system, without launching anything.
+class UrlCatcher : public QObject
+{
+    Q_OBJECT
+public:
+    QList<QUrl> urls;
+public slots:
+    void handle(const QUrl &url) { urls.append(url); }
+};
+
 } // namespace
 
 // The window chrome that no other suite drives: the keyboard, the generated
@@ -233,6 +280,8 @@ private slots:
     void crossFilesystemAndUnwritableDrops();
     void readOnlyCopyIsRefusedInTheStatusLine();
     void readOnlyCommandsRefuseInTheStatusLine();
+    void rawNamedTextFileOpensEditsAndSavesInBuiltInEditor();
+    void rawNamedBinaryOpensExternally();
 
 private:
     QTemporaryDir m_config;
@@ -1578,6 +1627,137 @@ void TestWindowUi::readOnlyCommandsRefuseInTheStatusLine()
     QCOMPARE(source->model()->rowCount(), sourceRowsBefore);
     QCOMPARE(dest->model()->rowCount(), destRowsBefore);
     window.close();
+}
+
+void TestWindowUi::rawNamedTextFileOpensEditsAndSavesInBuiltInEditor()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QByteArray rawName = QByteArrayLiteral("note-\xff.txt");
+    const QByteArray rawPath = QFile::encodeName(folder.path()) + '/' + rawName;
+    if (!createRawFile(rawPath, QByteArrayLiteral("hello raw")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
+    window.resize(900, 600);
+    window.show();
+    Panel *source = window.sourcePanel();
+    QTRY_VERIFY_WITH_TIMEOUT(source->model()->rowCount() > 0, 10000);
+    window.setActivePanel(source);
+
+    int row = -1;
+    for (int r = 0; r < source->model()->rowCount(); ++r) {
+        const QVector<Entry> entries = source->model()->entriesForRows({r});
+        if (!entries.isEmpty() && entries.first().rawName == rawName) {
+            row = r;
+            break;
+        }
+    }
+    QVERIFY2(row >= 0, "the raw-named file is missing from the listing");
+    const QModelIndex index = source->model()->index(row, 0);
+    source->view()->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(index);
+    source->view()->setFocus();
+
+    bool sawEditor = false;
+    bool wasEditable = false;
+    bool pressedSave = false;
+    QString openedText;
+    int dialogsSeen = 0;
+    QTimer driver;
+    driver.setInterval(150);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        ++dialogsSeen;
+        if (dialogsSeen > 1) {
+            // A warning box or a reopened editor: close it so the run ends.
+            dialog->reject();
+            return;
+        }
+        auto *editor = dialog->findChild<QPlainTextEdit *>();
+        if (!editor) {
+            dialog->reject();
+            return;
+        }
+        sawEditor = true;
+        wasEditable = !editor->isReadOnly();
+        openedText = editor->toPlainText();
+        if (!wasEditable) {
+            dialog->reject();
+            return;
+        }
+        editor->setPlainText(openedText + QStringLiteral(" edited"));
+        if (auto *buttons = dialog->findChild<QDialogButtonBox *>()) {
+            if (QAbstractButton *save = buttons->button(QDialogButtonBox::Save)) {
+                pressedSave = true;
+                QTest::mouseClick(save, Qt::LeftButton);
+            }
+        }
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.edit"), context));
+    driver.stop();
+    window.close();
+
+    QVERIFY2(sawEditor, "the built-in editor did not open for the raw-named text file");
+    QVERIFY2(wasEditable, "the raw-named text file was opened read-only");
+    QVERIFY2(pressedSave, "the Save button was not offered for the raw-named text file");
+    QCOMPARE(openedText, QStringLiteral("hello raw"));
+    QCOMPARE(readRawFile(rawPath), QByteArrayLiteral("hello raw edited"));
+#endif
+}
+
+void TestWindowUi::rawNamedBinaryOpensExternally()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QByteArray rawName = QByteArrayLiteral("blob-\xff.bin");
+    const QByteArray rawPath = QFile::encodeName(folder.path()) + '/' + rawName;
+    const QByteArray content = QByteArrayLiteral("\x00\x01\x02\xff");
+    if (!createRawFile(rawPath, content))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
+    window.resize(900, 600);
+    window.show();
+    Panel *source = window.sourcePanel();
+    QTRY_VERIFY_WITH_TIMEOUT(source->model()->rowCount() > 0, 10000);
+    window.setActivePanel(source);
+
+    int row = -1;
+    for (int r = 0; r < source->model()->rowCount(); ++r) {
+        const QVector<Entry> entries = source->model()->entriesForRows({r});
+        if (!entries.isEmpty() && entries.first().rawName == rawName) {
+            row = r;
+            break;
+        }
+    }
+    QVERIFY2(row >= 0, "the raw-named binary is missing from the listing");
+    const QModelIndex index = source->model()->index(row, 0);
+    source->view()->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(index);
+    source->view()->setFocus();
+
+    UrlCatcher catcher;
+    QDesktopServices::setUrlHandler(QStringLiteral("file"), &catcher, "handle");
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.view"), context));
+    QDesktopServices::unsetUrlHandler(QStringLiteral("file"));
+    window.close();
+
+    QCOMPARE(catcher.urls.size(), 1);
+    QCOMPARE(catcher.urls.first(), RawName::fileUrl(rawPath));
+    QCOMPARE(readRawFile(rawPath), content);
+#endif
 }
 
 QTEST_MAIN(TestWindowUi)

@@ -273,6 +273,16 @@ target_include_directories(test_sshauth PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_sshauth PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME SshAuth COMMAND test_sshauth -o -,txt -o test_sshauth.log,txt)
 
+# SFTP host-key verification against a local test server (127.0.0.1 only).
+add_executable(test_sftp test_sftp.cpp ../src/vfs_curl.cpp ../src/vfs.cpp
+    ../src/sshauth.cpp ../src/atomicfile.cpp ../src/pathsafety.cpp)
+target_include_directories(test_sftp PRIVATE ${CMAKE_SOURCE_DIR}/src "${CURL_INCLUDE_DIR}")
+target_link_libraries(test_sftp PRIVATE Qt6::Core Qt6::Test "${CURL_LIBRARY}")
+target_compile_definitions(test_sftp PRIVATE
+    TEST_SERVER_SCRIPT="${CMAKE_SOURCE_DIR}/tests/sftp_test_server.py")
+add_test(NAME SftpHostKey COMMAND test_sftp -o -,txt -o test_sftp.log,txt)
+set_tests_properties(SftpHostKey PROPERTIES TIMEOUT 120)
+
 add_executable(test_propertiesbatch test_propertiesbatch.cpp ../src/propertiesbatch.cpp)
 target_include_directories(test_propertiesbatch PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_propertiesbatch PRIVATE Qt6::Core Qt6::Test)

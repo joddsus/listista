@@ -53,6 +53,7 @@ class TestAtomicFile : public QObject
     Q_OBJECT
 private slots:
     void publishReplacesExisting();
+    void publishRefusesTargetThatAppearsBeforeRename();
     void publishKeepsTargetWhenStagedIsMissing();
     void publishRefusesDirectoryTarget();
     void writeReplacesAndKeepsPermissions();
@@ -75,6 +76,26 @@ void TestAtomicFile::publishReplacesExisting()
     QVERIFY(AtomicFile::publish(staged, target, &error));
     QVERIFY(error.isEmpty());
     QCOMPARE(read(target), QByteArray("new"));
+    QVERIFY(!QFileInfo::exists(staged));
+}
+
+void TestAtomicFile::publishRefusesTargetThatAppearsBeforeRename()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString target = tmp.path() + QStringLiteral("/target.txt");
+    const QString staged = AtomicFile::stagingPath(target, QStringLiteral("test"));
+    write(staged, "new");
+
+    // The destination name was free when the copy started. Another program
+    // creates a file there just before the staged copy is published. Without
+    // the user's approval, publish must refuse and leave that file untouched.
+    write(target, "newcomer");
+
+    QString error;
+    QVERIFY(!AtomicFile::publish(staged, target, &error, true, true, false));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(read(target), QByteArray("newcomer"));
     QVERIFY(!QFileInfo::exists(staged));
 }
 

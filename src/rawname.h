@@ -12,6 +12,7 @@
 #include <QUrl>
 
 #include "fileops.h"
+#include "noreplace.h"
 
 #if defined(Q_OS_UNIX)
 #include <dirent.h>
@@ -285,21 +286,25 @@ inline bool rename(const QByteArray &target, const QString &newName, QByteArray 
         parent = "/";
     const QByteArray renamed = parent + '/' + QFile::encodeName(newName);
 
-    struct stat info;
-    if (::lstat(renamed.constData(), &info) == 0) {
+    int renameError = 0;
+    if (!NoReplace::rename(target, renamed, &renameError)) {
+        // A rename onto another name of the same entry is a no-op; a different
+        // entry that holds the name must not be replaced.
+        struct stat info;
         struct stat source;
-        const bool same = ::lstat(target.constData(), &source) == 0
+        const bool same = ::lstat(renamed.constData(), &info) == 0
+            && ::lstat(target.constData(), &source) == 0
             && source.st_dev == info.st_dev && source.st_ino == info.st_ino;
-        if (!same) {
-            if (error)
-                *error = QObject::tr("%1 already exists").arg(newName);
-            return false;
+        if (same) {
+            if (newPath)
+                *newPath = renamed;
+            return true;
         }
-    }
-
-    if (::rename(target.constData(), renamed.constData()) != 0) {
-        if (error)
-            *error = QObject::tr("Could not rename %1").arg(detail::leafDisplay(target));
+        if (error) {
+            *error = (renameError == EEXIST || renameError == ENOTEMPTY)
+                ? QObject::tr("%1 already exists").arg(newName)
+                : QObject::tr("Could not rename %1").arg(detail::leafDisplay(target));
+        }
         return false;
     }
 
@@ -564,19 +569,31 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
     ::utimensat(AT_FDCWD, staged.constData(), times, 0);
 
     // Never replace something that appeared under the destination name while
-    // the copy ran unless the caller chose Replace; the publish below is one
-    // rename, so the old file is swapped out only for complete, checked bytes.
-    struct stat existing;
-    if (!replaceExisting && ::lstat(destination.constData(), &existing) == 0) {
+    // the copy ran unless the caller chose Replace. Without approval the
+    // rename itself is exclusive, so the check and the move are one operation.
+    int renameError = 0;
+    if (replaceExisting) {
+        struct stat existing;
+        const bool targetExists = ::lstat(destination.constData(), &existing) == 0;
+        if (targetExists && S_ISDIR(existing.st_mode)) {
+            ::unlink(staged.constData());
+            if (error)
+                *error = QObject::tr("Could not overwrite %1").arg(leafDisplay(destination));
+            return false;
+        }
+        if (::rename(staged.constData(), destination.constData()) != 0) {
+            ::unlink(staged.constData());
+            if (error)
+                *error = QObject::tr("Could not replace %1").arg(leafDisplay(destination));
+            return false;
+        }
+    } else if (!NoReplace::rename(staged, destination, &renameError)) {
         ::unlink(staged.constData());
-        if (error)
-            *error = QObject::tr("%1 already exists").arg(leafDisplay(destination));
-        return false;
-    }
-    if (::rename(staged.constData(), destination.constData()) != 0) {
-        ::unlink(staged.constData());
-        if (error)
-            *error = QObject::tr("Could not replace %1").arg(leafDisplay(destination));
+        if (error) {
+            *error = (renameError == EEXIST || renameError == ENOTEMPTY)
+                ? QObject::tr("%1 already exists").arg(leafDisplay(destination))
+                : QObject::tr("Could not replace %1").arg(leafDisplay(destination));
+        }
         return false;
     }
 
@@ -827,19 +844,18 @@ inline QByteArray fileDigest(const QByteArray &path)
 // Undo can never replace the file that took the old name.
 inline bool renameEntry(const QByteArray &source, const QByteArray &destination, QString *error)
 {
-    if (detail::existsBytes(destination)) {
-        if (error)
-            *error = QObject::tr("%1 already exists").arg(detail::leafDisplay(destination));
-        return false;
-    }
-    if (::rename(source.constData(), destination.constData()) == 0) {
+    int renameError = 0;
+    if (NoReplace::rename(source, destination, &renameError)) {
         detail::syncParent(destination);
         return true;
     }
     if (error) {
-        *error = QObject::tr("Could not rename %1: %2")
-                     .arg(detail::leafDisplay(source),
-                          QString::fromLocal8Bit(::strerror(errno)));
+        if (renameError == EEXIST || renameError == ENOTEMPTY)
+            *error = QObject::tr("%1 already exists").arg(detail::leafDisplay(destination));
+        else
+            *error = QObject::tr("Could not rename %1: %2")
+                         .arg(detail::leafDisplay(source),
+                              QString::fromLocal8Bit(::strerror(renameError)));
     }
     return false;
 }
@@ -889,28 +905,43 @@ inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString
     }
 
     QByteArray stored;
-    for (int attempt = 0; attempt < 10000 && stored.isEmpty(); ++attempt) {
+    const FileOps::Progress noProgress;
+    int lastError = 0;
+    for (int attempt = 0; attempt < 10000; ++attempt) {
         const QByteArray candidate
             = "listista-" + QByteArray::number(QDateTime::currentMSecsSinceEpoch()) + '-'
             + QByteArray::number(attempt);
-        struct stat existing;
-        if (::lstat(path(files, candidate).constData(), &existing) != 0)
+        const QByteArray candidatePath = path(files, candidate);
+        int renameError = 0;
+        if (NoReplace::rename(source, candidatePath, &renameError)) {
             stored = candidate;
+            break;
+        }
+        if (renameError == EXDEV) {
+            // Another filesystem: the copy is verified and the original is only
+            // removed after that, exactly like a move.
+            if (!moveEntry(source, candidatePath, noProgress, error))
+                return false;
+            stored = candidate;
+            break;
+        }
+        if (renameError != EEXIST) {
+            lastError = renameError;
+            break;
+        }
     }
     if (stored.isEmpty()) {
-        if (error)
-            *error = QObject::tr("Could not find a free name in the trash");
+        if (error) {
+            *error = lastError
+                ? QObject::tr("Could not move %1 to the trash: %2")
+                      .arg(detail::leafDisplay(source),
+                           QString::fromLocal8Bit(::strerror(lastError)))
+                : QObject::tr("Could not find a free name in the trash");
+        }
         return false;
     }
 
     const QByteArray storedPath = path(files, stored);
-    const FileOps::Progress noProgress;
-    if (::rename(source.constData(), storedPath.constData()) != 0) {
-        // Another filesystem: the copy is verified and the original is only
-        // removed after that, exactly like a move.
-        if (!moveEntry(source, storedPath, noProgress, error))
-            return false;
-    }
 
     const QByteArray record = "[Trash Info]\nPath=" + detail::percentEncodedPath(source)
         + "\nDeletionDate="

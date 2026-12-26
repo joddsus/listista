@@ -1,4 +1,5 @@
 #include "recoverybin.h"
+#include "noreplace.h"
 
 #include "rawname.h"
 #include "rawwalk.h"
@@ -56,12 +57,12 @@ bool moveEntry(const QString &source, const QString &target, bool *copied, QStri
                const FileOps::Progress &progress)
 {
     *copied = false;
-    if (::rename(QFile::encodeName(source).constData(), QFile::encodeName(target).constData())
-        == 0) {
+    int renameError = 0;
+    if (NoReplace::rename(QFile::encodeName(source), QFile::encodeName(target), &renameError)) {
         return true;
     }
 
-    const int saved = errno;
+    const int saved = renameError;
     if (saved != EXDEV) {
         if (error) {
             *error = QObject::tr("Could not move %1: %2")
@@ -572,9 +573,9 @@ TakeResult takeRaw(const QVector<RawEntry> &entries, const QString &root,
         const QByteArray stored = QFile::encodeName(storedName);
         bool copied = false;
         QString failure;
-        errno = 0;
-        if (::rename(entry.source.constData(), stored.constData()) != 0) {
-            const int saved = errno;
+        int renameError = 0;
+        if (!NoReplace::rename(entry.source, stored, &renameError)) {
+            const int saved = renameError;
             if (saved != EXDEV) {
                 result.failed.append(entry.display);
                 result.errors.append(QObject::tr("Could not move %1: %2")

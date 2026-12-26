@@ -484,14 +484,29 @@ bool seekArchiveMember(struct archive *handle, const QString &wanted,
 
 bool ArchiveBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *error)
 {
-    return fetchCancellable(uri, targetFile, error, std::function<void(qint64, qint64)>(),
-                            std::function<bool()>());
+    return fetchWithReplace(uri, targetFile, error, false);
+}
+
+bool ArchiveBackend::fetchWithReplace(const VfsUri &uri, const QString &targetFile,
+                                      QString *error, bool replaceExisting)
+{
+    return fetchCancellableWithReplace(uri, targetFile, error,
+                                       std::function<void(qint64, qint64)>(),
+                                       std::function<bool()>(), replaceExisting);
 }
 
 bool ArchiveBackend::fetchCancellable(const VfsUri &uri, const QString &targetFile,
                                       QString *error,
                                       const std::function<void(qint64, qint64)> &progress,
                                       const std::function<bool()> &cancelled)
+{
+    return fetchCancellableWithReplace(uri, targetFile, error, progress, cancelled, false);
+}
+
+bool ArchiveBackend::fetchCancellableWithReplace(
+    const VfsUri &uri, const QString &targetFile, QString *error,
+    const std::function<void(qint64, qint64)> &progress,
+    const std::function<bool()> &cancelled, bool replaceExisting)
 {
     QString wanted = uri.inner;
     while (wanted.startsWith(QLatin1Char('/')))
@@ -594,7 +609,7 @@ bool ArchiveBackend::fetchCancellable(const VfsUri &uri, const QString &targetFi
         return false;
     }
 
-    if (!AtomicFile::publish(staged, targetFile, error)) {
+    if (!AtomicFile::publish(staged, targetFile, error, false, true, replaceExisting)) {
         QFile::remove(staged);
         return false;
     }
@@ -1019,8 +1034,8 @@ bool writeEntries(const QString &archivePath, const QVector<ArchiveEntry> &entri
     }
 
     // Atomic replacement: the original archive is intact until the verified
-    // rewrite has taken its name.
-    if (!AtomicFile::publish(tempPath, archivePath, error)) {
+    // rewrite has taken its name. Editing this archive is the approval.
+    if (!AtomicFile::publish(tempPath, archivePath, error, false, true, true)) {
         QFile::remove(tempPath);
         return false;
     }
@@ -1160,7 +1175,15 @@ bool ArchiveBackend::rename(const VfsUri &uri, const QString &newName, QString *
     return true;
 }
 
-bool ArchiveBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile, QString *error)
+bool ArchiveBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile,
+                         QString *error)
+{
+    return putWithReplace(targetDir, name, localFile, error, true);
+}
+
+bool ArchiveBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
+                                    const QString &localFile, QString *error,
+                                    bool replaceExisting)
 {
     if (rejectMultipart(targetDir.path, error))
         return false;
@@ -1181,12 +1204,17 @@ bool ArchiveBackend::put(const VfsUri &targetDir, const QString &name, const QSt
     const QString prefix = normaliseInnerPath(targetDir.inner);
     const QString target = prefix.isEmpty() ? name : prefix + QLatin1Char('/') + name;
 
-    // Replace existing entry with same path.
+    // Replace an existing entry only when the user approved it.
     for (int i = 0; i < entries.size(); ++i) {
         if (entries[i].path == target) {
             if (entries[i].isDir) {
                 if (error)
                     *error = QStringLiteral("%1 is a folder in the archive").arg(name);
+                return false;
+            }
+            if (!replaceExisting) {
+                if (error)
+                    *error = QStringLiteral("%1 already exists").arg(name);
                 return false;
             }
             entries[i].filetype = AE_IFREG;

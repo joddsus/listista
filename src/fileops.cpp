@@ -1,6 +1,7 @@
 #include "filehash.h"
 #include "fileops.h"
 #include "atomicfile.h"
+#include "noreplace.h"
 #include "pathsafety.h"
 #include "rawname.h"
 #include "rawwalk.h"
@@ -1048,7 +1049,7 @@ ReadbackOnSecondCore &readbackOnSecondCore()
 
 bool copyFileData(const QString &source, const QString &target, QString *error,
                   const FileOps::Progress &progress, CopyJob *job = nullptr,
-                  const QFileInfo *knownSource = nullptr)
+                  const QFileInfo *knownSource = nullptr, bool replaceApproved = false)
 {
     FileOps::CopyTiming *timing = progress.timing;
     DirectorySyncBatch *dirSync = job ? &job->dirSync : nullptr;
@@ -1090,10 +1091,21 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         const struct timespec times[2] = {special.st_atim, special.st_mtim};
         ::utimensat(AT_FDCWD, nativeStaged.constData(), times, AT_SYMLINK_NOFOLLOW);
 #endif
-        if (::rename(nativeStaged.constData(), QFile::encodeName(target).constData()) != 0) {
+        bool pipePublished = false;
+        int renameError = 0;
+        if (replaceApproved) {
+            pipePublished = ::rename(nativeStaged.constData(), QFile::encodeName(target).constData())
+                == 0;
+        } else {
+            pipePublished = NoReplace::rename(nativeStaged, QFile::encodeName(target),
+                                              &renameError);
+        }
+        if (!pipePublished) {
             QFile::remove(staged);
             if (error) {
-                *error = QObject::tr("Could not replace %1").arg(QFileInfo(target).fileName());
+                *error = (!replaceApproved && (renameError == EEXIST || renameError == ENOTEMPTY))
+                    ? QObject::tr("%1 already exists").arg(QFileInfo(target).fileName())
+                    : QObject::tr("Could not replace %1").arg(QFileInfo(target).fileName());
             }
             return false;
         }
@@ -1146,7 +1158,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
 #endif
             if (linked) {
                 TimedPhase phase(timing ? &timing->publishNs : nullptr);
-                if (!AtomicFile::publish(stagedLink, target, error, true, job == nullptr)) {
+                if (!AtomicFile::publish(stagedLink, target, error, true, job == nullptr,
+                                         replaceApproved)) {
                     QFile::remove(stagedLink);
                     in.close();
                     return false;
@@ -1464,7 +1477,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     // for the folder, instead of once per file.
     {
         TimedPhase phase(timing ? &timing->publishNs : nullptr);
-        if (!AtomicFile::publish(tempPath, target, error, true, dirSync == nullptr)) {
+        if (!AtomicFile::publish(tempPath, target, error, true, dirSync == nullptr,
+                                 replaceApproved)) {
             QFile::remove(tempPath);
             return false;
         }
@@ -1729,15 +1743,19 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
             if (!first.isEmpty()) {
                 const QByteArray staged = RawName::detail::stagedPath(target);
                 ::unlink(staged.constData());
-                if (::link(first.constData(), staged.constData()) == 0
-                    && ::rename(staged.constData(), target.constData()) == 0) {
-                    RawName::detail::syncParent(target);
-                    if (progress.step)
-                        progress.step(qint64(info.st_size));
-                    if (progress.itemDone)
-                        progress.itemDone();
-                    job->rawHardLinks.insert(identity, target);
-                    return FileOps::CopyOk;
+                if (::link(first.constData(), staged.constData()) == 0) {
+                    const bool published = replace
+                        ? ::rename(staged.constData(), target.constData()) == 0
+                        : NoReplace::rename(staged, target);
+                    if (published) {
+                        RawName::detail::syncParent(target);
+                        if (progress.step)
+                            progress.step(qint64(info.st_size));
+                        if (progress.itemDone)
+                            progress.itemDone();
+                        job->rawHardLinks.insert(identity, target);
+                        return FileOps::CopyOk;
+                    }
                 }
                 ::unlink(staged.constData());
             }
@@ -1851,7 +1869,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
                                         const QString &canonicalSource = QString(),
                                         const QString &canonicalTarget = QString(),
                                         const QFileInfo *knownSource = nullptr,
-                                        int targetExists = -1)
+                                        int targetExists = -1, bool replaceApproved = false)
 {
     DirectorySyncBatch *dirSync = job ? &job->dirSync : nullptr;
     QString destination = target;
@@ -1904,8 +1922,11 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
         }
         if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
             destination = uniqueTarget(QFileInfo(target).absolutePath(), QFileInfo(target).fileName());
+            replaceApproved = false;
+        } else {
+            // Replace / ReplaceAll: the user approved replacing this file.
+            replaceApproved = true;
         }
-        // Replace / ReplaceAll: fall through and overwrite.
     }
 
     // A symlink is copied as a symlink: following it would duplicate data and
@@ -1915,14 +1936,17 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
     if (progress.current)
         progress.current(info.fileName());
     if (info.isSymLink()) {
-        if (entryExists(destination) && !QFile::remove(destination)) {
+        if (replaceApproved && entryExists(destination) && !QFile::remove(destination)) {
             if (error)
                 *error = QObject::tr("Could not overwrite %1").arg(destination);
             return FileOps::CopyFailed;
         }
         if (!QFile::link(TreeSnapshot::readLinkTarget(source), destination)) {
-            if (error)
-                *error = QObject::tr("Could not create the link %1").arg(destination);
+            if (error) {
+                *error = entryExists(destination)
+                    ? QObject::tr("%1 already exists").arg(destination)
+                    : QObject::tr("Could not create the link %1").arg(destination);
+            }
             return FileOps::CopyFailed;
         }
         // A link's name is published here, so it needs the same folder sync a
@@ -2035,7 +2059,7 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
     if (progress.current)
         progress.current(info.fileName());
 
-    if (!copyFileData(source, destination, error, progress, job, &info)) {
+    if (!copyFileData(source, destination, error, progress, job, &info, replaceApproved)) {
         if (cancelledNow(progress))
             return FileOps::CopyAborted;
         return FileOps::CopyFailed;
@@ -2050,16 +2074,17 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
 // been proved to be a complete copy of it.
 FileOps::CopyStatus moveLocalEntry(const QString &source, const QString &destination,
                                    bool destinationExisted, QString *error,
-                                   const FileOps::Progress &progress)
+                                   const FileOps::Progress &progress, bool replaceApproved = false)
 {
     const QFileInfo info(source);
 
     // On the same volume a real rename keeps contents, timestamps, extended
     // attributes, hard links and symlinks exactly as they were, and it cannot
     // half-finish. A folder that already exists is merged instead, per Listi's
-    // behaviour.
+    // behaviour. The rename is exclusive so a name that appeared at the target
+    // is never overwritten without approval.
     if (!destinationExisted) {
-        if (QFile::rename(source, destination)) {
+        if (NoReplace::rename(source, destination)) {
             if (progress.itemDone)
                 progress.itemDone();
             return FileOps::CopyOk;
@@ -2076,8 +2101,9 @@ FileOps::CopyStatus moveLocalEntry(const QString &source, const QString &destina
     // A move across filesystems copies the tree, so the copy keeps the links.
     CopyJob job;
     DirectorySyncGuard dirSyncGuard(&job.dirSync, progress.timing);
-    const FileOps::CopyStatus copied
-        = copyRecursivelyImpl(source, destination, error, progress, true, &job);
+    const FileOps::CopyStatus copied = copyRecursivelyImpl(
+        source, destination, error, progress, true, &job, QString(), QString(), nullptr, -1,
+        replaceApproved);
     if (copied != FileOps::CopyOk)
         return copied;
 
@@ -2314,13 +2340,14 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
             || (wrapped.planned && plannedPaths.contains(destination));
         bool skip = false;
         bool keptBoth = false;
+        bool replaceApproved = false;
 
         // Conflict resolution: when a destination already exists and a conflict
         // callback is available, ask instead of silently renaming. A folder
         // that would copy into itself is refused before any question.
         if (!intoItself && destinationExisted && wrapped.conflict) {
             const int action = wrapped.conflict(source, destination);
-            if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll) {
+            if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll || action == FileOps::ConflictSkipAll) {
                 skip = true;
             } else if (action == FileOps::ConflictAbort) {
                 if (wrapped.requestCancel)
@@ -2330,8 +2357,11 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
                 destination = uniqueTargetAvoiding(targetDir, info.fileName(), plannedPaths);
                 destinationExisted = false;
                 keptBoth = true;
+                replaceApproved = false;
+            } else {
+                // Replace / ReplaceAll: the user approved replacing this file.
+                replaceApproved = true;
             }
-            // Replace / ReplaceAll: overwrite below.
         } else if (!intoItself && destinationExisted && !wrapped.conflict) {
             // No conflict callback: keep the old auto-rename behaviour.
             destination = uniqueTargetAvoiding(targetDir, info.fileName(), plannedPaths);
@@ -2404,10 +2434,12 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
         // hand: the copy below starts from those answers instead of asking the
         // filesystem for them a second time.
         const FileOps::CopyStatus status
-            = moveFiles ? moveLocalEntry(source, destination, destinationExisted, error, wrapped)
-                        : copyRecursivelyImpl(source, destination, error, wrapped, true, &job,
-                                              QString(), QString(), &info,
-                                              destinationExisted ? 1 : 0);
+            = moveFiles
+                ? moveLocalEntry(source, destination, destinationExisted, error, wrapped,
+                                 replaceApproved)
+                : copyRecursivelyImpl(source, destination, error, wrapped, true, &job,
+                                      QString(), QString(), &info, destinationExisted ? 1 : 0,
+                                      replaceApproved);
 
         if (status == FileOps::CopyOk) {
             ++result.itemsCopied;
@@ -2551,7 +2583,8 @@ bool findListedEntry(const QString &uri, Entry *found, QString *error)
 // Walks a folder that lives inside an archive or on a remote site, creating
 // the same shape locally.
 bool copyRemoteTree(const QString &uri, const QString &target, QString *error,
-                    const FileOps::Progress &progress, bool verifyDownloads = false)
+                    const FileOps::Progress &progress, bool verifyDownloads = false,
+                    bool replaceExisting = false)
 {
     waitIfPaused(progress);
     if (cancelledNow(progress))
@@ -2586,7 +2619,8 @@ bool copyRemoteTree(const QString &uri, const QString &target, QString *error,
         const QString childUri = VfsUri::childUri(uri, entry.name);
 
         if (entry.isDir) {
-            if (!copyRemoteTree(childUri, childTarget, error, progress))
+            if (!copyRemoteTree(childUri, childTarget, error, progress, verifyDownloads,
+                                replaceExisting))
                 return false;
             continue;
         }
@@ -2594,7 +2628,9 @@ bool copyRemoteTree(const QString &uri, const QString &target, QString *error,
         if (progress.current)
             progress.current(entry.name);
 
-        if (!Vfs::instance().fetch(childUri, childTarget, error))
+        if (!Vfs::instance().fetch(childUri, childTarget, error,
+                                   std::function<void(qint64, qint64)>(),
+                                   std::function<bool()>(), replaceExisting))
             return false;
 
         if (verifyDownloads && !verifyFetchedFile(childUri, childTarget, entry, error))
@@ -2772,6 +2808,7 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             || (wrapped.planned && plannedPaths.contains(target));
         bool skip = false;
         bool keptBoth = false;
+        bool replaceApproved = false;
         if (!intoItself && destinationExisted && wrapped.conflict) {
             const int action = wrapped.conflict(item.uri, target);
             if (action == FileOps::ConflictSkip || action == FileOps::ConflictSkipAll) {
@@ -2784,6 +2821,10 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
                 target = uniqueTargetAvoiding(targetDir, name, plannedPaths);
                 destinationExisted = false;
                 keptBoth = true;
+                replaceApproved = false;
+            } else {
+                // Replace / ReplaceAll: the user approved replacing this entry.
+                replaceApproved = true;
             }
         } else if (!intoItself && destinationExisted && !wrapped.conflict) {
             target = uniqueTargetAvoiding(targetDir, name, plannedPaths);
@@ -2868,8 +2909,10 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
         if (parsed.isLocal()) {
             const FileOps::CopyStatus localStatus
                 = moveFiles
-                      ? moveLocalEntry(parsed.path, target, destinationExisted, error, wrapped)
-                      : copyRecursivelyImpl(parsed.path, target, error, wrapped, true, &job);
+                      ? moveLocalEntry(parsed.path, target, destinationExisted, error, wrapped,
+                                       replaceApproved)
+                      : copyRecursivelyImpl(parsed.path, target, error, wrapped, true, &job,
+                                            QString(), QString(), nullptr, -1, replaceApproved);
             if (localStatus == FileOps::CopyOk) {
                 ++result.itemsCopied;
                 continue;
@@ -2894,14 +2937,17 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
 
         QString fetchError;
         if (item.isDir) {
-            if (!copyRemoteTree(item.uri, target, &fetchError, wrapped, moveFiles)) {
+            if (!copyRemoteTree(item.uri, target, &fetchError, wrapped, moveFiles,
+                                replaceApproved)) {
                 if (!cancelled(wrapped) && error)
                     *error = fetchError;
                 result.failed.append(item.uri);
                 continue;
             }
         } else {
-            if (!Vfs::instance().fetch(item.uri, target, &fetchError)) {
+            if (!Vfs::instance().fetch(item.uri, target, &fetchError,
+                                       std::function<void(qint64, qint64)>(),
+                                       std::function<bool()>(), replaceApproved)) {
                 if (!cancelled(wrapped) && error)
                     *error = fetchError;
                 result.failed.append(item.uri);
@@ -3100,7 +3146,7 @@ FileOps::Result undoUploadsResult(const QVector<UploadRecord::Item> &items, QStr
             return result;
         }
         QFile::setPermissions(staged, QFile::permissions(entry.temp->path()));
-        if (!AtomicFile::publish(staged, entry.item.sourcePath, error)) {
+        if (!AtomicFile::publish(staged, entry.item.sourcePath, error, false, true, false)) {
             QFile::remove(staged);
             result.failed.append(entry.item.destinationUri);
             return result;
@@ -3809,7 +3855,7 @@ bool rename(const QString &path, const QString &newName, QString *newPath, QStri
         return false;
     }
 
-    bool renamed = QFile::rename(source, target);
+    bool renamed = NoReplace::rename(source, target);
     if (!renamed && sameFileDifferentCase(source, target)) {
         // Some systems refuse to move a file onto a name that "exists" because
         // it is the same file in another case. A temporary name in the same
@@ -3953,6 +3999,7 @@ UploadOutcome uploadFile(const UploadContext &context, const QString &sourceUri,
 
     const QString originalTarget = VfsUri::childUri(targetParentUri, name);
     QString uploadName = name;
+    bool replaceApproved = false;
 
     if (uploadParentHasEntry(targetParentUri, name)) {
         int action = FileOps::ConflictReplace;
@@ -3968,12 +4015,14 @@ UploadOutcome uploadFile(const UploadContext &context, const QString &sourceUri,
         }
         if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll)
             uploadName = uniqueUploadName(targetParentUri, name);
+        else
+            replaceApproved = true;
     }
 
     if (context.progress.current)
         context.progress.current(name);
 
-    if (!Vfs::instance().put(targetParentUri, uploadName, localSource, error)) {
+    if (!Vfs::instance().put(targetParentUri, uploadName, localSource, error, replaceApproved)) {
         if (error && error->isEmpty())
             *error = QObject::tr("Could not upload %1").arg(name);
         return UploadOutcome::Failed;
@@ -4382,7 +4431,7 @@ TrashResult moveToTrashDetailed(const QStringList &paths, const Progress &progre
                        + "\n");
         infoFile.close();
 
-        if (QFile::rename(info.absoluteFilePath(), targetPath)) {
+        if (NoReplace::rename(info.absoluteFilePath(), targetPath)) {
             result.trashed.append(path);
             result.names.append(trashName);
             itemFinished();
@@ -4595,7 +4644,7 @@ bool restoreFromTrash(const QStringList &trashNames, QString *error)
         }
 
         QDir().mkpath(QFileInfo(dest).absolutePath());
-        if (!QFile::rename(src, dest)) {
+        if (!NoReplace::rename(src, dest)) {
             const TreeSnapshot::Tree before = TreeSnapshot::capture(src);
             QString copyError;
             const FileOps::CopyStatus copied

@@ -4,10 +4,14 @@
 #include "vfs_curl.h"
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QObject>
 #include <QStringList>
 
 #include <curl/curl.h>
@@ -16,6 +20,8 @@ namespace {
 
 QMutex g_sshMutex;
 SshAuth::Options g_sshOptions;
+QMutex g_sshPromptMutex;
+SshHostKeyPrompt g_sshHostKeyPrompt;
 
 SshAuth::Options sshOptions()
 {
@@ -23,26 +29,159 @@ SshAuth::Options sshOptions()
     return g_sshOptions;
 }
 
-// Host-key checking is only switched on when a known_hosts file is configured,
-// so existing connections keep working until the user asks for stricter
-// checking. libcurl copies every string option, so temporaries are safe here.
-void applySsh(CURL *handle, const QString &scheme)
+// What one SFTP transfer learned about the server host key. The libcurl
+// callback fills `error` when it refuses the server, so the operation returns
+// the real reason instead of a generic SSL error.
+struct SshHostKeyState
+{
+    QString authority;
+    QString knownHostsFile;
+    QString error;
+};
+
+// Only the host and port belong in a prompt or an error message; the URI's
+// authority may also hold a user name and a password.
+QString hostOnly(const QString &authority)
+{
+    const int at = authority.lastIndexOf(QLatin1Char('@'));
+    return at >= 0 ? authority.mid(at + 1) : authority;
+}
+
+QString sshKeyTypeName(curl_khtype type)
+{
+    switch (type) {
+    case CURLKHTYPE_RSA:
+        return QStringLiteral("ssh-rsa");
+    case CURLKHTYPE_DSS:
+        return QStringLiteral("ssh-dss");
+    case CURLKHTYPE_ECDSA:
+        return QStringLiteral("ecdsa");
+    case CURLKHTYPE_ED25519:
+        return QStringLiteral("ssh-ed25519");
+    default:
+        return QStringLiteral("unknown");
+    }
+}
+
+// OpenSSH's SHA-256 fingerprint spelling: SHA256: + unpadded base64 of the
+// digest of the raw public-key blob.
+QString sshKeyFingerprint(const curl_khkey *key)
+{
+    if (!key || !key->key)
+        return QString();
+    const QByteArray blob = key->len > 0
+        ? QByteArray(key->key, int(key->len))
+        : QByteArray::fromBase64(QByteArray(key->key));
+    if (blob.isEmpty())
+        return QString();
+    const QByteArray digest = QCryptographicHash::hash(blob, QCryptographicHash::Sha256);
+    return QStringLiteral("SHA256:")
+        + QString::fromLatin1(digest.toBase64(QByteArray::OmitTrailingEquals));
+}
+
+// Making sure the known_hosts file can take a new line. The default
+// ~/.ssh/known_hosts may not exist on a first connection; accepting the key
+// then creates it the way ssh does. If it cannot be created, the key is still
+// trusted for this connection, but not remembered.
+bool ensureKnownHostsWritable(const QString &path)
+{
+    if (path.isEmpty())
+        return false;
+    const QFileInfo info(path);
+    const QDir folder = info.absoluteDir();
+    if (!folder.exists() && !QDir().mkpath(folder.absolutePath()))
+        return false;
+    if (!info.exists()) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            return false;
+        file.close();
+#ifndef Q_OS_WIN
+        QFile::setPermissions(path,
+                              QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+    }
+    return QFileInfo(path).isWritable();
+}
+
+int sshHostKeyCallback(CURL *, const struct curl_khkey *knownKey,
+                       const struct curl_khkey *foundKey, enum curl_khmatch match,
+                       void *clientp)
+{
+    Q_UNUSED(knownKey)
+    auto *state = static_cast<SshHostKeyState *>(clientp);
+    if (!state)
+        return CURLKHSTAT_REJECT;
+
+    if (match == CURLKHMATCH_OK)
+        return CURLKHSTAT_FINE;
+
+    if (match == CURLKHMATCH_MISMATCH) {
+        // A changed key is never accepted and never asked about: the server may
+        // be an impostor, or the network may be redirected.
+        state->error = QObject::tr(
+            "The host key for %1 has changed since it was recorded in known_hosts. "
+            "The connection was refused because the server may not be the one you "
+            "connected to before. If the change is expected, remove the old key from "
+            "known_hosts and connect again.")
+                           .arg(state->authority);
+        return CURLKHSTAT_REJECT;
+    }
+
+    if (match == CURLKHMATCH_MISSING) {
+        SshHostKeyInfo info;
+        info.host = state->authority;
+        info.keyType = sshKeyTypeName(foundKey ? foundKey->keytype : CURLKHTYPE_UNKNOWN);
+        info.fingerprint = sshKeyFingerprint(foundKey);
+        SshHostKeyPrompt prompt;
+        {
+            QMutexLocker locker(&g_sshPromptMutex);
+            prompt = g_sshHostKeyPrompt;
+        }
+        const bool accepted = prompt && prompt(info);
+        if (!accepted) {
+            state->error = QObject::tr(
+                "The host key for %1 is not known and was not accepted. No connection "
+                "was made.")
+                               .arg(state->authority);
+            return CURLKHSTAT_REJECT;
+        }
+        return ensureKnownHostsWritable(state->knownHostsFile)
+            ? CURLKHSTAT_FINE_ADD_TO_FILE
+            : CURLKHSTAT_FINE;
+    }
+
+    state->error = QObject::tr("The host key for %1 could not be verified.")
+                       .arg(state->authority);
+    return CURLKHSTAT_REJECT;
+}
+
+// Every SFTP handle gets host-key checking against the configured known_hosts
+// file, or ~/.ssh/known_hosts when none is selected. libcurl copies every
+// string option, so temporaries are safe here.
+void applySsh(CURL *handle, const QString &scheme, const QString &authority,
+              SshHostKeyState *state)
 {
     if (scheme != QLatin1String("sftp"))
         return;
     const SshAuth::Options options = sshOptions();
-    if (options.identityFile.isEmpty() && options.publicKeyFile.isEmpty()
-        && options.knownHostsFile.isEmpty() && options.passphrase.isEmpty()) {
-        return;
-    }
+    const QString knownHosts = SshAuth::knownHostsFor(options);
     if (!options.identityFile.isEmpty())
         curl_easy_setopt(handle, CURLOPT_SSH_PRIVATE_KEYFILE, options.identityFile.toUtf8().constData());
     if (!options.publicKeyFile.isEmpty())
         curl_easy_setopt(handle, CURLOPT_SSH_PUBLIC_KEYFILE, options.publicKeyFile.toUtf8().constData());
-    if (!options.knownHostsFile.isEmpty())
-        curl_easy_setopt(handle, CURLOPT_SSH_KNOWNHOSTS, options.knownHostsFile.toUtf8().constData());
     if (!options.passphrase.isEmpty())
         curl_easy_setopt(handle, CURLOPT_KEYPASSWD, options.passphrase.toUtf8().constData());
+
+    const QByteArray knownBytes = knownHosts.toUtf8();
+    curl_easy_setopt(handle, CURLOPT_SSH_KNOWNHOSTS, knownBytes.constData());
+    if (state) {
+        state->authority = hostOnly(authority);
+        state->knownHostsFile = knownHosts;
+        state->error.clear();
+        curl_easy_setopt(handle, CURLOPT_SSH_KEYDATA, state);
+        curl_easy_setopt(handle, CURLOPT_SSH_KEYFUNCTION, sshHostKeyCallback);
+    }
 }
 
 QString describeCurlError(CURLcode result)
@@ -53,6 +192,11 @@ QString describeCurlError(CURLcode result)
                                "known_hosts file in Connect to server)");
     }
     return text;
+}
+
+QString sshError(CURLcode result, const SshHostKeyState &state)
+{
+    return state.error.isEmpty() ? describeCurlError(result) : state.error;
 }
 
 void applyTls(CURL *handle, const QString &scheme);
@@ -199,6 +343,12 @@ void setSshOptions(const SshAuth::Options &options)
     g_sshOptions = options;
 }
 
+void setSshHostKeyPrompt(SshHostKeyPrompt prompt)
+{
+    QMutexLocker locker(&g_sshPromptMutex);
+    g_sshHostKeyPrompt = std::move(prompt);
+}
+
 CurlBackend::CurlBackend(QString scheme)
     : m_scheme(std::move(scheme))
 {
@@ -229,12 +379,13 @@ bool CurlBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *en
     curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
     curl_easy_setopt(handle, CURLOPT_FILETIME, 1L);
     applyTls(handle, m_scheme);
-    applySsh(handle, m_scheme);
+    SshHostKeyState sshState;
+    applySsh(handle, m_scheme, uri.authority, &sshState);
 
     const CURLcode result = curl_easy_perform(handle);
     if (result != CURLE_OK) {
         if (error)
-            *error = describeCurlError(result);
+            *error = sshError(result, sshState);
         curl_easy_cleanup(handle);
         return false;
     }
@@ -282,8 +433,15 @@ int curlXferInfo(void *clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t
 
 bool CurlBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *error)
 {
-    return fetchCancellable(uri, targetFile, error, std::function<void(qint64, qint64)>(),
-                            std::function<bool()>());
+    return fetchWithReplace(uri, targetFile, error, false);
+}
+
+bool CurlBackend::fetchWithReplace(const VfsUri &uri, const QString &targetFile,
+                                   QString *error, bool replaceExisting)
+{
+    return fetchCancellableWithReplace(uri, targetFile, error,
+                                       std::function<void(qint64, qint64)>(),
+                                       std::function<bool()>(), replaceExisting);
 }
 
 namespace {
@@ -338,7 +496,8 @@ bool CurlBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data
     HeadSink sink{data, maxBytes, false};
     curl_easy_setopt(handle, CURLOPT_URL, url.constData());
     applyTls(handle, m_scheme);
-    applySsh(handle, m_scheme);
+    SshHostKeyState sshState;
+    applySsh(handle, m_scheme, uri.authority, &sshState);
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, writeHead);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
@@ -374,7 +533,7 @@ bool CurlBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data
             && cancelled())
             *error = QStringLiteral("Cancelled");
         else
-            *error = describeCurlError(result);
+            *error = sshError(result, sshState);
     }
     return false;
 }
@@ -383,6 +542,14 @@ bool CurlBackend::fetchCancellable(const VfsUri &uri, const QString &targetFile,
                                    QString *error,
                                    const std::function<void(qint64, qint64)> &progress,
                                    const std::function<bool()> &cancelled)
+{
+    return fetchCancellableWithReplace(uri, targetFile, error, progress, cancelled, false);
+}
+
+bool CurlBackend::fetchCancellableWithReplace(
+    const VfsUri &uri, const QString &targetFile, QString *error,
+    const std::function<void(qint64, qint64)> &progress,
+    const std::function<bool()> &cancelled, bool replaceExisting)
 {
     ensureCurl();
 
@@ -410,7 +577,8 @@ bool CurlBackend::fetchCancellable(const VfsUri &uri, const QString &targetFile,
 
     curl_easy_setopt(handle, CURLOPT_URL, url.constData());
     applyTls(handle, m_scheme);
-    applySsh(handle, m_scheme);
+    SshHostKeyState sshState;
+    applySsh(handle, m_scheme, uri.authority, &sshState);
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, writeToFile);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &out);
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
@@ -434,14 +602,14 @@ bool CurlBackend::fetchCancellable(const VfsUri &uri, const QString &targetFile,
                 *error = QStringLiteral("Cancelled");
             else
                 *error = result != CURLE_OK
-                    ? describeCurlError(result)
+                    ? sshError(result, sshState)
                     : QStringLiteral("Could not finish writing %1").arg(targetFile);
         }
         QFile::remove(staged);
         return false;
     }
 
-    if (!AtomicFile::publish(staged, targetFile, error)) {
+    if (!AtomicFile::publish(staged, targetFile, error, false, true, replaceExisting)) {
         QFile::remove(staged);
         return false;
     }
@@ -478,7 +646,8 @@ bool CurlBackend::mkdir(const VfsUri &parent, const QString &name, QString *erro
         curl_easy_setopt(handle, CURLOPT_TIMEOUT, 60L);
         curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
         applyTls(handle, m_scheme);
-        applySsh(handle, m_scheme);
+        SshHostKeyState sshState;
+        applySsh(handle, m_scheme, parent.authority, &sshState);
 
         const CURLcode result = curl_easy_perform(handle);
         curl_slist_free_all(quotes);
@@ -486,7 +655,7 @@ bool CurlBackend::mkdir(const VfsUri &parent, const QString &name, QString *erro
 
         if (result != CURLE_OK) {
             if (error)
-                *error = describeCurlError(result);
+                *error = sshError(result, sshState);
             return false;
         }
         if (error)
@@ -548,7 +717,8 @@ bool CurlBackend::remove(const VfsUri &uri, bool recursive, QString *error)
         curl_easy_setopt(handle, CURLOPT_TIMEOUT, 60L);
         curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
         applyTls(handle, m_scheme);
-        applySsh(handle, m_scheme);
+        SshHostKeyState sshState;
+        applySsh(handle, m_scheme, uri.authority, &sshState);
 
         const CURLcode result = curl_easy_perform(handle);
         curl_slist_free_all(quotes);
@@ -556,7 +726,7 @@ bool CurlBackend::remove(const VfsUri &uri, bool recursive, QString *error)
 
         if (result != CURLE_OK) {
             if (error)
-                *error = describeCurlError(result);
+                *error = sshError(result, sshState);
             return false;
         }
         if (error)
@@ -621,7 +791,8 @@ bool CurlBackend::rename(const VfsUri &uri, const QString &newName, QString *new
     curl_easy_setopt(handle, CURLOPT_TIMEOUT, 60L);
     curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
     applyTls(handle, m_scheme);
-    applySsh(handle, m_scheme);
+    SshHostKeyState sshState;
+    applySsh(handle, m_scheme, uri.authority, &sshState);
 
     const CURLcode result = curl_easy_perform(handle);
     curl_slist_free_all(quotes);
@@ -629,7 +800,7 @@ bool CurlBackend::rename(const VfsUri &uri, const QString &newName, QString *new
 
     if (result != CURLE_OK) {
         if (error)
-            *error = describeCurlError(result);
+            *error = sshError(result, sshState);
         return false;
     }
 
@@ -648,8 +819,16 @@ bool CurlBackend::rename(const VfsUri &uri, const QString &newName, QString *new
     return true;
 }
 
-bool CurlBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile, QString *error)
+bool CurlBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile,
+                      QString *error)
 {
+    return putWithReplace(targetDir, name, localFile, error, false);
+}
+
+bool CurlBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
+                                 const QString &localFile, QString *error, bool replaceExisting)
+{
+    Q_UNUSED(replaceExisting)
     ensureCurl();
     FILE *fp = nullptr;
 #ifdef _WIN32
@@ -678,7 +857,8 @@ bool CurlBackend::put(const VfsUri &targetDir, const QString &name, const QStrin
     const QString url = urlFor(targetDir) + name;
     curl_easy_setopt(handle, CURLOPT_URL, url.toUtf8().constData());
     applyTls(handle, m_scheme);
-    applySsh(handle, m_scheme);
+    SshHostKeyState sshState;
+    applySsh(handle, m_scheme, targetDir.authority, &sshState);
     curl_easy_setopt(handle, CURLOPT_UPLOAD, 1L);
     curl_easy_setopt(handle, CURLOPT_READDATA, fp);
     if (size >= 0)
@@ -693,7 +873,7 @@ bool CurlBackend::put(const VfsUri &targetDir, const QString &name, const QStrin
 
     if (result != CURLE_OK) {
         if (error)
-            *error = describeCurlError(result);
+            *error = sshError(result, sshState);
         return false;
     }
     if (error)

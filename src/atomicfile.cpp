@@ -1,4 +1,5 @@
 #include "atomicfile.h"
+#include "noreplace.h"
 
 #include <QDir>
 #include <QFile>
@@ -114,7 +115,7 @@ QString stagingPath(const QString &target, const QString &tag)
 }
 
 bool publish(const QString &staged, const QString &target, QString *error, bool alreadyFlushed,
-             bool syncFolder)
+             bool syncFolder, bool replaceExisting)
 {
 #ifdef Q_OS_UNIX
     // On Unix the whole publish is one rename, and the two questions above are
@@ -135,7 +136,16 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
             stagedFile.close();
         }
     }
-    if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) == 0) {
+    bool published = false;
+    int renameError = 0;
+    if (replaceExisting) {
+        published = ::rename(QFile::encodeName(staged).constData(),
+                             QFile::encodeName(target).constData()) == 0;
+    } else {
+        published = NoReplace::rename(QFile::encodeName(staged), QFile::encodeName(target),
+                                      &renameError);
+    }
+    if (published) {
         // Make the directory entry itself durable where the platform allows it.
         // A bulk copy leaves this to the whole job and syncs each folder once.
         if (syncFolder)
@@ -148,6 +158,8 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
         return fail(staged,
                     QObject::tr("%1 is a folder and cannot be replaced by a file").arg(target),
                     error);
+    if (!replaceExisting && (renameError == EEXIST || renameError == ENOTEMPTY))
+        return fail(staged, QObject::tr("%1 already exists").arg(target), error);
     return fail(staged, QObject::tr("Could not replace %1").arg(target), error);
 #else
     if (!QFileInfo::exists(staged) && !QFileInfo(staged).isSymLink())
@@ -161,6 +173,17 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
 #ifdef Q_OS_WIN
     // The move itself is written through by the system call below.
     Q_UNUSED(syncFolder)
+    if (!replaceExisting) {
+        int winError = 0;
+        if (NoReplace::rename(staged, target, &winError))
+            return true;
+        if (winError == ERROR_ALREADY_EXISTS || winError == ERROR_FILE_EXISTS)
+            return fail(staged, QObject::tr("%1 already exists").arg(target), error);
+        return fail(staged,
+                    QObject::tr("Could not create %1 (Windows error %2)")
+                        .arg(target, QString::number(winError)),
+                    error);
+    }
     // MoveFileExW reads only the extended-length form past MAX_PATH (it fails
     // with ERROR_PATH_NOT_FOUND), and Qt builds that form for its own calls, so
     // this one must build it too.
@@ -213,6 +236,8 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
     // No atomic replacement primitive: keep the old target until the new file
     // has been moved into place under a backup name.
     Q_UNUSED(syncFolder)
+    if (!replaceExisting)
+        return fail(staged, QObject::tr("Could not create %1").arg(target), error);
     const QString backup = stagingPath(target, QStringLiteral("backup"));
     const bool hadTarget = QFileInfo::exists(target) || QFileInfo(target).isSymLink();
     if (hadTarget && !QFile::rename(target, backup))
@@ -284,7 +309,8 @@ bool write(const QString &target, const QByteArray &data, QString *error)
     if (existing.exists() && !existing.isSymLink())
         QFile::setPermissions(staged, existing.permissions());
 
-    if (!publish(staged, destination, error)) {
+    // A save deliberately replaces the file the user is editing.
+    if (!publish(staged, destination, error, false, true, true)) {
         QFile::remove(staged);
         return false;
     }

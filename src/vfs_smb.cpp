@@ -140,6 +140,12 @@ bool SmbBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *ent
 
 bool SmbBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *error)
 {
+    return fetchWithReplace(uri, targetFile, error, false);
+}
+
+bool SmbBackend::fetchWithReplace(const VfsUri &uri, const QString &targetFile,
+                                  QString *error, bool replaceExisting)
+{
     if (!resolve()) {
         if (error)
             *error = QStringLiteral("SMB is not available: libsmbclient was not found");
@@ -195,7 +201,7 @@ bool SmbBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *er
         return false;
     }
 
-    if (!AtomicFile::publish(staged, targetFile, error)) {
+    if (!AtomicFile::publish(staged, targetFile, error, false, true, replaceExisting)) {
         QFile::remove(staged);
         return false;
     }
@@ -315,6 +321,13 @@ bool SmbBackend::rename(const VfsUri &uri, const QString &newName, QString *newU
 bool SmbBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile,
                      QString *error)
 {
+    return putWithReplace(targetDir, name, localFile, error, false);
+}
+
+bool SmbBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
+                                const QString &localFile, QString *error, bool replaceExisting)
+{
+    Q_UNUSED(replaceExisting)
     if (!resolve() || !m_write) {
         if (error)
             *error = QStringLiteral("This SMB library cannot write files.");

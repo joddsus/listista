@@ -380,6 +380,35 @@ MainWindow::MainWindow(const QString &startPath, QWidget *parent)
         setSshOptions(ssh);
     }
 
+    // An unknown SFTP host key shows its fingerprint and asks before any
+    // connection is made. Cancel is the default answer. A changed key is
+    // refused by the callback in the backend and never reaches this prompt.
+    setSshHostKeyPrompt([](const SshHostKeyInfo &key) {
+        const auto ask = [&key]() -> bool {
+            QMessageBox box;
+            box.setIcon(QMessageBox::Warning);
+            box.setWindowTitle(QObject::tr("Unknown SSH server"));
+            box.setText(QObject::tr("The server %1 is not known.").arg(key.host));
+            box.setInformativeText(
+                QObject::tr("Key type: %1\nFingerprint: %2\n\n"
+                            "Accept this key and save it in known_hosts?")
+                    .arg(key.keyType, key.fingerprint));
+            QPushButton *accept
+                = box.addButton(QObject::tr("Accept key"), QMessageBox::AcceptRole);
+            QPushButton *cancel = box.addButton(QMessageBox::Cancel);
+            box.setDefaultButton(cancel);
+            box.setEscapeButton(cancel);
+            box.exec();
+            return box.clickedButton() == accept;
+        };
+        if (QThread::currentThread() == QCoreApplication::instance()->thread())
+            return ask();
+        bool result = false;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [&]() { result = ask(); },
+                                  Qt::BlockingQueuedConnection);
+        return result;
+    });
+
     // Tabs let several folder pairs stay open at once. Each tab owns its own
     // source/destination pair; m_source/m_dest always point at the active one.
     m_tabWidget = new QTabWidget(this);
@@ -1395,7 +1424,7 @@ void MainWindow::viewFiles(bool edit)
 
             QString saveError;
             const bool uploaded
-                = Vfs::instance().put(VfsUri::parentUri(uri), name, savePath, &saveError);
+                = Vfs::instance().put(VfsUri::parentUri(uri), name, savePath, &saveError, true);
             QFile::remove(savePath);
             if (!uploaded) {
                 QMessageBox::warning(this, tr("Save"),

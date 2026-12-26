@@ -74,6 +74,13 @@ QString defaultIdentityFile()
     return findDefaultIdentity(QDir::homePath() + QStringLiteral("/.ssh"));
 }
 
+QString knownHostsFor(const Options &options)
+{
+    if (!options.knownHostsFile.isEmpty())
+        return options.knownHostsFile;
+    return QDir::homePath() + QStringLiteral("/.ssh/known_hosts");
+}
+
 QString publicKeyFor(const QString &identityFile)
 {
     if (identityFile.isEmpty())

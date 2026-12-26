@@ -1,5 +1,6 @@
 #include "vfs_local.h"
 #include "atomicfile.h"
+#include "noreplace.h"
 #include "rawname.h"
 #include "rawwalk.h"
 #include "winpath.h"
@@ -390,6 +391,12 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
 
 bool LocalBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *error)
 {
+    return fetchWithReplace(uri, targetFile, error, false);
+}
+
+bool LocalBackend::fetchWithReplace(const VfsUri &uri, const QString &targetFile,
+                                    QString *error, bool replaceExisting)
+{
     // Opening a pipe or a device would wait for data that is not there, so
     // only a regular file has contents to fetch.
     if (!QFileInfo(uri.path).isFile()) {
@@ -408,7 +415,7 @@ bool LocalBackend::fetch(const VfsUri &uri, const QString &targetFile, QString *
         return false;
     }
 
-    if (!AtomicFile::publish(staged, targetFile, error)) {
+    if (!AtomicFile::publish(staged, targetFile, error, false, true, replaceExisting)) {
         QFile::remove(staged);
         return false;
     }
@@ -506,7 +513,7 @@ bool LocalBackend::rename(const VfsUri &uri, const QString &newName, QString *ne
             *error = QStringLiteral("%1 already exists").arg(newName);
         return false;
     }
-    if (!QFile::rename(uri.path, target)) {
+    if (!NoReplace::rename(uri.path, target)) {
         if (error)
             *error = QStringLiteral("Could not rename %1").arg(info.fileName());
         return false;
@@ -519,7 +526,15 @@ bool LocalBackend::rename(const VfsUri &uri, const QString &newName, QString *ne
     return true;
 }
 
-bool LocalBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile, QString *error)
+bool LocalBackend::put(const VfsUri &targetDir, const QString &name, const QString &localFile,
+                       QString *error)
+{
+    return putWithReplace(targetDir, name, localFile, error, true);
+}
+
+bool LocalBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
+                                  const QString &localFile, QString *error,
+                                  bool replaceExisting)
 {
     const QString dest = QDir(targetDir.path).filePath(name);
     // The copy lands beside the target first and is published only when it is
@@ -532,7 +547,7 @@ bool LocalBackend::put(const VfsUri &targetDir, const QString &name, const QStri
             *error = QStringLiteral("Could not write %1").arg(name);
         return false;
     }
-    if (!AtomicFile::publish(staged, dest, error)) {
+    if (!AtomicFile::publish(staged, dest, error, false, true, replaceExisting)) {
         QFile::remove(staged);
         return false;
     }

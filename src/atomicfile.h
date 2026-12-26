@@ -18,15 +18,23 @@ namespace AtomicFile {
 // QIODevice::NewOnly and ask again if the short name is taken.
 QString stagingPath(const QString &target, const QString &tag = QStringLiteral("copy"));
 
-// Moves `staged` onto `target`, replacing an existing regular file or symlink.
-// Refuses to replace a directory. On failure the old target is left untouched.
-// `alreadyFlushed` says the caller has fsynced the staged file itself, which a
-// bulk copy does while the file is still open. `syncFolder` asks for the
-// directory entry to be made durable here; a bulk job that publishes many files
-// into one folder passes false and calls syncDirectory() once for the folder
-// when the job is done.
+// Moves `staged` onto `target`. It refuses a directory and, with
+// `replaceExisting` false, refuses to replace an existing regular file or
+// symlink: the rename itself is an exclusive operation, so a file that
+// appeared at the target name while the copy ran is never overwritten.
+// `replaceExisting` says the user approved replacing that exact file (for
+// example a conflict answered "Replace"); only then is the old target swapped
+// out. It defaults to true for the historical publish-replaces contract kept
+// by existing callers and tests, so every production call states the choice.
+// On failure the old target is left untouched and the staged sibling is
+// removed. `alreadyFlushed` says the caller has fsynced the staged file itself,
+// which a bulk copy does while the file is still open. `syncFolder` asks for
+// the directory entry to be made durable here; a bulk job that publishes many
+// files into one folder passes false and calls syncDirectory() once for the
+// folder when the job is done.
 bool publish(const QString &staged, const QString &target, QString *error = nullptr,
-             bool alreadyFlushed = false, bool syncFolder = true);
+             bool alreadyFlushed = false, bool syncFolder = true,
+             bool replaceExisting = true);
 
 // Makes the directory entries of `path` durable, where the platform allows it.
 // A bulk copy publishes many files into one folder, so it can call this once

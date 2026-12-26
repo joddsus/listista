@@ -28,9 +28,14 @@ public:
                              const std::function<void(const QVector<Entry> &)> &named,
                              const std::function<bool()> &cancelled = std::function<bool()>());
     bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) override;
+    bool fetchWithReplace(const VfsUri &uri, const QString &targetFile, QString *error,
+                          bool replaceExisting) override;
     bool writable() const override { return true; }
     bool mkdir(const VfsUri &parent, const QString &name, QString *error) override;
     bool remove(const VfsUri &uri, bool recursive, QString *error) override;
     bool rename(const VfsUri &uri, const QString &newName, QString *newUri, QString *error) override;
-    bool put(const VfsUri &targetDir, const QString &name, const QString &localFile, QString *error) override;
+    bool put(const VfsUri &targetDir, const QString &name, const QString &localFile,
+             QString *error) override;
+    bool putWithReplace(const VfsUri &targetDir, const QString &name, const QString &localFile,
+                        QString *error, bool replaceExisting) override;
 };

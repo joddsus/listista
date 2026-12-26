@@ -1,4 +1,5 @@
 #include "redo.h"
+#include "noreplace.h"
 
 #include "rawname.h"
 #include "recoverybin.h"
@@ -145,7 +146,7 @@ Status redoRename(UndoStack::Entry *entry, QString *error, const FileOps::Progre
     }
 
     if (Vfs::isLocal(source) && Vfs::isLocal(destination)) {
-        if (!QFile::rename(Vfs::localPathOf(source), Vfs::localPathOf(destination))) {
+        if (!NoReplace::rename(Vfs::localPathOf(source), Vfs::localPathOf(destination))) {
             if (error)
                 *error = QObject::tr("Could not rename %1.").arg(nameOf(source));
             return Status::Refused;

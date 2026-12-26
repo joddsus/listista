@@ -375,16 +375,21 @@ bool Vfs::listNames(const QString &uri, bool includeHidden, QVector<Entry> *entr
 
 bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error,
                 const std::function<void(qint64, qint64)> &progress,
-                const std::function<bool()> &cancelled)
+                const std::function<bool()> &cancelled, bool replaceExisting)
 {
     const VfsUri parsed = VfsUri::parse(uri);
 
     if (parsed.scheme == QLatin1String("file")) {
-        if (QFile::exists(targetFile))
+        // QFile::copy refuses a name that is already taken, so a fresh copy
+        // can never replace a file the user did not approve. Only an approved
+        // replacement removes the old target first.
+        if (replaceExisting && QFile::exists(targetFile))
             QFile::remove(targetFile);
         if (!QFile::copy(parsed.path, targetFile)) {
             if (error)
-                *error = QStringLiteral("Could not copy %1").arg(parsed.path);
+                *error = QFile::exists(targetFile)
+                    ? QStringLiteral("%1 already exists").arg(targetFile)
+                    : QStringLiteral("Could not copy %1").arg(parsed.path);
             return false;
         }
         if (progress) {
@@ -402,8 +407,9 @@ bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error,
     }
 
     if (progress || cancelled)
-        return backend->fetchCancellable(parsed, targetFile, error, progress, cancelled);
-    return backend->fetch(parsed, targetFile, error);
+        return backend->fetchCancellableWithReplace(parsed, targetFile, error, progress, cancelled,
+                                                    replaceExisting);
+    return backend->fetchWithReplace(parsed, targetFile, error, replaceExisting);
 }
 
 bool Vfs::fetchHead(const QString &uri, qint64 maxBytes, QByteArray *data, QString *error,
@@ -481,13 +487,14 @@ bool Vfs::rename(const QString &uri, const QString &newName, QString *newUri, QS
     return backend->rename(parsed, newName, newUri, error);
 }
 
-bool Vfs::put(const QString &targetUri, const QString &name, const QString &localFile, QString *error)
+bool Vfs::put(const QString &targetUri, const QString &name, const QString &localFile, QString *error,
+              bool replaceExisting)
 {
     const VfsUri parsed = VfsUri::parse(targetUri);
     VfsBackend *backend = backendFor(parsed.scheme);
     if (!backend)
         return false;
-    return backend->put(parsed, name, localFile, error);
+    return backend->putWithReplace(parsed, name, localFile, error, replaceExisting);
 }
 
 QStringList Vfs::schemes() const

@@ -79,8 +79,16 @@ public:
         return list(uri, includeHidden, entries, error);
     }
     // Materialise a file into a local path. Used for opening and for copying
-    // out of archives and remote locations.
+    // out of archives and remote locations. A target that already exists is
+    // refused: publishing a fresh copy never replaces a file the user did not
+    // approve. fetchWithReplace takes the caller's approval for that file.
     virtual bool fetch(const VfsUri &uri, const QString &targetFile, QString *error) = 0;
+    virtual bool fetchWithReplace(const VfsUri &uri, const QString &targetFile, QString *error,
+                                  bool replaceExisting)
+    {
+        Q_UNUSED(replaceExisting)
+        return fetch(uri, targetFile, error);
+    }
     // Fetch that can be watched and stopped: `progress` is called with the
     // bytes written so far and the total when known (0 when not), and
     // `cancelled` is polled while reading; a true answer stops the fetch and
@@ -93,6 +101,14 @@ public:
         Q_UNUSED(progress)
         Q_UNUSED(cancelled)
         return fetch(uri, targetFile, error);
+    }
+    virtual bool fetchCancellableWithReplace(
+        const VfsUri &uri, const QString &targetFile, QString *error,
+        const std::function<void(qint64, qint64)> &progress,
+        const std::function<bool()> &cancelled, bool replaceExisting)
+    {
+        Q_UNUSED(replaceExisting)
+        return fetchCancellable(uri, targetFile, error, progress, cancelled);
     }
     // Read only the first `maxBytes` bytes of an entry into `data`, without
     // writing the entry anywhere. A backend that cannot read a head on its own
@@ -149,6 +165,12 @@ public:
             *error = QStringLiteral("This location is read-only.");
         return false;
     }
+    virtual bool putWithReplace(const VfsUri &targetDir, const QString &name,
+                                const QString &localFile, QString *error, bool replaceExisting)
+    {
+        Q_UNUSED(replaceExisting)
+        return put(targetDir, name, localFile, error);
+    }
 };
 
 // The single entry point to every backend. Callers never talk to a backend
@@ -169,7 +191,8 @@ public:
     bool listNames(const QString &uri, bool includeHidden, QVector<Entry> *entries, QString *error);
     bool fetch(const QString &uri, const QString &targetFile, QString *error,
                const std::function<void(qint64, qint64)> &progress = std::function<void(qint64, qint64)>(),
-               const std::function<bool()> &cancelled = std::function<bool()>());
+               const std::function<bool()> &cancelled = std::function<bool()>(),
+               bool replaceExisting = false);
     // The same for just the head of an entry. See VfsBackend::fetchHead.
     bool fetchHead(const QString &uri, qint64 maxBytes, QByteArray *data, QString *error,
                    const std::function<void(qint64, qint64)> &progress = std::function<void(qint64, qint64)>(),
@@ -178,7 +201,8 @@ public:
     bool mkdir(const QString &parentUri, const QString &name, QString *error);
     bool remove(const QString &uri, bool recursive, QString *error);
     bool rename(const QString &uri, const QString &newName, QString *newUri, QString *error);
-    bool put(const QString &targetUri, const QString &name, const QString &localFile, QString *error);
+    bool put(const QString &targetUri, const QString &name, const QString &localFile, QString *error,
+             bool replaceExisting = true);
     QStringList schemes() const;
 
     // Convenience used by the UI and by drop targets.

@@ -28,6 +28,10 @@ QString findDefaultIdentity(const QString &sshDirectory);
 // Convenience for the user's own ~/.ssh.
 QString defaultIdentityFile();
 
+// The known_hosts file used for host-key checks: the configured one, or
+// ~/.ssh/known_hosts when the user chose no file.
+QString knownHostsFor(const Options &options);
+
 // Returns `identityFile` + ".pub" when that file exists, otherwise empty.
 QString publicKeyFor(const QString &identityFile);
 

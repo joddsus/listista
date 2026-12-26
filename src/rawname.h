@@ -687,6 +687,19 @@ inline QUrl fileUrl(const QByteArray &path)
 // Copies one entry by its bytes. A file is staged beside the destination,
 // flushed, read back and compared by SHA-256, given the source's mode and
 // timestamps, and only then renamed into place. A folder is walked with the
+// True when two byte paths name the same entry. lstat keeps a link distinct
+// from the file it points at, so replacing a link is not a no-op.
+inline bool sameEntry(const QByteArray &a, const QByteArray &b)
+{
+    if (a == b)
+        return true;
+    struct stat first;
+    struct stat second;
+    return ::lstat(a.constData(), &first) == 0
+        && ::lstat(b.constData(), &second) == 0
+        && first.st_dev == second.st_dev && first.st_ino == second.st_ino;
+}
+
 // same raw reads, and a symlink is copied as a link. Nothing is left behind at
 // the destination when any step fails. With `replaceExisting` the destination
 // is swapped out only for a complete copy: a file by one rename, a folder
@@ -704,6 +717,12 @@ inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
             *error = QObject::tr("Could not copy %1: it is not there").arg(detail::leafDisplay(source));
         return false;
     }
+
+    // Copying an entry onto itself leaves the original alone, like the
+    // ordinary transfer. Moving has its own check below so removeTree never
+    // runs on the source.
+    if (!replaceExisting && sameEntry(source, destination))
+        return true;
 
     if (S_ISLNK(info.st_mode))
         return detail::copyLinkBytes(source, destination, progress, error, replaceExisting);
@@ -831,6 +850,8 @@ inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
                       const FileOps::Progress &progress, QString *error,
                       QByteArray *digest = nullptr, bool replaceExisting = false)
 {
+    if (sameEntry(source, destination) && detail::existsBytes(source))
+        return true;
     if (!copyEntry(source, destination, progress, error, digest, replaceExisting))
         return false;
 
@@ -1079,6 +1100,11 @@ inline bool rename(const QByteArray &target, const QString &newName, QByteArray 
 inline QUrl fileUrl(const QByteArray &path)
 {
     return QUrl::fromLocalFile(QFile::decodeName(path));
+}
+
+inline bool sameEntry(const QByteArray &a, const QByteArray &b)
+{
+    return a == b;
 }
 
 inline bool copyEntry(const QByteArray &source, const QByteArray &destination,

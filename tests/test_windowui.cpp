@@ -26,6 +26,7 @@
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include <QLineEdit>
@@ -282,6 +283,8 @@ private slots:
     void readOnlyCommandsRefuseInTheStatusLine();
     void rawNamedTextFileOpensEditsAndSavesInBuiltInEditor();
     void rawNamedBinaryOpensExternally();
+    void rawNamedTextSaveConflictOverwrite();
+    void rawNamedTextSaveConflictReload();
 
 private:
     QTemporaryDir m_config;
@@ -1757,6 +1760,201 @@ void TestWindowUi::rawNamedBinaryOpensExternally()
     QCOMPARE(catcher.urls.size(), 1);
     QCOMPARE(catcher.urls.first(), RawName::fileUrl(rawPath));
     QCOMPARE(readRawFile(rawPath), content);
+#endif
+}
+
+// Opens a real raw-named text file in the built-in editor, changes it on disk
+// while the editor is open, and presses Save. The driver edits the editor,
+// writes the external change, then answers the conflict prompt.
+void TestWindowUi::rawNamedTextSaveConflictOverwrite()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QByteArray rawName = QByteArrayLiteral("conflict-\xff.txt");
+    const QByteArray rawPath = QFile::encodeName(folder.path()) + '/' + rawName;
+    const QByteArray original = QByteArrayLiteral("hello raw");
+    if (!createRawFile(rawPath, original))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    struct stat initial;
+    QVERIFY(::stat(rawPath.constData(), &initial) == 0);
+
+    MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
+    window.resize(900, 600);
+    window.show();
+    Panel *source = window.sourcePanel();
+    QTRY_VERIFY_WITH_TIMEOUT(source->model()->rowCount() > 0, 10000);
+    window.setActivePanel(source);
+    int row = -1;
+    for (int r = 0; r < source->model()->rowCount(); ++r) {
+        const QVector<Entry> entries = source->model()->entriesForRows({r});
+        if (!entries.isEmpty() && entries.first().rawName == rawName) {
+            row = r;
+            break;
+        }
+    }
+    QVERIFY2(row >= 0, "the raw-named file is missing from the listing");
+    const QModelIndex index = source->model()->index(row, 0);
+    source->view()->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(index);
+    source->view()->setFocus();
+
+    bool sawEditor = false;
+    bool sawPrompt = false;
+    bool pressedYes = false;
+    int editorsSeen = 0;
+    QTimer driver;
+    driver.setInterval(100);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        if (auto *box = qobject_cast<QMessageBox *>(dialog)) {
+            sawPrompt = true;
+            if (QAbstractButton *yes = box->button(QMessageBox::Yes)) {
+                pressedYes = true;
+                QTest::mouseClick(yes, Qt::LeftButton);
+            } else {
+                box->accept();
+            }
+            return;
+        }
+        auto *editor = dialog->findChild<QPlainTextEdit *>();
+        if (!editor) {
+            dialog->reject();
+            return;
+        }
+        if (editorsSeen == 0) {
+            sawEditor = true;
+            editorsSeen = 1;
+            editor->setPlainText(QStringLiteral("hello raw edited"));
+            // Same size and same second as the original, but a later
+            // millisecond: only a sub-second check sees this change.
+            createRawFile(rawPath, QByteArrayLiteral("EXTERNAL!"));
+#if defined(Q_OS_MACOS)
+            const struct timespec initialTime = initial.st_mtimespec;
+#else
+            const struct timespec initialTime = initial.st_mtim;
+#endif
+            struct timespec times[2];
+            times[0].tv_sec = 0;
+            times[0].tv_nsec = UTIME_OMIT;
+            times[1].tv_sec = initialTime.tv_sec;
+            times[1].tv_nsec = initialTime.tv_nsec + 5000000;
+            if (times[1].tv_nsec >= 1000000000) {
+                times[1].tv_sec += 1;
+                times[1].tv_nsec -= 1000000000;
+            }
+            ::utimensat(AT_FDCWD, rawPath.constData(), times, 0);
+            if (auto *buttons = dialog->findChild<QDialogButtonBox *>())
+                if (QAbstractButton *save = buttons->button(QDialogButtonBox::Save))
+                    QTest::mouseClick(save, Qt::LeftButton);
+        } else {
+            dialog->reject();
+        }
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.edit"), context));
+    driver.stop();
+    window.close();
+
+    QVERIFY2(sawEditor, "the built-in editor did not open for the raw-named text file");
+    QVERIFY2(sawPrompt, "the external change was not noticed");
+    QVERIFY2(pressedYes, "the overwrite prompt had no Yes button");
+    QCOMPARE(readRawFile(rawPath), QByteArrayLiteral("hello raw edited"));
+    struct stat after;
+    QVERIFY(::stat(rawPath.constData(), &after) == 0);
+#endif
+}
+
+void TestWindowUi::rawNamedTextSaveConflictReload()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QByteArray rawName = QByteArrayLiteral("reload-\xff.txt");
+    const QByteArray rawPath = QFile::encodeName(folder.path()) + '/' + rawName;
+    const QByteArray external = QByteArrayLiteral("external change");
+    if (!createRawFile(rawPath, QByteArrayLiteral("hello raw")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
+    window.resize(900, 600);
+    window.show();
+    Panel *source = window.sourcePanel();
+    QTRY_VERIFY_WITH_TIMEOUT(source->model()->rowCount() > 0, 10000);
+    window.setActivePanel(source);
+    int row = -1;
+    for (int r = 0; r < source->model()->rowCount(); ++r) {
+        const QVector<Entry> entries = source->model()->entriesForRows({r});
+        if (!entries.isEmpty() && entries.first().rawName == rawName) {
+            row = r;
+            break;
+        }
+    }
+    QVERIFY2(row >= 0, "the raw-named file is missing from the listing");
+    const QModelIndex index = source->model()->index(row, 0);
+    source->view()->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect);
+    source->view()->setCurrentIndex(index);
+    source->view()->setFocus();
+
+    bool sawPrompt = false;
+    bool pressedNo = false;
+    bool sawReloaded = false;
+    QString reloadedText;
+    int editorsSeen = 0;
+    QTimer driver;
+    driver.setInterval(100);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        if (auto *box = qobject_cast<QMessageBox *>(dialog)) {
+            sawPrompt = true;
+            if (QAbstractButton *no = box->button(QMessageBox::No)) {
+                pressedNo = true;
+                QTest::mouseClick(no, Qt::LeftButton);
+            } else {
+                box->reject();
+            }
+            return;
+        }
+        auto *editor = dialog->findChild<QPlainTextEdit *>();
+        if (!editor) {
+            dialog->reject();
+            return;
+        }
+        if (editorsSeen == 0) {
+            editorsSeen = 1;
+            editor->setPlainText(QStringLiteral("hello raw edited"));
+            createRawFile(rawPath, external);
+            if (auto *buttons = dialog->findChild<QDialogButtonBox *>())
+                if (QAbstractButton *save = buttons->button(QDialogButtonBox::Save))
+                    QTest::mouseClick(save, Qt::LeftButton);
+        } else {
+            reloadedText = editor->toPlainText();
+            sawReloaded = true;
+            dialog->reject();
+        }
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.edit"), context));
+    driver.stop();
+    window.close();
+
+    QVERIFY2(sawPrompt, "the external change was not noticed");
+    QVERIFY2(pressedNo, "the overwrite prompt had no No button");
+    QVERIFY2(sawReloaded, "the editor did not reopen after declining to overwrite");
+    QCOMPARE(reloadedText, QString::fromLatin1(external));
+    QCOMPARE(readRawFile(rawPath), external);
+    struct stat after;
+    QVERIFY(::stat(rawPath.constData(), &after) == 0);
 #endif
 }
 

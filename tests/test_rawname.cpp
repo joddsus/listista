@@ -151,6 +151,7 @@ private slots:
     void restoreNeverOverwritesAnExistingName();
     void copyReportsTheDigestItVerified();
     void copyOpenAndTrashRoundTrip();
+    void copyAndMoveOntoSamePathAreNoOps();
     void rawFolderUrlCarriesTheExactBytes();
     void unsupportedSaysWhatIsWrong();
     void plainNameIsOneLeafAndNothingElse();
@@ -808,6 +809,49 @@ void TestRawName::plainNameIsOneLeafAndNothingElse()
     QVERIFY(!RawName::destinationAcceptsName(dir, QByteArrayLiteral("..")));
     // The probe removes what it made, so the folder is still empty.
     QVERIFY(QDir(folder.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+#endif
+}
+
+void TestRawName::copyAndMoveOntoSamePathAreNoOps()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    const QByteArray name = QByteArrayLiteral("self-\xff.txt");
+    const QByteArray source = join(folder.path(), name);
+    const QByteArray other = join(folder.path(), QByteArrayLiteral("other-\xff.txt"));
+    QVERIFY(createRaw(source, QByteArrayLiteral("keep me")));
+    QVERIFY(createRaw(other, QByteArrayLiteral("other")));
+
+    QVERIFY(RawName::sameEntry(source, source));
+    QVERIFY(!RawName::sameEntry(source, other));
+
+    QString error;
+    QVERIFY2(RawName::copyEntry(source, source, FileOps::Progress(), &error),
+             qPrintable(error));
+    QCOMPARE(readRaw(source), QByteArrayLiteral("keep me"));
+    QVERIFY2(RawName::moveEntry(source, source, FileOps::Progress(), &error),
+             qPrintable(error));
+    QVERIFY(existsRaw(source));
+    QCOMPARE(readRaw(source), QByteArrayLiteral("keep me"));
+
+    // A second name for the same inode is the same entry too, so a copy is
+    // still a no-op there; a failed link just skips that check.
+    const QByteArray linked = join(folder.path(), QByteArrayLiteral("link-\xff.txt"));
+    if (::link(source.constData(), linked.constData()) == 0) {
+        QVERIFY(RawName::sameEntry(source, linked));
+        QVERIFY2(RawName::copyEntry(source, linked, FileOps::Progress(), &error),
+                 qPrintable(error));
+        QCOMPARE(readRaw(source), QByteArrayLiteral("keep me"));
+        ::unlink(linked.constData());
+    }
+
+    ::unlink(source.constData());
+    ::unlink(other.constData());
 #endif
 }
 

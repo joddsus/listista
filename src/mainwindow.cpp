@@ -1082,32 +1082,36 @@ void MainWindow::viewFiles(bool edit)
     for (const QString &uri : uris) {
         const QString name = vfsLeafName(uri);
 
+        const QByteArray rawName = rawNameByUri.value(uri);
+        const bool rawLocal = Vfs::isLocal(uri) && !rawName.isEmpty();
+        const QByteArray rawPath = rawLocal
+            ? RawName::path(QFile::encodeName(Vfs::localPathOf(panel->uri())), rawName)
+            : QByteArray();
+        const QString local = Vfs::isLocal(uri) && !rawLocal ? Vfs::localPathOf(uri) : QString();
+
         // Binary or non-text: hand off to the system viewer/editor.
         QMimeDatabase db;
-        const QString local = Vfs::isLocal(uri) ? Vfs::localPathOf(uri) : QString();
         bool isText = false;
-        if (!local.isEmpty()) {
+        if (local.isEmpty() || rawLocal) {
+            // The lossy QString path cannot be handed to a MIME lookup, so a
+            // raw local name and a remote/archive entry share the suffix rule.
+            isText = name.endsWith(QLatin1String(".txt")) || name.endsWith(QLatin1String(".md"))
+                     || name.endsWith(QLatin1String(".cpp")) || name.endsWith(QLatin1String(".h"))
+                     || name.endsWith(QLatin1String(".py")) || name.endsWith(QLatin1String(".js"));
+        } else {
             const QMimeType mime = db.mimeTypeForFile(local);
             isText = mime.name().startsWith(QStringLiteral("text/"))
                      || mime.name() == QLatin1String("application/json")
                      || mime.name() == QLatin1String("application/xml");
-        } else {
-            isText = name.endsWith(QLatin1String(".txt")) || name.endsWith(QLatin1String(".md"))
-                     || name.endsWith(QLatin1String(".cpp")) || name.endsWith(QLatin1String(".h"))
-                     || name.endsWith(QLatin1String(".py")) || name.endsWith(QLatin1String(".js"));
-        }
-
-        const QByteArray rawName = rawNameByUri.value(uri);
-        if (!rawName.isEmpty() && Vfs::isLocal(uri)) {
-            // A raw-named binary is opened by its bytes: the URL carries them
-            // percent-encoded, and the desktop decodes them before running.
-            const QByteArray rawPath = RawName::path(
-                QFile::encodeName(Vfs::localPathOf(panel->uri())), rawName);
-            QDesktopServices::openUrl(RawName::fileUrl(rawPath));
-            continue;
         }
 
         if (!isText) {
+            if (rawLocal) {
+                // A raw-named binary is opened by its bytes: the URL carries
+                // them percent-encoded, and the desktop decodes them.
+                QDesktopServices::openUrl(RawName::fileUrl(rawPath));
+                continue;
+            }
             // Fetch remote/archive entries to a temp file first.
             QString target = local;
             if (target.isEmpty()) {
@@ -1136,11 +1140,9 @@ void MainWindow::viewFiles(bool edit)
         // A file written on Windows uses CRLF; the editor itself only holds
         // '\n', so the line endings are put back on save.
         bool crlf = false;
-        if (Vfs::isLocal(uri) && !rawName.isEmpty()) {
+        if (rawLocal) {
             // Read the raw-named file through its bytes: a QString path would
             // carry replacement characters and open the wrong file or none.
-            const QByteArray rawPath = RawName::path(
-                QFile::encodeName(Vfs::localPathOf(panel->uri())), rawName);
             int fd = ::open(rawPath.constData(), O_RDONLY);
             if (fd >= 0) {
                 struct stat st;
@@ -1273,11 +1275,9 @@ void MainWindow::viewFiles(bool edit)
             // endings instead of every line changing under the save.
             newData = TextDiff::withLineEndings(newData, crlf);
 
-            if (Vfs::isLocal(uri) && !rawName.isEmpty()) {
-                const QByteArray rawParent = QFile::encodeName(Vfs::localPathOf(panel->uri()));
-                const QByteArray rawDest = RawName::path(rawParent, rawName);
+            if (rawLocal) {
                 struct stat nowSt;
-                if (::stat(rawDest.constData(), &nowSt) == 0) {
+                if (::stat(rawPath.constData(), &nowSt) == 0) {
                     const QDateTime nowModified = QDateTime::fromSecsSinceEpoch(nowSt.st_mtime);
                     if (nowModified != diskModified || qint64(nowSt.st_size) != diskSize) {
                         const auto answer = QMessageBox::question(
@@ -1304,7 +1304,7 @@ void MainWindow::viewFiles(bool edit)
                     continue;
                 }
                 QString copyError;
-                if (!RawName::copyEntry(QFile::encodeName(tempPath), rawDest,
+                if (!RawName::copyEntry(QFile::encodeName(tempPath), rawPath,
                                         FileOps::Progress(), &copyError, nullptr, true)) {
                     QFile::remove(tempPath);
                     QMessageBox::warning(this, tr("Save"),

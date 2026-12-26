@@ -5697,9 +5697,12 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
         const QString src = entry.destinations.first();
         const QString dst = entry.sources.first();
         if (Vfs::isLocal(src) && Vfs::isLocal(dst)) {
-            if (!QFile::rename(src, dst)) {
+            QString renameError;
+            if (!RawName::renameEntry(QFile::encodeName(Vfs::localPathOf(src)),
+                                      QFile::encodeName(Vfs::localPathOf(dst)), &renameError)) {
                 if (error)
-                    *error = tr("Could not undo rename.");
+                    *error = renameError.isEmpty() ? tr("Could not undo rename.")
+                                                   : renameError;
                 return false;
             }
         } else {
@@ -5812,6 +5815,7 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
             const QString dst = entry.sources.at(i);
             if (Vfs::isLocal(src) && Vfs::isLocal(dst)) {
                 const QString path = Vfs::localPathOf(src);
+                const QString original = Vfs::localPathOf(dst);
                 const QString expected
                     = i < entry.fingerprints.size() ? entry.fingerprints.at(i) : QString();
                 if (!expected.isEmpty() && QFileInfo::exists(path)
@@ -5826,9 +5830,13 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
                         *error = tr("%1 is no longer there.").arg(QFileInfo(path).fileName());
                     return false;
                 }
-                if (!QFile::rename(path, dst)) {
+                QString renameError;
+                if (!RawName::renameEntry(QFile::encodeName(path), QFile::encodeName(original),
+                                          &renameError)) {
                     if (error)
-                        *error = tr("Could not move %1 back.").arg(path);
+                        *error = renameError.isEmpty()
+                            ? tr("Could not move %1 back.").arg(QFileInfo(path).fileName())
+                            : renameError;
                     return false;
                 }
             } else {

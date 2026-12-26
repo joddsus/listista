@@ -4324,21 +4324,28 @@ QString trashBaseDir()
     return dataHome + QStringLiteral("/Trash");
 }
 
-QString uniqueTrashName(const QString &filesDir, const QString &name)
+QString uniqueTrashName(const QString &filesDir, const QString &infoDir, const QString &name)
 {
-    if (!entryExists(QDir(filesDir).filePath(name)))
+    const auto isFree = [&](const QString &candidate) {
+        return !entryExists(QDir(filesDir).filePath(candidate))
+            && !entryExists(QDir(infoDir).filePath(candidate + QStringLiteral(".trashinfo")));
+    };
+    if (isFree(name))
         return name;
 
     const QFileInfo info(name);
     const QString base = info.completeBaseName().isEmpty() ? name : info.completeBaseName();
     const QString suffix = info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix();
 
-    for (int i = 2; i < 10000; ++i) {
+    // Keep searching until both the stored file and its record have a free
+    // name: falling back to the original name would overwrite the old record
+    // (and an existing stored file would refuse the move anyway).
+    for (quint64 i = 2; i < 1000000000ULL; ++i) {
         const QString candidate = QStringLiteral("%1.%2%3").arg(base).arg(i).arg(suffix);
-        if (!entryExists(QDir(filesDir).filePath(candidate)))
+        if (isFree(candidate))
             return candidate;
     }
-    return name;
+    return QString();
 }
 
 } // namespace
@@ -4411,12 +4418,21 @@ TrashResult moveToTrashDetailed(const QStringList &paths, const Progress &progre
             continue;
         }
 
-        const QString trashName = uniqueTrashName(filesDir, info.fileName());
+        const QString trashName = uniqueTrashName(filesDir, infoDir, info.fileName());
+        if (trashName.isEmpty()) {
+            result.failed.append(path);
+            result.errors.append(QObject::tr("Could not find a free name in the trash for %1")
+                                     .arg(info.fileName()));
+            itemFinished();
+            continue;
+        }
         const QString targetPath = QDir(filesDir).filePath(trashName);
         const QString infoPath = QDir(infoDir).filePath(trashName + QStringLiteral(".trashinfo"));
 
         QFile infoFile(infoPath);
-        if (!infoFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        // NewOnly: a record that appeared under this name in the meantime must
+        // not be overwritten with the path of a different file.
+        if (!infoFile.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             result.failed.append(path);
             result.errors.append(QObject::tr("Could not write %1").arg(infoPath));
             itemFinished();
@@ -4424,12 +4440,20 @@ TrashResult moveToTrashDetailed(const QStringList &paths, const Progress &progre
         }
 
         const QByteArray encodedPath = QUrl::toPercentEncoding(info.absoluteFilePath(), "/");
-        infoFile.write("[Trash Info]\nPath=" + encodedPath + "\nDeletionDate="
-                       + QDateTime::currentDateTime()
-                             .toString(QStringLiteral("yyyy-MM-ddThh:mm:ss"))
-                             .toUtf8()
-                       + "\n");
+        const QByteArray record = "[Trash Info]\nPath=" + encodedPath + "\nDeletionDate="
+            + QDateTime::currentDateTime()
+                  .toString(QStringLiteral("yyyy-MM-ddThh:mm:ss"))
+                  .toUtf8()
+            + "\n";
+        const bool wroteRecord = infoFile.write(record) == record.size();
         infoFile.close();
+        if (!wroteRecord) {
+            QFile::remove(infoPath);
+            result.failed.append(path);
+            result.errors.append(QObject::tr("Could not write %1").arg(infoPath));
+            itemFinished();
+            continue;
+        }
 
         if (NoReplace::rename(info.absoluteFilePath(), targetPath)) {
             result.trashed.append(path);

@@ -1678,10 +1678,14 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
     QByteArray target = targetIn;
     // The name a kept copy takes beside an existing entry, in the same
     // "stem (2).ext" spelling the ordinary transfer uses.
-    const auto keepBoth = [&target]() {
+    const auto keepBoth = [&target]() -> bool {
         const QByteArray parent = RawName::detail::parentPath(target);
         const QByteArray leaf = target.mid(target.lastIndexOf('/') + 1);
-        target = RawName::path(parent, RawName::uniqueName(parent, leaf));
+        const QByteArray kept = RawName::uniqueName(parent, leaf);
+        if (kept.isEmpty())
+            return false;
+        target = RawName::path(parent, kept);
+        return true;
     };
     const auto ask = [&](int *action) {
         if (!progress.conflict) {
@@ -1720,7 +1724,11 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
                 return FileOps::CopyAborted;
             }
             if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
-                keepBoth();
+                if (!keepBoth()) {
+                    if (error)
+                        *error = QObject::tr("Could not find a free name for %1").arg(displayLeaf);
+                    return FileOps::CopyFailed;
+                }
             } else {
                 replace = true;
             }
@@ -1792,7 +1800,11 @@ FileOps::CopyStatus copyRawTree(const QByteArray &source, const QByteArray &targ
             return FileOps::CopyAborted;
         }
         if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
-            keepBoth();
+            if (!keepBoth()) {
+                if (error)
+                    *error = QObject::tr("Could not find a free name for %1").arg(displayLeaf);
+                return FileOps::CopyFailed;
+            }
         } else {
             created = false;
         }
@@ -1923,6 +1935,11 @@ FileOps::CopyStatus copyRecursivelyImpl(const QString &source, const QString &ta
         if (action == FileOps::ConflictKeepBoth || action == FileOps::ConflictKeepBothAll) {
             destination = uniqueTarget(QFileInfo(target).absolutePath(), QFileInfo(target).fileName());
             replaceApproved = false;
+            if (destination.isEmpty()) {
+                if (error)
+                    *error = QObject::tr("Could not find a free name for %1").arg(info.fileName());
+                return FileOps::CopyFailed;
+            }
         } else {
             // Replace / ReplaceAll: the user approved replacing this file.
             replaceApproved = true;
@@ -2156,13 +2173,13 @@ QString uniqueTargetAvoiding(const QString &targetDir, const QString &name,
     const QString base = info.completeBaseName().isEmpty() ? name : info.completeBaseName();
     const QString suffix = info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix();
 
-    for (int i = 2; i < 10000; ++i) {
+    for (quint64 i = 2; i < 1000000000ULL; ++i) {
         candidate = QDir(targetDir).filePath(QStringLiteral("%1 (%2)%3").arg(base).arg(i).arg(suffix));
         if (!QFileInfo::exists(candidate) && !QFileInfo(candidate).isSymLink()
             && !taken.contains(candidate))
             return candidate;
     }
-    return QDir(targetDir).filePath(name);
+    return QString();
 }
 
 QString uniqueTarget(const QString &targetDir, const QString &name)
@@ -2367,6 +2384,12 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
             destination = uniqueTargetAvoiding(targetDir, info.fileName(), plannedPaths);
             destinationExisted = false;
             keptBoth = true;
+        }
+        if (keptBoth && destination.isEmpty()) {
+            result.failed.append(source);
+            if (error)
+                *error = QObject::tr("Could not find a free name for %1").arg(info.fileName());
+            continue;
         }
 
         const QString finalName = QFileInfo(destination).fileName();
@@ -2830,6 +2853,12 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
             target = uniqueTargetAvoiding(targetDir, name, plannedPaths);
             destinationExisted = false;
             keptBoth = true;
+        }
+        if (keptBoth && target.isEmpty()) {
+            result.failed.append(item.uri);
+            if (error)
+                *error = QObject::tr("Could not find a free name for %1").arg(name);
+            continue;
         }
 
         const QString finalName = QFileInfo(target).fileName();
@@ -4657,13 +4686,20 @@ bool restoreFromTrash(const QStringList &trashNames, QString *error)
                                                                       : info.completeBaseName();
             const QString suffix = info.suffix().isEmpty() ? QString()
                                                            : QStringLiteral(".") + info.suffix();
-            for (int i = 2; i < 10000; ++i) {
+            dest.clear();
+            for (quint64 i = 2; i < 1000000000ULL; ++i) {
                 const QString candidate = QDir(dir).filePath(
                     QStringLiteral("%1 (%2)%3").arg(baseName).arg(i).arg(suffix));
                 if (!entryExists(candidate)) {
                     dest = candidate;
                     break;
                 }
+            }
+            if (dest.isEmpty()) {
+                if (error)
+                    *error = QObject::tr("There is no free name to restore %1 to")
+                                 .arg(info.fileName());
+                return false;
             }
         }
 

@@ -5438,8 +5438,14 @@ void MainWindow::startRawTransfer(const QVector<Entry> &entries, const QByteArra
                 }
                 if (action == FileOps::ConflictKeepBoth
                     || action == FileOps::ConflictKeepBothAll) {
-                    destination = RawName::path(
-                        targetDir, RawName::uniqueName(targetDir, entry.rawName));
+                    const QByteArray kept = RawName::uniqueName(targetDir, entry.rawName);
+                    if (kept.isEmpty()) {
+                        failed.append(entry.name);
+                        if (error)
+                            *error = tr("Could not find a free name for %1").arg(entry.name);
+                        continue;
+                    }
+                    destination = RawName::path(targetDir, kept);
                 } else {
                     replaceExisting = true;
                 }

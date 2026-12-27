@@ -782,13 +782,13 @@ inline QByteArray uniqueName(const QByteArray &dir, const QByteArray &name)
     const int dot = name.lastIndexOf('.');
     const QByteArray stem = dot > 0 ? name.left(dot) : name;
     const QByteArray suffix = dot > 0 ? name.mid(dot) : QByteArray();
-    for (int i = 2; i < 10000; ++i) {
+    for (quint64 i = 2; i < 1000000000ULL; ++i) {
         const QByteArray candidate
             = stem + " (" + QByteArray::number(i) + ')' + suffix;
         if (!detail::existsBytes(path(dir, candidate)))
             return candidate;
     }
-    return name;
+    return QByteArray();
 }
 
 // Percent-encoded bytes, for a clipboard payload that has to carry a name no
@@ -1017,7 +1017,7 @@ inline bool restoreFromTrash(const QByteArray &trashBase, const QByteArray &stor
         const int dot = leaf.lastIndexOf('.');
         const QByteArray stem = dot > 0 ? leaf.left(dot) : leaf;
         const QByteArray suffix = dot > 0 ? leaf.mid(dot) : QByteArray();
-        for (int i = 2; i < 10000 && destination == original; ++i) {
+        for (quint64 i = 2; i < 1000000000ULL && destination == original; ++i) {
             const QByteArray candidate = parent + stem + " (" + QByteArray::number(i) + ')'
                 + suffix;
             if (!detail::existsBytes(candidate))

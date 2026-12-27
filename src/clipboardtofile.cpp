@@ -43,12 +43,12 @@ QString uniquePath(const QString &directory, const QString &baseName)
     const QString base = info.completeBaseName().isEmpty() ? baseName : info.completeBaseName();
     const QString suffix = info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix();
 
-    for (int i = 2; i < 10000; ++i) {
+    for (quint64 i = 2; i < 1000000000ULL; ++i) {
         candidate = QDir(directory).filePath(QStringLiteral("%1 (%2)%3").arg(base).arg(i).arg(suffix));
         if (!QFileInfo::exists(candidate))
             return candidate;
     }
-    return QDir(directory).filePath(baseName);
+    return QString();
 }
 
 bool saveText(const QString &directory, const QString &text, QString *writtenPath,
@@ -62,6 +62,11 @@ bool saveText(const QString &directory, const QString &text, QString *writtenPat
 
     const QString name = suggestedName(false, true, text);
     const QString path = uniquePath(directory, name);
+    if (path.isEmpty()) {
+        if (error)
+            *error = QObject::tr("Could not find a free name for %1").arg(directory);
+        return false;
+    }
 
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
@@ -99,6 +104,11 @@ bool saveImage(const QString &directory, const QImage &image, QString *writtenPa
     }
 
     const QString path = uniquePath(directory, QStringLiteral("clipboard.png"));
+    if (path.isEmpty()) {
+        if (error)
+            *error = QObject::tr("Could not find a free name for %1").arg(directory);
+        return false;
+    }
     QImageWriter writer(path, "png");
     if (!writer.write(image)) {
         if (error)

@@ -21,11 +21,56 @@
 #include "listerview.h"
 #include "mainwindow.h"
 #include "panel.h"
+#include "rawname.h"
 #include "vfs.h"
 #include "vfs_archive.h"
 #include "vfs_local.h"
 
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace {
+
+#if defined(Q_OS_UNIX)
+bool createRawFile(const QByteArray &path, const QByteArray &content)
+{
+    const int fd = ::open(path.constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    const bool written = ::write(fd, content.constData(), size_t(content.size()))
+        == qint64(content.size());
+    ::close(fd);
+    return written;
+}
+
+QByteArray readRawFile(const QByteArray &path)
+{
+    QByteArray data;
+    const int fd = ::open(path.constData(), O_RDONLY);
+    if (fd < 0)
+        return data;
+    char buffer[4096];
+    for (;;) {
+        const ssize_t got = ::read(fd, buffer, sizeof buffer);
+        if (got <= 0)
+            break;
+        data.append(buffer, int(got));
+    }
+    ::close(fd);
+    return data;
+}
+
+bool canMakeRawName(const QTemporaryDir &folder)
+{
+    const QByteArray probe = QFile::encodeName(folder.path()) + QByteArrayLiteral("/.raw-probe-\xff");
+    if (!createRawFile(probe, QByteArrayLiteral("x")))
+        return false;
+    ::unlink(probe.constData());
+    return true;
+}
+#endif
 
 bool writeFile(const QString &path, const QByteArray &data)
 {
@@ -99,6 +144,10 @@ private slots:
     void ordinaryMoveUndoPutsTheFileBack();
     void undoRenameRefusesOccupiedOriginalName();
     void trashNameDoesNotOverwriteOrphanInfo();
+    void keepBothRawNameFindsNextNameAfterOldLimit();
+    void keepBothCopyFindsNextNameAfterOldLimit();
+    void restoreFromTrashFindsNextNameAfterOldLimit();
+    void rawRestoreFromTrashFindsNextNameAfterOldLimit();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -237,6 +286,145 @@ void TestCoreRegressions::trashNameDoesNotOverwriteOrphanInfo()
     QVERIFY(QString::fromUtf8(readFile(newInfo)).contains(source));
     QCOMPARE(readFile(base + QStringLiteral("/files/") + result.names.first()),
              QByteArray("the file being trashed now"));
+}
+
+void TestCoreRegressions::keepBothRawNameFindsNextNameAfterOldLimit()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    const QByteArray leaf = QByteArrayLiteral("keep-\xff.txt");
+    const QByteArray dir = QFile::encodeName(folder.path());
+    QVERIFY(createRawFile(dir + '/' + leaf, QByteArrayLiteral("existing")));
+    for (int i = 2; i < 10000; ++i) {
+        const QByteArray name = QByteArrayLiteral("keep-\xff (") + QByteArray::number(i)
+            + QByteArrayLiteral(").txt");
+        QVERIFY(createRawFile(dir + '/' + name, QByteArrayLiteral("taken")));
+    }
+
+    const QByteArray unique = RawName::uniqueName(dir, leaf);
+    QCOMPARE(unique, QByteArrayLiteral("keep-\xff (10000).txt"));
+
+    for (int i = 2; i < 10000; ++i) {
+        const QByteArray name = QByteArrayLiteral("keep-\xff (") + QByteArray::number(i)
+            + QByteArrayLiteral(").txt");
+        ::unlink((dir + '/' + name).constData());
+    }
+    ::unlink((dir + '/' + leaf).constData());
+    ::rmdir(dir.constData());
+#endif
+}
+
+void TestCoreRegressions::keepBothCopyFindsNextNameAfterOldLimit()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sourceDir = tmp.path() + QStringLiteral("/source");
+    const QString targetDir = tmp.path() + QStringLiteral("/dest");
+    QVERIFY(QDir().mkpath(sourceDir));
+    QVERIFY(QDir().mkpath(targetDir));
+
+    const QString source = QDir(sourceDir).filePath(QStringLiteral("bulk.bin"));
+    QVERIFY(writeFile(source, "new data"));
+    QVERIFY(writeFile(QDir(targetDir).filePath(QStringLiteral("bulk.bin")), "old data"));
+    for (int i = 2; i < 10000; ++i) {
+        const QString name = QStringLiteral("bulk (%1).bin").arg(i);
+        QVERIFY(writeFile(QDir(targetDir).filePath(name), "taken"));
+    }
+
+    FileOps::Progress progress;
+    progress.conflict = [](const QString &, const QString &) {
+        return FileOps::ConflictKeepBoth;
+    };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, targetDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QVERIFY(error.isEmpty());
+
+    QCOMPARE(readFile(QDir(targetDir).filePath(QStringLiteral("bulk.bin"))),
+             QByteArray("old data"));
+    QCOMPARE(readFile(QDir(targetDir).filePath(QStringLiteral("bulk (10000).bin"))),
+             QByteArray("new data"));
+}
+
+void TestCoreRegressions::restoreFromTrashFindsNextNameAfterOldLimit()
+{
+    const QString source = QDir(sourcePath()).filePath(QStringLiteral("restore-me.txt"));
+    QVERIFY(writeFile(source, "from the trash"));
+
+    const FileOps::TrashResult trashed = FileOps::moveToTrashDetailed({source});
+    QVERIFY2(trashed.failed.isEmpty(), qPrintable(trashed.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(trashed.names.size(), 1);
+    QVERIFY(!QFileInfo::exists(source));
+
+    QVERIFY(writeFile(source, "occupied original"));
+    for (int i = 2; i < 10000; ++i) {
+        const QString name = QStringLiteral("restore-me (%1).txt").arg(i);
+        QVERIFY(writeFile(QDir(sourcePath()).filePath(name), "taken"));
+    }
+
+    QString error;
+    QVERIFY2(FileOps::restoreFromTrash(trashed.names, &error), qPrintable(error));
+    QCOMPARE(readFile(source), QByteArray("occupied original"));
+    QCOMPARE(readFile(QDir(sourcePath()).filePath(QStringLiteral("restore-me (10000).txt"))),
+             QByteArray("from the trash"));
+    QVERIFY(!QFileInfo::exists(QDir(m_config.path())
+                                   .filePath(QStringLiteral("Trash/info/") + trashed.names.first()
+                                             + QStringLiteral(".trashinfo"))));
+}
+
+void TestCoreRegressions::rawRestoreFromTrashFindsNextNameAfterOldLimit()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir folder;
+    QTemporaryDir base;
+    QVERIFY(folder.isValid());
+    QVERIFY(base.isValid());
+    if (!canMakeRawName(folder))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    const QByteArray leaf = QByteArrayLiteral("raw-\xff.txt");
+    const QByteArray dir = QFile::encodeName(folder.path());
+    const QByteArray original = dir + '/' + leaf;
+    QVERIFY(createRawFile(original, QByteArrayLiteral("from the trash")));
+
+    QString error;
+    QByteArray stored;
+    QVERIFY2(RawName::trash(original, QFile::encodeName(base.path()), &error, &stored),
+             qPrintable(error));
+    QVERIFY(!stored.isEmpty());
+
+    QVERIFY(createRawFile(original, QByteArrayLiteral("occupied original")));
+    for (int i = 2; i < 10000; ++i) {
+        const QByteArray name = QByteArrayLiteral("raw-\xff (") + QByteArray::number(i)
+            + QByteArrayLiteral(").txt");
+        QVERIFY(createRawFile(dir + '/' + name, QByteArrayLiteral("taken")));
+    }
+
+    QByteArray restored;
+    QVERIFY2(RawName::restoreFromTrash(QFile::encodeName(base.path()), stored, &error, &restored),
+             qPrintable(error));
+    QCOMPARE(restored, dir + QByteArrayLiteral("/raw-\xff (10000).txt"));
+    QCOMPARE(readRawFile(original), QByteArrayLiteral("occupied original"));
+    QCOMPARE(readRawFile(restored), QByteArrayLiteral("from the trash"));
+
+    for (int i = 2; i < 10000; ++i) {
+        const QByteArray name = QByteArrayLiteral("raw-\xff (") + QByteArray::number(i)
+            + QByteArrayLiteral(").txt");
+        ::unlink((dir + '/' + name).constData());
+    }
+    ::unlink(dir + QByteArrayLiteral("/raw-\xff (10000).txt").constData());
+    ::unlink(original.constData());
+    ::rmdir(dir.constData());
+#endif
 }
 
 QTEST_MAIN(TestCoreRegressions)

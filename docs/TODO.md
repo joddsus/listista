@@ -95,7 +95,8 @@ because CI runs as root.
 - A sparse file is still copied dense, a name that is not valid UTF-8 still
   cannot pass through `FileOps::copyAllResult` (the window's `RawName` route
   handles those), ENOSPC is still simulated with `RLIMIT_FSIZE`, and keep both
-  still falls back to the original name after 9,998 taken candidates.
+  no longer falls back to the original name after 9,998 taken candidates; it
+  keeps searching, and a job fails with an error if no free name exists.
 
 ## Stabilisation on main, and a defect in the copy (14 December 2026)
 
@@ -204,9 +205,8 @@ there and pass here.
 - A sparse file is copied dense, and a name that is not valid UTF-8 still cannot
   pass through `FileOps::copyAllResult`; the window copies those through
   `RawName`.
-- Keep both falls back to the original name after 9,998 taken candidates, so a
-  folder holding ten thousand copies of one name would replace the destination
-  instead of keeping both. Not reachable by hand, and not hit by any test.
+- Keep both no longer falls back to the original name after 9,998 taken
+  candidates; it keeps searching, and a job fails if no free name exists.
 
 The two defects this pass opened with — a destination near `PATH_MAX` failing on
 its staged name, and hard-linked files becoming separate copies — are fixed

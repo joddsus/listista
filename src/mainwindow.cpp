@@ -1,7 +1,4 @@
 #include "mainwindow.h"
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/stat.h>
 #include "command.h"
 #include "commandpalette.h"
 #include "dirmodel.h"
@@ -26,6 +23,7 @@
 #include "clipboardtofile.h"
 #include "checksummanifest.h"
 #include "textdiff.h"
+#include "rawtext.h"
 #include "pathsafety.h"
 #include "archivepaths.h"
 #include "propertiesbatch.h"
@@ -136,54 +134,6 @@
 #include <memory>
 
 namespace {
-
-#if defined(Q_OS_UNIX)
-// Sub-second precision, spelled st_mtim on Linux and st_mtimespec on macOS, so
-// an external edit in the same second is still noticed.
-qint64 modifiedMsOf(const struct stat &st)
-{
-#if defined(Q_OS_MACOS)
-    const qint64 nsec = qint64(st.st_mtimespec.tv_nsec);
-#else
-    const qint64 nsec = qint64(st.st_mtim.tv_nsec);
-#endif
-    return qint64(st.st_mtime) * 1000 + nsec / 1000000;
-}
-
-// Reads a raw-named text file by its bytes and fills the same snapshot fields
-// the ordinary path does.
-bool readRawFileText(const QByteArray &rawPath, QString *content,
-                     TextDiff::Encoding *encoding, bool *crlf,
-                     QDateTime *modified, qint64 *size)
-{
-    const int fd = ::open(rawPath.constData(), O_RDONLY);
-    if (fd < 0)
-        return false;
-    struct stat st;
-    if (::fstat(fd, &st) != 0) {
-        ::close(fd);
-        return false;
-    }
-    QByteArray raw;
-    raw.resize(st.st_size);
-    ssize_t got = 0;
-    while (got < st.st_size) {
-        const ssize_t r = ::read(fd, raw.data() + got, st.st_size - got);
-        if (r <= 0)
-            break;
-        got += r;
-    }
-    ::close(fd);
-    raw.resize(got);
-    bool latin1 = false;
-    *content = TextDiff::decodeText(raw, true, &latin1);
-    *encoding = latin1 ? TextDiff::Encoding::Latin1 : TextDiff::Encoding::Utf8;
-    *crlf = TextDiff::usesCrLf(raw);
-    *modified = QDateTime::fromMSecsSinceEpoch(modifiedMsOf(st));
-    *size = st.st_size;
-    return true;
-}
-#endif
 
 // The button bank is data: ids only. Everything a button can do is a command,
 // which is why the same list can be edited in a config file.
@@ -1220,8 +1170,8 @@ void MainWindow::viewFiles(bool edit)
         if (rawLocal) {
             // Read the raw-named file through its bytes: a QString path would
             // carry replacement characters and open the wrong file or none.
-            readable = readRawFileText(rawPath, &content, &encoding, &crlf,
-                                       &diskModified, &diskSize);
+            readable = RawText::readRawFileText(rawPath, &content, &encoding, &crlf,
+                                                &diskModified, &diskSize);
         } else if (Vfs::isLocal(uri)) {
             const QString path = Vfs::localPathOf(uri);
             QFile f(path);
@@ -1278,7 +1228,7 @@ void MainWindow::viewFiles(bool edit)
         // A raw name has no lossless QString path, so its writability is
         // asked of the byte path itself; the lossy path does not exist.
         const bool writable = rawLocal
-            ? (::access(rawPath.constData(), W_OK) == 0)
+            ? RawText::isWritable(rawPath)
             : Vfs::isLocal(uri) ? QFileInfo(Vfs::localPathOf(uri)).isWritable() : needUpload;
         const bool canSave = edit && writable;
         bool saved = false;
@@ -1331,11 +1281,10 @@ void MainWindow::viewFiles(bool edit)
             newData = TextDiff::withLineEndings(newData, crlf);
 
             if (rawLocal) {
-                struct stat nowSt;
-                if (::stat(rawPath.constData(), &nowSt) == 0) {
-                    const QDateTime nowModified
-                        = QDateTime::fromMSecsSinceEpoch(modifiedMsOf(nowSt));
-                    if (nowModified != diskModified || qint64(nowSt.st_size) != diskSize) {
+                QDateTime nowModified;
+                qint64 nowSize = -1;
+                if (RawText::statRawFile(rawPath, &nowModified, &nowSize)) {
+                    if (nowModified != diskModified || nowSize != diskSize) {
                         const auto answer = QMessageBox::question(
                             this, tr("Edit — %1").arg(name),
                             tr("%1 changed on disk while it was open. Replace those changes?")
@@ -1345,8 +1294,8 @@ void MainWindow::viewFiles(bool edit)
                             // Reload what is on disk now and reopen the editor,
                             // so the user sees the external text instead of
                             // retrying a save against a stale snapshot.
-                            readRawFileText(rawPath, &content, &encoding, &crlf,
-                                            &diskModified, &diskSize);
+                            RawText::readRawFileText(rawPath, &content, &encoding, &crlf,
+                                                     &diskModified, &diskSize);
                             continue;
                         }
                     }

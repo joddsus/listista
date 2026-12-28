@@ -24,6 +24,7 @@
 #include "mainwindow.h"
 #include "panel.h"
 #include "rawname.h"
+#include "rawtext.h"
 #include "vfs.h"
 #include "vfs_archive.h"
 #include "vfs_local.h"
@@ -192,6 +193,8 @@ private slots:
     void rawCopyEntryWriteFailureRemovesStagedFile();
     void localVfsCopiesKeepSparseFilesSparse();
     void duplicateFinderChecksWholeFileAfterPrefixMatch();
+    void rawTextReadRoundTripsOnEveryPlatform();
+    void rawTextSameSecondMillisecondEditOnEveryPlatform();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -840,6 +843,110 @@ void TestCoreRegressions::duplicateFinderChecksWholeFileAfterPrefixMatch()
     QCOMPARE(names, QStringList({QStringLiteral("a.bin"), QStringLiteral("b.bin")}));
     QCOMPARE(group.digest, QString::fromLatin1(
                               QCryptographicHash::hash(same, QCryptographicHash::Sha256).toHex()));
+}
+
+void TestCoreRegressions::rawTextReadRoundTripsOnEveryPlatform()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+
+    const QString utf8Path = QDir(folder.path()).filePath(QStringLiteral("utf8.txt"));
+    const QByteArray utf8Data = QByteArrayLiteral("Hei, verden\nlinje to\n");
+    QVERIFY(writeFile(utf8Path, utf8Data));
+
+    QString content;
+    TextDiff::Encoding encoding = TextDiff::Encoding::Latin1;
+    bool crlf = true;
+    QDateTime modified;
+    qint64 size = -1;
+    QVERIFY(RawText::readRawFileText(QFile::encodeName(utf8Path), &content, &encoding,
+                                     &crlf, &modified, &size));
+    QCOMPARE(content, QStringLiteral("Hei, verden\nlinje to\n"));
+    QVERIFY(encoding == TextDiff::Encoding::Utf8);
+    QCOMPARE(crlf, false);
+    QCOMPARE(size, qint64(utf8Data.size()));
+    QVERIFY(modified.isValid());
+    QVERIFY(qAbs(modified.msecsTo(QFileInfo(utf8Path).lastModified())) <= 20);
+
+    const QString latin1Path = QDir(folder.path()).filePath(QStringLiteral("latin1.txt"));
+    const QByteArray latin1Data("caf\xe9\r\n");
+    QVERIFY(writeFile(latin1Path, latin1Data));
+    encoding = TextDiff::Encoding::Utf8;
+    crlf = false;
+    size = -1;
+    QVERIFY(RawText::readRawFileText(QFile::encodeName(latin1Path), &content, &encoding,
+                                     &crlf, &modified, &size));
+    QCOMPARE(content, QString::fromLatin1("caf\xe9\r\n"));
+    QVERIFY(encoding == TextDiff::Encoding::Latin1);
+    QCOMPARE(crlf, true);
+    QCOMPARE(size, qint64(latin1Data.size()));
+
+    const QString missingPath = QDir(folder.path()).filePath(QStringLiteral("missing.txt"));
+    QVERIFY(!RawText::readRawFileText(QFile::encodeName(missingPath), &content, &encoding,
+                                      &crlf, &modified, &size));
+    qint64 missingSize = -1;
+    QVERIFY(!RawText::statRawFile(QFile::encodeName(missingPath), &modified, &missingSize));
+}
+
+void TestCoreRegressions::rawTextSameSecondMillisecondEditOnEveryPlatform()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString path = QDir(folder.path()).filePath(QStringLiteral("edited.txt"));
+    const QByteArray rawPath = QFile::encodeName(path);
+    QVERIFY(writeFile(path, QByteArrayLiteral("first")));
+
+    // Both times fall in the same second and differ only in milliseconds:
+    // an edit that quick is missed if the time is cut to whole seconds.
+    const qint64 firstMs = 1767225600123LL;
+    const qint64 secondMs = 1767225600456LL;
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(QDateTime::fromMSecsSinceEpoch(firstMs, Qt::UTC),
+                             QFileDevice::FileModificationTime));
+    file.close();
+    const qint64 storedFirst = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+    if (qAbs(storedFirst - firstMs) > 2)
+        QSKIP("This filesystem does not keep sub-second modification times.");
+
+    QString content;
+    TextDiff::Encoding encoding = TextDiff::Encoding::Utf8;
+    bool crlf = false;
+    QDateTime modified;
+    qint64 size = -1;
+    QVERIFY(RawText::readRawFileText(rawPath, &content, &encoding, &crlf, &modified, &size));
+    QCOMPARE(content, QStringLiteral("first"));
+    QVERIFY2(qAbs(modified.toMSecsSinceEpoch() - firstMs) <= 2,
+             qPrintable(QStringLiteral("read modification time %1, expected %2")
+                            .arg(modified.toMSecsSinceEpoch())
+                            .arg(firstMs)));
+
+    // A second write in the same second, like a quick external edit.
+    QVERIFY(writeFile(path, QByteArrayLiteral("second")));
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(QDateTime::fromMSecsSinceEpoch(secondMs, Qt::UTC),
+                             QFileDevice::FileModificationTime));
+    file.close();
+    if (qAbs(QFileInfo(path).lastModified().toMSecsSinceEpoch() - secondMs) > 2)
+        QSKIP("This filesystem rounds modification times to the second.");
+
+    QDateTime nowModified;
+    qint64 nowSize = -1;
+    QVERIFY(RawText::statRawFile(rawPath, &nowModified, &nowSize));
+    QCOMPARE(nowSize, qint64(6));
+    QVERIFY(nowModified.toMSecsSinceEpoch() != modified.toMSecsSinceEpoch());
+    QVERIFY2(qAbs(nowModified.toMSecsSinceEpoch() - secondMs) <= 2,
+             qPrintable(QStringLiteral("stat modification time %1, expected %2")
+                            .arg(nowModified.toMSecsSinceEpoch())
+                            .arg(secondMs)));
+
+    QVERIFY(RawText::readRawFileText(rawPath, &content, &encoding, &crlf, &modified, &size));
+    QCOMPARE(content, QStringLiteral("second"));
+    QCOMPARE(size, qint64(6));
+    QVERIFY2(qAbs(modified.toMSecsSinceEpoch() - secondMs) <= 2,
+             qPrintable(QStringLiteral("reread modification time %1, expected %2")
+                            .arg(modified.toMSecsSinceEpoch())
+                            .arg(secondMs)));
 }
 
 QTEST_MAIN(TestCoreRegressions)

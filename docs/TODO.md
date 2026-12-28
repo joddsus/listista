@@ -1,6 +1,30 @@
 # Listista TODO
 
-Last updated: 2026-12-14.
+Last updated: 2026-12-28.
+
+## Windows build fix for the raw-name text editor (28 December 2026)
+
+Started from `2f14a092`, where the Windows job had failed in Build since
+`ffbfe0ef`. `modifiedMsOf` and `readRawFileText` lived in `src/mainwindow.cpp`
+inside `#if defined(Q_OS_UNIX)`, but three call sites (the open/read, the
+writable check and the same-second conflict check for a raw-named text file)
+were not guarded, so MinGW/UCRT64 reported them as undeclared. A raw name cannot
+exist on Windows today, but the compiler still checks the code.
+
+Both helpers, the writable check and a new `statRawFile` now live in the
+header-only `src/rawtext.h` (`namespace RawText`). The Unix bodies are the same
+POSIX calls as before, including sub-second `st_mtim`/`st_mtimespec`; other
+platforms use `QFile` and `QFileInfo`, so the same helpers compile and are
+tested on Windows, Linux, macOS and FreeBSD. The call sites in
+`src/mainwindow.cpp` call `RawText::` and the unguarded POSIX includes moved
+into the header.
+
+Held by `rawTextReadRoundTripsOnEveryPlatform` and
+`rawTextSameSecondMillisecondEditOnEveryPlatform` in
+`tests/test_core_regressions.cpp`, with no `Q_OS_UNIX` guard. The second case
+sets two modification times in the same second that differ only in
+milliseconds and checks that `statRawFile` and `readRawFileText` see the
+change; it skips only on a filesystem that does not keep sub-second times.
 
 ## The copy at the path limit, and hard links (14 December 2026)
 

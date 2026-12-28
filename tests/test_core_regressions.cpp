@@ -192,6 +192,9 @@ private slots:
     void copySparseFtruncateFailureLeavesNoPartialFile();
     void rawCopyEntryWriteFailureRemovesStagedFile();
     void localVfsCopiesKeepSparseFilesSparse();
+    void sparseCopyKeepsHolesAtStartMiddleAndEnd();
+    void moveKeepsOriginalWhenCopyStops();
+    void rawMoveWriteFailureKeepsOriginalAndEarlierTarget();
     void duplicateFinderChecksWholeFileAfterPrefixMatch();
     void rawTextReadRoundTripsOnEveryPlatform();
     void rawTextSameSecondMillisecondEditOnEveryPlatform();
@@ -814,6 +817,245 @@ void TestCoreRegressions::localVfsCopiesKeepSparseFilesSparse()
                                 .arg(size)));
         QCOMPARE(readFile(destination), expected);
     }
+#endif
+}
+
+void TestCoreRegressions::sparseCopyKeepsHolesAtStartMiddleAndEnd()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Sparse holes are checked on Unix.");
+#else
+    const qint64 size = 16 * 1024 * 1024;
+    QTemporaryDir fallback;
+    QTemporaryDir shm(QStringLiteral("/dev/shm/listista-shapes-XXXXXX"));
+    const QString root = chooseSparseRoot(fallback, shm, size);
+    if (root.isEmpty())
+        QSKIP("No writable filesystem here stores holes in a sparse file.");
+
+    struct Shape {
+        const char *name;
+        QVector<QPair<qint64, QByteArray>> extents;
+    };
+    const QVector<Shape> shapes = {
+        {"hole-first.bin", {{size - 4, QByteArrayLiteral("tail")}}},
+        {"hole-middle.bin",
+         {{0, QByteArrayLiteral("head")}, {size - 4, QByteArrayLiteral("tail")}}},
+        {"hole-last.bin", {{0, QByteArrayLiteral("head")}}},
+        {"dense.bin", {{0, QByteArray(64 * 1024, 'd')}}},
+    };
+
+    for (int index = 0; index < shapes.size(); ++index) {
+        const Shape &shape = shapes.at(index);
+        const bool sparse = index < 3;
+        const qint64 fileSize = sparse ? size : qint64(shape.extents.first().second.size());
+        const QString base = root + QStringLiteral("/shape-%1").arg(index);
+        QVERIFY(QDir().mkpath(base + QStringLiteral("/src")));
+        QVERIFY(QDir().mkpath(base + QStringLiteral("/files-copy")));
+        QVERIFY(QDir().mkpath(base + QStringLiteral("/raw-copy")));
+        QVERIFY(QDir().mkpath(base + QStringLiteral("/vfs-fetch")));
+        const QString name = QString::fromLatin1(shape.name);
+        const QString source = base + QStringLiteral("/src/") + name;
+
+        QByteArray expected(int(fileSize), '\0');
+        for (const auto &extent : shape.extents)
+            expected.replace(int(extent.first), extent.second.size(), extent.second);
+
+        const int fd = ::open(QFile::encodeName(source).constData(),
+                              O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        QVERIFY(fd >= 0);
+        for (const auto &extent : shape.extents) {
+            QCOMPARE(::pwrite(fd, extent.second.constData(), size_t(extent.second.size()),
+                              off_t(extent.first)),
+                     ssize_t(extent.second.size()));
+        }
+        QCOMPARE(::ftruncate(fd, off_t(fileSize)), 0);
+        ::close(fd);
+
+        // The original, read back independently, is the reference for both
+        // the logical size and every byte of the copies.
+        QCOMPARE(readFile(source), expected);
+        struct stat sourceStat = {};
+        QCOMPARE(::stat(QFile::encodeName(source).constData(), &sourceStat), 0);
+        QCOMPARE(qint64(sourceStat.st_size), fileSize);
+
+        const auto checkCopy = [&](const QString &destination) {
+            struct stat info = {};
+            QCOMPARE(::stat(QFile::encodeName(destination).constData(), &info), 0);
+            QCOMPARE(qint64(info.st_size), fileSize);
+            if (sparse) {
+                QVERIFY2(info.st_blocks * 512 < size / 4,
+                         qPrintable(QStringLiteral("%1 took %2 bytes on disk for %3 logical bytes")
+                                        .arg(destination)
+                                        .arg(qint64(info.st_blocks) * 512)
+                                        .arg(size)));
+            }
+            QCOMPARE(readFile(destination), expected);
+            QCOMPARE(readFile(destination), readFile(source));
+        };
+
+        FileOps::Progress progress;
+        progress.availableBytes = qint64(1) << 40;
+        QString error;
+        const FileOps::Result result
+            = FileOps::copyAllResult({source}, base + QStringLiteral("/files-copy"), false,
+                                     &error, progress);
+        QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+        QVERIFY(error.isEmpty());
+        checkCopy(base + QStringLiteral("/files-copy/") + name);
+
+        QVERIFY2(RawName::copyEntry(QFile::encodeName(source),
+                                    QFile::encodeName(base + QStringLiteral("/raw-copy/") + name),
+                                    progress, &error),
+                 qPrintable(error));
+        QVERIFY(error.isEmpty());
+        checkCopy(base + QStringLiteral("/raw-copy/") + name);
+
+        const QString fetched = base + QStringLiteral("/vfs-fetch/") + name;
+        QVERIFY2(Vfs::instance().fetch(QUrl::fromLocalFile(source).toString(), fetched, &error),
+                 qPrintable(error));
+        checkCopy(fetched);
+    }
+#endif
+}
+
+void TestCoreRegressions::moveKeepsOriginalWhenCopyStops()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("RawName moves are Unix controls.");
+#else
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QByteArray payload(1024 * 1024, 'm');
+    const QByteArray earlier("earlier target");
+
+    // 1. The source ends early while it is copied (a short read). The raw move
+    // must keep the original and publish nothing.
+    {
+        const QString source = root.path() + QStringLiteral("/short.bin");
+        const QByteArray sourceBytes = QFile::encodeName(source);
+        QVERIFY(writeFile(source, payload));
+        const QString destDir = root.path() + QStringLiteral("/short-dst");
+        QVERIFY(QDir().mkpath(destDir));
+        bool cut = false;
+        FileOps::Progress progress;
+        progress.step = [&](qint64) {
+            if (!cut) {
+                cut = true;
+                ::truncate(sourceBytes.constData(), 128);
+            }
+        };
+        QString error;
+        const QByteArray destination = QFile::encodeName(destDir + QStringLiteral("/short.bin"));
+        QVERIFY(!RawName::moveEntry(sourceBytes, destination, progress, &error));
+        QVERIFY2(error.contains(QStringLiteral("changed while it was being copied")),
+                 qPrintable(error));
+        QVERIFY(cut);
+        QVERIFY(QFileInfo::exists(source));
+        QCOMPARE(readFile(source).size(), 128);
+        QVERIFY(!QFileInfo::exists(destDir + QStringLiteral("/short.bin")));
+        QCOMPARE(QDir(destDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+                 QStringList());
+    }
+
+    // 2. The same short read through the ordinary move with an earlier target
+    // and an approved replace: the source stays and the earlier target is intact.
+    {
+        const QString source = root.path() + QStringLiteral("/short-files.bin");
+        QVERIFY(writeFile(source, payload));
+        const QString destDir = root.path() + QStringLiteral("/short-files");
+        QVERIFY(QDir().mkpath(destDir));
+        const QString destination = destDir + QStringLiteral("/short-files.bin");
+        QVERIFY(writeFile(destination, earlier));
+        bool cut = false;
+        FileOps::Progress progress;
+        progress.step = [&](qint64) {
+            if (!cut) {
+                cut = true;
+                ::truncate(QFile::encodeName(source).constData(), 128);
+            }
+        };
+        progress.conflict = [](const QString &, const QString &) {
+            return int(FileOps::ConflictReplace);
+        };
+        QString error;
+        const FileOps::Result result
+            = FileOps::copyAllResult({source}, destDir, true, &error, progress);
+        QVERIFY(!result.failed.isEmpty());
+        QVERIFY2(result.error.contains(QStringLiteral("changed while it was being copied")),
+                 qPrintable(result.error));
+        QVERIFY(cut);
+        QVERIFY(QFileInfo::exists(source));
+        QCOMPARE(readFile(source).size(), 128);
+        QCOMPARE(readFile(destination), earlier);
+        QCOMPARE(QDir(destDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+                 QStringList({QStringLiteral("short-files.bin")}));
+    }
+
+    // 3. An abort after the first chunk: the whole original stays.
+    {
+        const QString source = root.path() + QStringLiteral("/cancel.bin");
+        QVERIFY(writeFile(source, payload));
+        const QString destDir = root.path() + QStringLiteral("/cancel-dst");
+        QVERIFY(QDir().mkpath(destDir));
+        int polls = 0;
+        FileOps::Progress progress;
+        progress.cancelled = [&]() { return ++polls > 1; };
+        QString error;
+        QVERIFY(!RawName::moveEntry(QFile::encodeName(source),
+                                    QFile::encodeName(destDir + QStringLiteral("/cancel.bin")),
+                                    progress, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(QFileInfo::exists(source));
+        QCOMPARE(readFile(source), payload);
+        QVERIFY(!QFileInfo::exists(destDir + QStringLiteral("/cancel.bin")));
+        QCOMPARE(QDir(destDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+                 QStringList());
+    }
+#endif
+}
+
+void TestCoreRegressions::rawMoveWriteFailureKeepsOriginalAndEarlierTarget()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("A file-size limit is a Unix control.");
+#else
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QByteArray payload(1024 * 1024, 'w');
+    const QByteArray earlier("earlier target");
+    const QString source = root.path() + QStringLiteral("/move-full.bin");
+    QVERIFY(writeFile(source, payload));
+    const QString destDir = root.path() + QStringLiteral("/move-full-dst");
+    QVERIFY(QDir().mkpath(destDir));
+    const QString destination = destDir + QStringLiteral("/move-full.bin");
+    QVERIFY(writeFile(destination, earlier));
+
+    struct rlimit before = {};
+    if (::getrlimit(RLIMIT_FSIZE, &before) != 0)
+        QSKIP("this process has no file-size limit to make a write fail");
+    if (before.rlim_max != RLIM_INFINITY && before.rlim_max < 64 * 1024)
+        QSKIP("this process may not lower its file-size limit");
+    ::signal(SIGXFSZ, SIG_IGN);
+    struct rlimit small = before;
+    small.rlim_cur = 64 * 1024;
+    if (::setrlimit(RLIMIT_FSIZE, &small) != 0)
+        QSKIP("this process may not lower its file-size limit");
+
+    FileOps::Progress progress;
+    progress.availableBytes = qint64(1) << 40;
+    QString error;
+    const bool ok = RawName::moveEntry(QFile::encodeName(source),
+                                       QFile::encodeName(destination), progress, &error,
+                                       nullptr, true);
+    ::setrlimit(RLIMIT_FSIZE, &before);
+
+    QVERIFY(!ok);
+    QVERIFY2(error.contains(QStringLiteral("disk full")), qPrintable(error));
+    QVERIFY(QFileInfo::exists(source));
+    QCOMPARE(readFile(source), payload);
+    QCOMPARE(readFile(destination), earlier);
+    QCOMPARE(QDir(destDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList({QStringLiteral("move-full.bin")}));
 #endif
 }
 

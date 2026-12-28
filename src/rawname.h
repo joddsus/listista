@@ -675,6 +675,14 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
                         break;
                     }
                 } else if (holeStart > written) {
+                    // SEEK_HOLE moved the descriptor to the end of the data;
+                    // read() must start at written, not at the hole.
+                    if (::lseek(input, off_t(written), SEEK_SET) != off_t(written)) {
+                        if (error)
+                            *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
+                        ok = false;
+                        break;
+                    }
                     dataLimit = holeStart;
                 }
             }
@@ -730,6 +738,17 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
         if (progress.step)
             progress.step(got);
         written += got;
+    }
+
+    // A short read (the source ended early or the copy stopped before the last
+    // byte the stat named) must never count as a complete copy: both digests
+    // would otherwise match the same truncated bytes and moveEntry would
+    // remove the original.
+    if (ok && written != expected) {
+        if (error)
+            *error = QObject::tr("%1 changed while it was being copied")
+                         .arg(leafDisplay(source));
+        ok = false;
     }
 
 #if defined(SEEK_DATA) && defined(SEEK_HOLE)
@@ -1089,8 +1108,24 @@ inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
 {
     if (sameEntry(source, destination) && detail::existsBytes(source))
         return true;
+    struct stat sourceInfo;
+    const bool sourceIsFile = ::lstat(source.constData(), &sourceInfo) == 0
+        && S_ISREG(sourceInfo.st_mode);
     if (!copyEntry(source, destination, progress, error, digest, replaceExisting))
         return false;
+
+    // The copy verified the bytes it read. This checks the published name by
+    // size too, so a copy that stopped early can never reach the removal.
+    if (sourceIsFile) {
+        struct stat published;
+        if (::lstat(destination.constData(), &published) != 0
+            || !S_ISREG(published.st_mode) || published.st_size != sourceInfo.st_size) {
+            if (error)
+                *error = QObject::tr("%1 was not copied whole to %2, so the original stayed")
+                             .arg(detail::leafDisplay(source), detail::leafDisplay(destination));
+            return false;
+        }
+    }
 
     QString removeError;
     if (!removeTree(source, &removeError)) {

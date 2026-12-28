@@ -2,6 +2,41 @@
 
 Last updated: 2026-12-28.
 
+## Sparse copy read from the hole (28 December 2026)
+
+Started from `a5b1fe9d`, whose Linux and FreeBSD jobs failed in
+`CoreRegressions` on `copySparseFileStaysSparse` ("sparse.bin changed while it
+was being copied"), `rawCopyEntryKeepsSparseFileSparse` and
+`localVfsCopiesKeepSparseFilesSparse` (wrong content).
+
+Both sparse copy loops (`FileOps::copyFileData` and `RawName`'s byte copy)
+used `lseek(..., SEEK_HOLE)` to find the end of a data extent. That call leaves
+the descriptor's offset at the hole, and the following `read()` started there
+instead of at `written`, so the start of the file was filled with zeros from
+the hole and the tail was never read. Both loops now seek back to `written`
+after `SEEK_HOLE`, as they already did in the `SEEK_DATA` branch, and the
+comment that claimed the seeks do not move the offset is corrected.
+
+Both loops also check the copied length against the size they started with
+(`FileOps::copyFileData`: `written == expected`; `RawName::copyFileBytes`:
+`written == expected`) before verification or publishing. `RawName::moveEntry`
+checks the published file's size against the source before it removes the
+original, so a short copy can never delete the source.
+
+Tests: the existing `copySparseFileStaysSparse`,
+`rawCopyEntryKeepsSparseFileSparse`, `localVfsCopiesKeepSparseFilesSparse`,
+`copySparseFtruncateFailureLeavesNoPartialFile` and
+`rawCopyEntryWriteFailureRemovesStagedFile`; new
+`sparseCopyKeepsHolesAtStartMiddleAndEnd` (hole first, middle and last plus a
+normal dense file, through FileOps, RawName and local VFS fetch, compared by
+size and full content with the original read back independently),
+`moveKeepsOriginalWhenCopyStops` (short read and abort on move, with an
+earlier target under replace) and
+`rawMoveWriteFailureKeepsOriginalAndEarlierTarget` (file-size limit on move).
+The local `/dev/shm` answers `EINVAL` to `SEEK_DATA`, so the local run takes
+the all-zero-chunk path; the CI Linux/FreeBSD run proves the hole-reporting
+path.
+
 ## Windows build fix for the raw-name text editor (28 December 2026)
 
 Started from `2f14a092`, where the Windows job had failed in Build since

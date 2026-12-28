@@ -1347,7 +1347,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         qint64 dataLimit = -1;
 #if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
         if (sparseSource) {
-            // SEEK_DATA and SEEK_HOLE do not move the descriptor's offset.
+            // SEEK_DATA and SEEK_HOLE move the descriptor's offset, so every
+            // branch below puts it back at `written` before the next read().
             const qint64 dataStart = ::lseek(sourceFd, off_t(written), SEEK_DATA);
             if (dataStart < 0 && errno == ENXIO) {
                 // No data is left: the rest of the file is one hole.
@@ -1400,6 +1401,14 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
                         break;
                     }
                 } else if (holeStart > written) {
+                    // SEEK_HOLE moved the descriptor to the end of the data;
+                    // read() must start at written, not at the hole.
+                    if (::lseek(sourceFd, off_t(written), SEEK_SET) != off_t(written)) {
+                        if (error)
+                            *error = QObject::tr("Could not read %1").arg(source);
+                        ok = false;
+                        break;
+                    }
                     dataLimit = holeStart;
                 }
             }
@@ -1514,6 +1523,16 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
 
         if (progress.step)
             progress.step(read);
+    }
+
+    // The copied length must equal the size the copy was bounded by. A loop
+    // that leaves early (a short source, a failed hole step) must fail the item
+    // instead of publishing a short file whose digest matches itself.
+    if (ok && expected >= 0 && written != expected) {
+        if (error)
+            *error = QObject::tr("%1 changed while it was being copied")
+                         .arg(QFileInfo(source).fileName());
+        ok = false;
     }
 
 #if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)

@@ -2,11 +2,13 @@
 
 #include <QAtomicInt>
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QObject>
+#include <QStorageInfo>
 #include <QString>
 #include <QThread>
 #include <QUrl>
@@ -452,6 +454,87 @@ inline void syncParent(const QByteArray &path)
     }
 }
 
+// The nearest folder at or above `dir` that exists, so a destination whose
+// own parent has not been made yet is still sized against its volume.
+inline QByteArray existingFolder(const QByteArray &dir)
+{
+    QByteArray current = dir;
+    while (!current.isEmpty()) {
+        struct stat info;
+        if (::stat(current.constData(), &info) == 0 && S_ISDIR(info.st_mode))
+            return current;
+        if (current == "/")
+            break;
+        const QByteArray parent = parentPath(current);
+        if (parent == current)
+            break;
+        current = parent;
+    }
+    return QByteArray();
+}
+
+// The space a copy of these bytes needs: what the source occupies on disk, so
+// a sparse file is counted by its blocks and not by its logical size. A link
+// is copied as a link and needs no data blocks.
+inline qint64 neededBytesForCopy(const struct stat &info)
+{
+    if (S_ISREG(info.st_mode))
+        return qint64(info.st_blocks) * 512;
+    return 0;
+}
+
+inline qint64 neededBytesForTree(const QByteArray &source)
+{
+    struct stat info;
+    if (::lstat(source.constData(), &info) != 0)
+        return 0;
+    if (S_ISLNK(info.st_mode))
+        return 0;
+    if (!S_ISDIR(info.st_mode))
+        return neededBytesForCopy(info);
+    DIR *handle = ::opendir(source.constData());
+    if (!handle)
+        return 0;
+    qint64 total = 0;
+    while (const dirent *entry = ::readdir(handle)) {
+        const char *name = entry->d_name;
+        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+            continue;
+        total += neededBytesForTree(path(source, QByteArray(name)));
+    }
+    ::closedir(handle);
+    return total;
+}
+
+// Same refusal the ordinary copy makes before it writes anything: when the
+// destination volume has less free space than the source blocks need, fail
+// with a clear message instead of starting a job that cannot finish.
+inline bool hasRoomForCopy(const QByteArray &source, const QByteArray &destination,
+                           const FileOps::Progress &progress, QString *error)
+{
+    qint64 available = progress.availableBytes;
+    if (available < 0) {
+        const QByteArray folder = existingFolder(parentPath(destination));
+        if (!folder.isEmpty()) {
+            const QStorageInfo storage(QFile::decodeName(folder));
+            if (storage.isValid() && storage.isReady())
+                available = storage.bytesAvailable();
+        }
+    }
+    if (available < 0)
+        return true;
+    const qint64 needed = neededBytesForTree(source);
+    if (needed <= available)
+        return true;
+    if (error) {
+        *error = QObject::tr("Not enough free space in %1: %2 bytes needed, %3 bytes available")
+                     .arg(QFile::decodeName(parentPath(destination)))
+                     .arg(needed)
+                     .arg(available);
+    }
+    return false;
+}
+
 inline bool copyFileBytes(const QByteArray &source, const QByteArray &destination,
                           const FileOps::Progress &progress, QString *error,
                           QByteArray *digest, bool replaceExisting = false)
@@ -494,6 +577,45 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
     QCryptographicHash sourceDigest(QCryptographicHash::Sha256);
     QCryptographicHash stagedDigest(QCryptographicHash::Sha256);
     bool ok = true;
+    qint64 written = 0;
+    const qint64 expected = qint64(info.st_size);
+
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+    // The same sparse copy the ordinary path makes: a hole in the source is a
+    // hole in the staged file, while its logical zeros still take part in both
+    // digests. A source that is sparse on disk but lives on a filesystem that
+    // cannot report holes (tmpfs answers EINVAL) leaves all-zero chunks as
+    // holes while it is read.
+    bool sparseSource = neededBytesForCopy(info) < expected;
+    bool sparseZeroSkip = false;
+    bool sparseHoleWritten = false;
+    QByteArray zeros;
+    const auto writeHole = [&](qint64 start, qint64 length) -> bool {
+        if (length <= 0)
+            return true;
+        if (zeros.size() != buffer.size())
+            zeros = QByteArray(buffer.size(), '\0');
+        if (::lseek(output, off_t(start + length), SEEK_SET) != off_t(start + length))
+            return false;
+        if (::ftruncate(output, off_t(start + length)) != 0)
+            return false;
+        for (qint64 done = 0; done < length;) {
+            const qint64 part = qMin<qint64>(zeros.size(), length - done);
+            sourceDigest.addData(QByteArrayView(zeros.constData(), int(part)));
+            done += part;
+        }
+        if (progress.step)
+            progress.step(length);
+        sparseHoleWritten = true;
+        return true;
+    };
+    const auto diskFull = [&]() {
+        if (error)
+            *error = QObject::tr("Writing stopped at %1 — is the disk full?")
+                         .arg(leafDisplay(destination));
+        ok = false;
+    };
+#endif
 
     for (;;) {
         waitWhilePaused(progress);
@@ -502,8 +624,72 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
             break;
         }
 
-        const ssize_t got = ::read(input, buffer.data(), size_t(buffer.size()));
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+        qint64 dataLimit = -1;
+        if (sparseSource) {
+            const qint64 dataStart = ::lseek(input, off_t(written), SEEK_DATA);
+            if (dataStart < 0 && errno == ENXIO) {
+                if (expected > written) {
+                    if (!writeHole(written, expected - written)) {
+                        diskFull();
+                        break;
+                    }
+                    written = expected;
+                }
+                break;
+            }
+            if (dataStart < 0) {
+                sparseSource = false;
+                sparseZeroSkip = true;
+                if (::lseek(input, off_t(written), SEEK_SET) != off_t(written)) {
+                    if (error)
+                        *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
+                    ok = false;
+                    break;
+                }
+            } else if (dataStart > written) {
+                const qint64 holeEnd = qMin<qint64>(dataStart, expected);
+                if (!writeHole(written, holeEnd - written)) {
+                    diskFull();
+                    break;
+                }
+                written = holeEnd;
+                if (written >= expected)
+                    break;
+                if (::lseek(input, off_t(written), SEEK_SET) != off_t(written)) {
+                    if (error)
+                        *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
+                    ok = false;
+                    break;
+                }
+                continue;
+            } else {
+                const qint64 holeStart = ::lseek(input, off_t(written), SEEK_HOLE);
+                if (holeStart < 0) {
+                    sparseSource = false;
+                    sparseZeroSkip = true;
+                    if (::lseek(input, off_t(written), SEEK_SET) != off_t(written)) {
+                        if (error)
+                            *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
+                        ok = false;
+                        break;
+                    }
+                } else if (holeStart > written) {
+                    dataLimit = holeStart;
+                }
+            }
+        }
+#endif
+
+        qint64 want = qint64(buffer.size());
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+        if (sparseSource && dataLimit > written && want > dataLimit - written)
+            want = dataLimit - written;
+#endif
+        const ssize_t got = ::read(input, buffer.data(), size_t(want));
         if (got < 0) {
+            if (errno == EINTR)
+                continue;
             if (error)
                 *error = QObject::tr("Could not read %1").arg(leafDisplay(source));
             ok = false;
@@ -511,6 +697,26 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
         }
         if (got == 0)
             break;
+
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+        if (sparseZeroSkip) {
+            bool allZero = true;
+            for (ssize_t i = 0; i < got; ++i) {
+                if (buffer.at(int(i)) != '\0') {
+                    allZero = false;
+                    break;
+                }
+            }
+            if (allZero) {
+                if (!writeHole(written, qint64(got))) {
+                    diskFull();
+                    break;
+                }
+                written += got;
+                continue;
+            }
+        }
+#endif
 
         if (!writeFully(output, buffer.constData(), got)) {
             if (error)
@@ -520,10 +726,22 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
             break;
         }
 
-        sourceDigest.addData(buffer.constData(), got);
+        sourceDigest.addData(QByteArrayView(buffer.constData(), int(got)));
         if (progress.step)
             progress.step(got);
+        written += got;
     }
+
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+    // A file that ends in a hole has to be given its logical size: seeking and
+    // writing past a hole does not change the staged file's size by itself.
+    if (ok && sparseHoleWritten && ::ftruncate(output, off_t(written)) != 0) {
+        if (error)
+            *error = QObject::tr("Writing stopped at %1 — is the disk full?")
+                         .arg(leafDisplay(destination));
+        ok = false;
+    }
+#endif
 
     // Flush the staged bytes, then read them back through the descriptor the
     // copy wrote through: this is the same check the ordinary copy makes.
@@ -740,6 +958,9 @@ inline bool copyEntry(const QByteArray &source, const QByteArray &destination,
     // runs on the source.
     if (!replaceExisting && sameEntry(source, destination))
         return true;
+
+    if (!detail::hasRoomForCopy(source, destination, progress, error))
+        return false;
 
     if (S_ISLNK(info.st_mode))
         return detail::copyLinkBytes(source, destination, progress, error, replaceExisting);

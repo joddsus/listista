@@ -405,6 +405,23 @@ bool LocalBackend::fetchWithReplace(const VfsUri &uri, const QString &targetFile
         return false;
     }
 
+#if defined(Q_OS_UNIX)
+    // The verified byte copy stages, checks and publishes atomically and keeps
+    // sparse holes; it also refuses when the destination volume has no room.
+    // A source read through a link still fetches the file the link names.
+    const QString canonical = QFileInfo(uri.path).canonicalFilePath();
+    const QString source = canonical.isEmpty() ? uri.path : canonical;
+    FileOps::Progress progress;
+    QString copyError;
+    if (!RawName::copyEntry(QFile::encodeName(source), QFile::encodeName(targetFile), progress,
+                            &copyError, nullptr, replaceExisting)) {
+        if (error)
+            *error = copyError.isEmpty() ? QStringLiteral("Could not read %1").arg(uri.path)
+                                         : copyError;
+        return false;
+    }
+    return true;
+#else
     // Copy through a sibling so a failed read never truncates an existing
     // target file.
     const QString staged = AtomicFile::stagingPath(targetFile, QStringLiteral("fetch"));
@@ -421,6 +438,7 @@ bool LocalBackend::fetchWithReplace(const VfsUri &uri, const QString &targetFile
     }
 
     return true;
+#endif
 }
 
 bool LocalBackend::mkdir(const VfsUri &parent, const QString &name, QString *error)
@@ -537,6 +555,22 @@ bool LocalBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
                                   bool replaceExisting)
 {
     const QString dest = QDir(targetDir.path).filePath(name);
+#if defined(Q_OS_UNIX)
+    // The same verified, sparse-capable copy the other local paths use, with
+    // staging and atomic publish inside it.
+    const QString canonical = QFileInfo(localFile).canonicalFilePath();
+    const QString source = canonical.isEmpty() ? localFile : canonical;
+    FileOps::Progress progress;
+    QString copyError;
+    if (!RawName::copyEntry(QFile::encodeName(source), QFile::encodeName(dest), progress,
+                            &copyError, nullptr, replaceExisting)) {
+        if (error)
+            *error = copyError.isEmpty() ? QStringLiteral("Could not write %1").arg(name)
+                                         : copyError;
+        return false;
+    }
+    return true;
+#else
     // The copy lands beside the target first and is published only when it is
     // complete. Removing the old file first, as this used to, lost the saved
     // version whenever the copy failed halfway.
@@ -552,4 +586,5 @@ bool LocalBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
         return false;
     }
     return true;
+#endif
 }

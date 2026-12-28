@@ -780,3 +780,25 @@ a behaviour change.
 
 This is still a command-line measurement of `tests/copy_job`, not of the
 window.
+
+## Duplicate finder: screening by a 64 KiB prefix (28 December 2026)
+
+`DuplicateFinder::findDuplicates` used to SHA-256 every full file in a group of
+same-sized files, even when the group's files differed in their first bytes.
+It now hashes only the first 64 KiB of each large file, splits by that prefix,
+and hashes a file fully only when another same-sized file shares its prefix
+(the full hash still decides every reported group). Files of 64 KiB or less are
+hashed whole in the first pass and are not read twice.
+
+`tests/bench_duplicates <root> 60 2` builds 60 files of 2 MiB with the same
+size and a different prefix, then reports the median of three rounds on tmpfs
+(`/dev/shm`):
+
+| Code | Median | Groups |
+| --- | ---: | ---: |
+| Before (full hash of every file) | 101.7 ms | 0 |
+| After (64 KiB prefix, full hash only on prefix matches) | 5.4 ms | 0 |
+
+That is about 19× faster for a same-sized, non-duplicate set (120 MiB read
+before against about 3.8 MiB of prefixes after). A real duplicate group still
+pays the same full hash for its members, plus one 64 KiB prefix read per file.

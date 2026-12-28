@@ -1,4 +1,5 @@
 #include "vfs.h"
+#include "rawname.h"
 
 #include <QDir>
 #include <QFile>
@@ -380,6 +381,33 @@ bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error,
     const VfsUri parsed = VfsUri::parse(uri);
 
     if (parsed.scheme == QLatin1String("file")) {
+        if (!replaceExisting && QFile::exists(targetFile)) {
+            if (error)
+                *error = QStringLiteral("%1 already exists").arg(targetFile);
+            return false;
+        }
+#if defined(Q_OS_UNIX)
+        // The verified byte copy stages, checks and publishes atomically and
+        // keeps sparse holes; it also refuses when the destination volume has
+        // no room. A source read through a link fetches the file it names.
+        const QString canonical = QFileInfo(parsed.path).canonicalFilePath();
+        const QString source = canonical.isEmpty() ? parsed.path : canonical;
+        FileOps::Progress copyProgress;
+        copyProgress.cancelled = cancelled;
+        QString copyError;
+        if (!RawName::copyEntry(QFile::encodeName(source), QFile::encodeName(targetFile),
+                                copyProgress, &copyError, nullptr, replaceExisting)) {
+            if (error)
+                *error = copyError.isEmpty() ? QStringLiteral("Could not copy %1").arg(parsed.path)
+                                             : copyError;
+            return false;
+        }
+        if (progress) {
+            const qint64 size = QFileInfo(targetFile).size();
+            progress(size, size);
+        }
+        return true;
+#else
         // QFile::copy refuses a name that is already taken, so a fresh copy
         // can never replace a file the user did not approve. Only an approved
         // replacement removes the old target first.
@@ -397,6 +425,7 @@ bool Vfs::fetch(const QString &uri, const QString &targetFile, QString *error,
             progress(size, size);
         }
         return true;
+#endif
     }
 
     VfsBackend *backend = backendFor(parsed.scheme);

@@ -1,10 +1,19 @@
 #include "duplicatefinder.h"
 #include "filehash.h"
 
+#include <QByteArrayView>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QHash>
-#include <algorithm>
 #include <QFileInfo>
+#include <algorithm>
+
+#if defined(Q_OS_UNIX)
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
 
 #include "rawwalk.h"
 
@@ -12,22 +21,78 @@ namespace DuplicateFinder {
 
 namespace {
 
+// A candidate is screened by hashing only its first 64 KiB. Two files that
+// differ inside that prefix can never be duplicates of each other (the full
+// hash later proves the answer for anyone who shares a prefix), and a group of
+// same-sized but different files no longer hashes every byte of every file.
+// A file no larger than the prefix is hashed whole in the first pass, so its
+// first digest is already the answer and it is not read twice.
+constexpr qint64 kPartialHashBytes = 64 * 1024;
+
 struct Candidate
 {
     QString path;    // display absolute path
     QByteArray raw;  // exact path bytes on Unix
 };
 
-QString hashOf(const Candidate &candidate)
+// SHA-256 of the file, or of its first `limit` bytes when `limit` > 0.
+// `limit` <= 0 hashes the whole file.
+QString hashOf(const Candidate &candidate, qint64 limit = 0)
 {
 #if defined(Q_OS_UNIX)
     // A name that is not valid UTF-8 has no QString path that reaches it, so
     // hash the exact bytes directly.
-    const QByteArray digest = RawName::detail::digestFile(candidate.raw);
-    return digest.isEmpty() ? QString() : QString::fromLatin1(digest.toHex());
+    const int descriptor = ::open(candidate.raw.constData(), O_RDONLY);
+    if (descriptor < 0)
+        return QString();
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    QByteArray buffer;
+    buffer.resize(64 * 1024);
+    qint64 total = 0;
+    bool ok = true;
+    for (;;) {
+        qint64 want = buffer.size();
+        if (limit > 0 && total + want > limit)
+            want = limit - total;
+        if (limit > 0 && want <= 0)
+            break;
+        const ssize_t got = ::read(descriptor, buffer.data(), size_t(want));
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            ok = false;
+            break;
+        }
+        if (got == 0)
+            break;
+        digest.addData(QByteArrayView(buffer.constData(), int(got)));
+        total += got;
+    }
+    ::close(descriptor);
+    return ok ? QString::fromLatin1(digest.result().toHex()) : QString();
 #else
-    QString error;
-    return FileHash::hexDigest(candidate.path, FileHash::Algorithm::Sha256, &error);
+    QFile file(candidate.path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    QByteArray buffer;
+    buffer.resize(64 * 1024);
+    qint64 total = 0;
+    for (;;) {
+        qint64 want = buffer.size();
+        if (limit > 0 && total + want > limit)
+            want = limit - total;
+        if (limit > 0 && want <= 0)
+            break;
+        const qint64 got = file.read(buffer.data(), want);
+        if (got < 0)
+            return QString();
+        if (got == 0)
+            break;
+        digest.addData(QByteArrayView(buffer.constData(), int(got)));
+        total += got;
+    }
+    return QString::fromLatin1(digest.result().toHex());
 #endif
 }
 
@@ -76,16 +141,41 @@ QList<Group> findDuplicates(const QString &root, int minSizeBytes,
         if (sizeIt.value().size() < 2)
             continue;
 
-        // Second pass: hash candidates and group by digest.
+        // Second pass: hash candidates and group by digest. A file larger than
+        // the prefix is only fully hashed when another same-sized file shares
+        // its prefix, which is where a real duplicate is found.
         QHash<QString, QVector<Candidate>> byDigest;
         for (const Candidate &candidate : sizeIt.value()) {
             if (stop())
                 return result;
-            const QString digest = hashOf(candidate);
-            if (digest.isEmpty())
+            const bool small = sizeIt.key() <= kPartialHashBytes;
+            const QString key = small ? hashOf(candidate) : hashOf(candidate, kPartialHashBytes);
+            if (key.isEmpty())
                 continue;
-            byDigest[digest].append(candidate);
+            // Small files are already fully hashed; a larger file's prefix
+            // group is split by the full hashes below.
+            byDigest[key].append(candidate);
         }
+
+        QHash<QString, QVector<Candidate>> verified;
+        if (sizeIt.key() <= kPartialHashBytes) {
+            verified = byDigest;
+        } else {
+            for (auto prefixIt = byDigest.constBegin(); prefixIt != byDigest.constEnd();
+                 ++prefixIt) {
+                if (prefixIt.value().size() < 2)
+                    continue;
+                for (const Candidate &candidate : prefixIt.value()) {
+                    if (stop())
+                        return result;
+                    const QString digest = hashOf(candidate);
+                    if (digest.isEmpty())
+                        continue;
+                    verified[digest].append(candidate);
+                }
+            }
+        }
+        byDigest = verified;
 
         for (auto digestIt = byDigest.constBegin(); digestIt != byDigest.constEnd(); ++digestIt) {
             if (digestIt.value().size() < 2)

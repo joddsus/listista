@@ -92,15 +92,18 @@ because CI runs as root.
   tree whose destination spans more than one filesystem (a mount point inside
   it) gives full copies on the other filesystem. Windows keeps links on NTFS and
   ReFS; a FAT or exFAT destination gets full copies.
-- A sparse file is copied sparse in `FileOps::copyFileData` (holes are found
-  with `SEEK_DATA`/`SEEK_HOLE` and stay holes in the staged file; `RawName` is
-  still dense), a copy job checks the destination volume's free space before it
-  starts and refuses the job when the source blocks do not fit, a name that is
-  not valid UTF-8 still cannot pass through `FileOps::copyAllResult` (the
-  window's `RawName` route handles those), ENOSPC after the check is still
-  simulated with `RLIMIT_FSIZE`, and keep both no longer falls back to the
-  original name after 9,998 taken candidates; it keeps searching, and a job
-  fails with an error if no free name exists.
+- A sparse file is copied sparse both by `FileOps::copyFileData` and by
+  `RawName::copyEntry` (holes are found with `SEEK_DATA`/`SEEK_HOLE`, or all-zero
+  chunks are left as holes where a filesystem cannot report holes), a copy job
+  checks the destination volume's free space before it starts and refuses the
+  job when the source blocks do not fit (`RawName::copyEntry` makes the same
+  check), a name that is not valid UTF-8 still cannot pass through
+  `FileOps::copyAllResult` (the window's `RawName` route handles those), ENOSPC
+  after the check is still simulated with `RLIMIT_FSIZE`, and keep both no
+  longer falls back to the original name after 9,998 taken candidates; it keeps
+  searching, and a job fails with an error if no free name exists.
+- DuplicateFinder screens same-sized files with a 64 KiB prefix hash before it
+  hashes a file fully; files no larger than the prefix are hashed once.
 
 ## Stabilisation on main, and a defect in the copy (14 December 2026)
 
@@ -206,11 +209,12 @@ there and pass here.
   volume cannot be mounted full. A file-size limit (`RLIMIT_FSIZE`) makes the
   write stop in the same branch, and `copyLargeFileWhoseWriteFailsKeepsTheDestination`
   now covers that branch for a file above the second-core threshold.
-- A sparse file is copied sparse by `FileOps::copyFileData`, and a copy job
-  refuses before writing when the destination volume has less free space than
-  the source blocks need (a test can pass the number in `Progress::availableBytes`).
-  A name that is not valid UTF-8 still cannot pass through
-  `FileOps::copyAllResult`; the window copies those through `RawName`.
+- A sparse file is copied sparse by `FileOps::copyFileData` and
+  `RawName::copyEntry`, and both refuse before writing when the destination
+  volume has less free space than the source blocks need (a test can pass the
+  number in `Progress::availableBytes`). A name that is not valid UTF-8 still
+  cannot pass through `FileOps::copyAllResult`; the window copies those through
+  `RawName`.
 - Keep both no longer falls back to the original name after 9,998 taken
   candidates; it keeps searching, and a job fails if no free name exists.
 
@@ -257,10 +261,10 @@ full disk), the awkward names (`copyKeepsAwkwardNames`) and the deep tree
 
 Two limits are unchanged and are not defects in the copy: a hard link is
 copied as its own file (a move renames and keeps the link), and a sparse source
-is now copied sparse through `FileOps::copyFileData`. A name that is not valid
-UTF-8 cannot be expressed through `FileOps::copyAllResult`; the window copies
-those through `startRawTransfer`/`RawName`, which is a separate route and not
-covered here.
+is now copied sparse through `FileOps::copyFileData` and `RawName::copyEntry`.
+A name that is not valid UTF-8 cannot be expressed through
+`FileOps::copyAllResult`; the window copies those through
+`startRawTransfer`/`RawName`, which is a separate route and not covered here.
 
 ## A copy's cost, measured and cut (12 December 2026)
 

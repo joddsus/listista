@@ -1310,14 +1310,14 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
             zeroChunk = QByteArray(buffer.size(), '\0');
         if (::lseek(stagedFd, off_t(start + length), SEEK_SET) != off_t(start + length)) {
             if (error)
-                *error = QObject::tr("Could not write %1").arg(target);
+                *error = QObject::tr("Writing stopped at %1 — is the disk full?").arg(target);
             return false;
         }
         // Extend the staged file to the end of the hole before the read-back is
         // told about those bytes: reading past the current end is EOF, not zero.
         if (::ftruncate(stagedFd, off_t(start + length)) != 0) {
             if (error)
-                *error = QObject::tr("Could not write %1").arg(target);
+                *error = QObject::tr("Writing stopped at %1 — is the disk full?").arg(target);
             return false;
         }
         for (qint64 done = 0; done < length;) {
@@ -1461,7 +1461,8 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
                 if (::lseek(stagedFd, off_t(end), SEEK_SET) != off_t(end)
                     || ::ftruncate(stagedFd, off_t(end)) != 0) {
                     if (error)
-                        *error = QObject::tr("Could not write %1").arg(target);
+                        *error = QObject::tr("Writing stopped at %1 — is the disk full?")
+                                     .arg(target);
                     ok = false;
                     break;
                 }
@@ -1521,7 +1522,7 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     if (ok && sparseHoleWritten && stagedFd >= 0) {
         if (::ftruncate(stagedFd, off_t(written)) != 0) {
             if (error)
-                *error = QObject::tr("Could not write %1").arg(target);
+                *error = QObject::tr("Writing stopped at %1 — is the disk full?").arg(target);
             ok = false;
         }
     }

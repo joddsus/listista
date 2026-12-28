@@ -1,6 +1,7 @@
 #include <QtTest/QtTest>
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -17,6 +18,7 @@
 
 #include "command.h"
 #include "dirmodel.h"
+#include "duplicatefinder.h"
 #include "fileops.h"
 #include "listerview.h"
 #include "mainwindow.h"
@@ -27,7 +29,9 @@
 #include "vfs_local.h"
 
 #if defined(Q_OS_UNIX)
+#include <csignal>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -70,6 +74,37 @@ bool canMakeRawName(const QTemporaryDir &folder)
         return false;
     ::unlink(probe.constData());
     return true;
+}
+
+bool writeSparseTestFile(const QString &path, qint64 size)
+{
+    const int fd = ::open(QFile::encodeName(path).constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    const bool ok = ::pwrite(fd, "head", 4, 0) == 4
+        && ::pwrite(fd, "tail", 4, off_t(size - 4)) == 4 && ::ftruncate(fd, off_t(size)) == 0;
+    ::close(fd);
+    return ok;
+}
+
+// A temporary folder whose filesystem stores holes. The default temporary
+// folder may sit on a network mount that does not; a tmpfs usually does.
+QString chooseSparseRoot(QTemporaryDir &fallback, QTemporaryDir &shm, qint64 size)
+{
+    for (QTemporaryDir *candidate : {&fallback, &shm}) {
+        if (!candidate->isValid())
+            continue;
+        const QString probe = QDir(candidate->path()).filePath(QStringLiteral("sparse-probe.bin"));
+        if (!writeSparseTestFile(probe, size))
+            continue;
+        struct stat info = {};
+        const bool sparse = ::stat(QFile::encodeName(probe).constData(), &info) == 0
+            && info.st_blocks * 512 < size / 2;
+        QFile::remove(probe);
+        if (sparse)
+            return candidate->path();
+    }
+    return QString();
 }
 #endif
 
@@ -151,6 +186,12 @@ private slots:
     void rawRestoreFromTrashFindsNextNameAfterOldLimit();
     void copySparseFileStaysSparse();
     void copyRefusesWhenFreeSpaceIsTooLow();
+    void rawCopyEntryKeepsSparseFileSparse();
+    void rawCopyEntryRefusesWhenFreeSpaceIsTooLow();
+    void copySparseFtruncateFailureLeavesNoPartialFile();
+    void rawCopyEntryWriteFailureRemovesStagedFile();
+    void localVfsCopiesKeepSparseFilesSparse();
+    void duplicateFinderChecksWholeFileAfterPrefixMatch();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -550,6 +591,255 @@ void TestCoreRegressions::copyRefusesWhenFreeSpaceIsTooLow()
     QVERIFY2(enough.failed.isEmpty(), qPrintable(enough.error));
     QVERIFY(error.isEmpty());
     QCOMPARE(readFile(QDir(destPath()).filePath(QStringLiteral("needs-space.bin"))), payload);
+}
+
+void TestCoreRegressions::rawCopyEntryKeepsSparseFileSparse()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Sparse holes are checked on Unix.");
+#else
+    const qint64 size = 16 * 1024 * 1024;
+    QTemporaryDir fallback;
+    QTemporaryDir shm(QStringLiteral("/dev/shm/listista-rawsparse-XXXXXX"));
+    const QString root = chooseSparseRoot(fallback, shm, size);
+    if (root.isEmpty())
+        QSKIP("No writable filesystem here stores holes in a sparse file.");
+    QVERIFY(QDir().mkpath(root + QStringLiteral("/src")));
+    QVERIFY(QDir().mkpath(root + QStringLiteral("/dst")));
+    const QString source = root + QStringLiteral("/src/raw.bin");
+    const QString destination = root + QStringLiteral("/dst/raw.bin");
+    QVERIFY(writeSparseTestFile(source, size));
+    struct stat sourceStat = {};
+    QCOMPARE(::stat(QFile::encodeName(source).constData(), &sourceStat), 0);
+
+    QByteArray expected(int(size), '\0');
+    expected.replace(0, 4, QByteArrayLiteral("head"));
+    expected.replace(int(size) - 4, 4, QByteArrayLiteral("tail"));
+
+    FileOps::Progress progress;
+    progress.availableBytes = qint64(sourceStat.st_blocks) * 512;
+    QString error;
+    QVERIFY2(RawName::copyEntry(QFile::encodeName(source), QFile::encodeName(destination),
+                                progress, &error),
+             qPrintable(error));
+    QVERIFY(error.isEmpty());
+
+    struct stat destStat = {};
+    QCOMPARE(::stat(QFile::encodeName(destination).constData(), &destStat), 0);
+    QCOMPARE(qint64(destStat.st_size), size);
+    QVERIFY2(destStat.st_blocks * 512 < size / 4,
+             qPrintable(QStringLiteral("the raw copy took %1 bytes on disk for %2 logical bytes")
+                            .arg(qint64(destStat.st_blocks) * 512)
+                            .arg(size)));
+    QCOMPARE(readFile(destination), expected);
+#endif
+}
+
+void TestCoreRegressions::rawCopyEntryRefusesWhenFreeSpaceIsTooLow()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("RawName::copyEntry is Unix-only.");
+#else
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(QDir().mkpath(root.path() + QStringLiteral("/dst")));
+    const QString source = root.path() + QStringLiteral("/source.bin");
+    const QString destination = root.path() + QStringLiteral("/dst/source.bin");
+    const QByteArray payload(4096, 's');
+    QVERIFY(writeFile(source, payload));
+
+    FileOps::Progress progress;
+    progress.availableBytes = 100;
+    QString error;
+    QVERIFY(!RawName::copyEntry(QFile::encodeName(source), QFile::encodeName(destination),
+                                progress, &error));
+    QVERIFY2(error.contains(QStringLiteral("Not enough free space")), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(destination));
+    QCOMPARE(QDir(root.path() + QStringLiteral("/dst"))
+                 .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+
+    // The same copy with room for the source blocks completes.
+    progress.availableBytes = 64 * 1024;
+    error.clear();
+    QVERIFY2(RawName::copyEntry(QFile::encodeName(source), QFile::encodeName(destination),
+                                progress, &error),
+             qPrintable(error));
+    QVERIFY(error.isEmpty());
+    QCOMPARE(readFile(destination), payload);
+#endif
+}
+
+void TestCoreRegressions::copySparseFtruncateFailureLeavesNoPartialFile()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("A file-size limit is a Unix control.");
+#else
+    const qint64 size = 16 * 1024 * 1024;
+    QTemporaryDir fallback;
+    QTemporaryDir shm(QStringLiteral("/dev/shm/listista-limitsparse-XXXXXX"));
+    const QString root = chooseSparseRoot(fallback, shm, size);
+    if (root.isEmpty())
+        QSKIP("No writable filesystem here stores holes in a sparse file.");
+    QVERIFY(QDir().mkpath(root + QStringLiteral("/src")));
+    QVERIFY(QDir().mkpath(root + QStringLiteral("/dst")));
+    const QString source = root + QStringLiteral("/src/big.bin");
+    QVERIFY(writeSparseTestFile(source, size));
+
+    struct rlimit before = {};
+    if (::getrlimit(RLIMIT_FSIZE, &before) != 0)
+        QSKIP("this process has no file-size limit to make a write fail");
+    if (before.rlim_max != RLIM_INFINITY && before.rlim_max < 1024 * 1024)
+        QSKIP("this process may not lower its file-size limit");
+    ::signal(SIGXFSZ, SIG_IGN);
+    struct rlimit small = before;
+    small.rlim_cur = 1024 * 1024;
+    if (::setrlimit(RLIMIT_FSIZE, &small) != 0)
+        QSKIP("this process may not lower its file-size limit");
+
+    // The pre-flight check passes (the source blocks fit easily): the failure
+    // comes from the file-size limit while the sparse file is extended.
+    FileOps::Progress progress;
+    progress.availableBytes = qint64(1) << 40;
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, root + QStringLiteral("/dst"), false, &error, progress);
+    ::setrlimit(RLIMIT_FSIZE, &before);
+
+    QVERIFY2(!result.failed.isEmpty(), "a write that stops must fail the item");
+    QCOMPARE(result.itemsCopied, 0);
+    QVERIFY2(error.contains(QStringLiteral("disk full")), qPrintable(error));
+    QCOMPARE(QDir(root + QStringLiteral("/dst"))
+                 .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+    struct stat sourceStat = {};
+    QCOMPARE(::stat(QFile::encodeName(source).constData(), &sourceStat), 0);
+    QCOMPARE(qint64(sourceStat.st_size), size);
+#endif
+}
+
+void TestCoreRegressions::rawCopyEntryWriteFailureRemovesStagedFile()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("A file-size limit is a Unix control.");
+#else
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(QDir().mkpath(root.path() + QStringLiteral("/dst")));
+    const QString source = root.path() + QStringLiteral("/dense.bin");
+    const QString destination = root.path() + QStringLiteral("/dst/dense.bin");
+    QVERIFY(writeFile(source, QByteArray(1024 * 1024, 'd')));
+
+    struct rlimit before = {};
+    if (::getrlimit(RLIMIT_FSIZE, &before) != 0)
+        QSKIP("this process has no file-size limit to make a write fail");
+    if (before.rlim_max != RLIM_INFINITY && before.rlim_max < 64 * 1024)
+        QSKIP("this process may not lower its file-size limit");
+    ::signal(SIGXFSZ, SIG_IGN);
+    struct rlimit small = before;
+    small.rlim_cur = 64 * 1024;
+    if (::setrlimit(RLIMIT_FSIZE, &small) != 0)
+        QSKIP("this process may not lower its file-size limit");
+
+    FileOps::Progress progress;
+    progress.availableBytes = qint64(1) << 40;
+    QString error;
+    const bool ok = RawName::copyEntry(QFile::encodeName(source),
+                                       QFile::encodeName(destination), progress, &error);
+    ::setrlimit(RLIMIT_FSIZE, &before);
+
+    QVERIFY(!ok);
+    QVERIFY2(error.contains(QStringLiteral("disk full")), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(destination));
+    QCOMPARE(QDir(root.path() + QStringLiteral("/dst"))
+                 .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+    QCOMPARE(readFile(source), QByteArray(1024 * 1024, 'd'));
+#endif
+}
+
+void TestCoreRegressions::localVfsCopiesKeepSparseFilesSparse()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Sparse holes are checked on Unix.");
+#else
+    const qint64 size = 16 * 1024 * 1024;
+    QTemporaryDir fallback;
+    QTemporaryDir shm(QStringLiteral("/dev/shm/listista-vfssparse-XXXXXX"));
+    const QString root = chooseSparseRoot(fallback, shm, size);
+    if (root.isEmpty())
+        QSKIP("No writable filesystem here stores holes in a sparse file.");
+    const QString srcDir = root + QStringLiteral("/vfs-src");
+    const QString fetchedDir = root + QStringLiteral("/vfs-fetch");
+    const QString localDir = root + QStringLiteral("/vfs-local");
+    const QString putDir = root + QStringLiteral("/vfs-put");
+    QVERIFY(QDir().mkpath(srcDir));
+    QVERIFY(QDir().mkpath(fetchedDir));
+    QVERIFY(QDir().mkpath(localDir));
+    QVERIFY(QDir().mkpath(putDir));
+    const QString source = srcDir + QStringLiteral("/sparse.bin");
+    QVERIFY(writeSparseTestFile(source, size));
+    QByteArray expected(int(size), '\0');
+    expected.replace(0, 4, QByteArrayLiteral("head"));
+    expected.replace(int(size) - 4, 4, QByteArrayLiteral("tail"));
+
+    const QString fetched = fetchedDir + QStringLiteral("/sparse.bin");
+    QString error;
+    QVERIFY2(Vfs::instance().fetch(QUrl::fromLocalFile(source).toString(), fetched, &error),
+             qPrintable(error));
+    const QString localFetched = localDir + QStringLiteral("/sparse.bin");
+    LocalBackend backend;
+    VfsUri sourceUri;
+    sourceUri.scheme = QStringLiteral("file");
+    sourceUri.path = source;
+    QVERIFY2(backend.fetch(sourceUri, localFetched, &error), qPrintable(error));
+    const QString put = putDir + QStringLiteral("/sparse.bin");
+    VfsUri putUri;
+    putUri.scheme = QStringLiteral("file");
+    putUri.path = putDir;
+    QVERIFY2(backend.putWithReplace(putUri, QStringLiteral("sparse.bin"), source, &error, false),
+             qPrintable(error));
+
+    for (const QString &destination : {fetched, localFetched, put}) {
+        struct stat info = {};
+        QCOMPARE(::stat(QFile::encodeName(destination).constData(), &info), 0);
+        QCOMPARE(qint64(info.st_size), size);
+        QVERIFY2(info.st_blocks * 512 < size / 4,
+                 qPrintable(QStringLiteral("%1 took %2 bytes on disk for %3 logical bytes")
+                                .arg(destination)
+                                .arg(qint64(info.st_blocks) * 512)
+                                .arg(size)));
+        QCOMPARE(readFile(destination), expected);
+    }
+#endif
+}
+
+void TestCoreRegressions::duplicateFinderChecksWholeFileAfterPrefixMatch()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QByteArray prefix(64 * 1024, 'P');
+    const QByteArray same = prefix + QByteArray(192 * 1024, 'A');
+    const QByteArray otherTail = prefix + QByteArray(192 * 1024, 'B');
+    const QByteArray thirdTail = prefix + QByteArray(192 * 1024, 'C');
+    const QByteArray differentHead = QByteArray("different") + QByteArray(192 * 1024 + 64 * 1024 - 9, 'A');
+    QVERIFY(writeFile(root.filePath(QStringLiteral("a.bin")), same));
+    QVERIFY(writeFile(root.filePath(QStringLiteral("b.bin")), same));
+    QVERIFY(writeFile(root.filePath(QStringLiteral("c.bin")), otherTail));
+    QVERIFY(writeFile(root.filePath(QStringLiteral("d.bin")), thirdTail));
+    QVERIFY(writeFile(root.filePath(QStringLiteral("e.bin")), differentHead));
+
+    const auto groups = DuplicateFinder::findDuplicates(root.path());
+    QCOMPARE(groups.size(), 1);
+    const DuplicateFinder::Group group = groups.first();
+    QCOMPARE(group.size, qint64(same.size()));
+    QStringList names;
+    for (const QString &path : group.paths)
+        names.append(QFileInfo(path).fileName());
+    names.sort();
+    QCOMPARE(names, QStringList({QStringLiteral("a.bin"), QStringLiteral("b.bin")}));
+    QCOMPARE(group.digest, QString::fromLatin1(
+                              QCryptographicHash::hash(same, QCryptographicHash::Sha256).toHex()));
 }
 
 QTEST_MAIN(TestCoreRegressions)

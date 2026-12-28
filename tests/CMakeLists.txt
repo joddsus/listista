@@ -388,6 +388,11 @@ add_executable(bench_workload bench_workload.cpp ../src/searchscan.cpp ../src/vf
 target_include_directories(bench_workload PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_workload PRIVATE Qt6::Core Qt6::Test)
 
+add_executable(bench_duplicates bench_duplicates.cpp ../src/duplicatefinder.cpp
+    ../src/filehash.cpp)
+target_include_directories(bench_duplicates PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(bench_duplicates PRIVATE Qt6::Core Qt6::Test)
+
 # The copy that tools/crashcopy.py kills mid-job and after success. It is a
 # driver, not a test: the script decides when to send SIGKILL, so it is not
 # registered with ctest.

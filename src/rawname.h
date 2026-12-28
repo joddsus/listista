@@ -13,7 +13,9 @@
 #include <QThread>
 #include <QUrl>
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "fileops.h"
 #include "noreplace.h"
@@ -909,8 +911,22 @@ inline bool copyDirectoryBytes(const QByteArray &source, const QByteArray &desti
             break;
         }
 
-        if (!copyDirectoryBytes(path(source, QByteArray(name)), path(destination, QByteArray(name)),
-                                progress, error, nullptr)) {
+        const QByteArray childSource = path(source, QByteArray(name));
+        const QByteArray childDestination = path(destination, QByteArray(name));
+        struct stat childInfo;
+        bool copied = false;
+        if (::lstat(childSource.constData(), &childInfo) != 0) {
+            if (error)
+                *error = QObject::tr("Could not copy %1: it is not there")
+                             .arg(leafDisplay(childSource));
+        } else if (S_ISDIR(childInfo.st_mode)) {
+            copied = copyDirectoryBytes(childSource, childDestination, progress, error, nullptr);
+        } else if (S_ISLNK(childInfo.st_mode)) {
+            copied = copyLinkBytes(childSource, childDestination, progress, error, false);
+        } else {
+            copied = copyFileBytes(childSource, childDestination, progress, error, nullptr, false);
+        }
+        if (!copied) {
             ok = false;
             break;
         }
@@ -1102,31 +1118,109 @@ inline bool renameEntry(const QByteArray &source, const QByteArray &destination,
     return false;
 }
 
+namespace detail {
+
+// A SHA-256 over the entry's type and contents without its own leaf name, so
+// comparing a source with the destination it was published under works even
+// when the destination folder or name differs. Children are hashed in sorted
+// byte order with their names. Empty means part of the entry could not be read.
+inline void addFingerprintField(QCryptographicHash &hash, const QByteArray &bytes)
+{
+    hash.addData(QByteArray::number(bytes.size()));
+    hash.addData(":");
+    hash.addData(bytes);
+}
+
+inline QByteArray treeFingerprint(const QByteArray &entryPath)
+{
+    struct stat info;
+    if (::lstat(entryPath.constData(), &info) != 0)
+        return QByteArray();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (S_ISREG(info.st_mode)) {
+        const QByteArray bytes = digestFile(entryPath);
+        if (bytes.size() != 32)
+            return QByteArray();
+        hash.addData("F", 1);
+        addFingerprintField(hash, bytes);
+        return hash.result();
+    }
+    if (S_ISLNK(info.st_mode)) {
+        QByteArray target(4096, '\0');
+        const ssize_t length = ::readlink(entryPath.constData(), target.data(), size_t(target.size()));
+        if (length < 0 || length >= target.size())
+            return QByteArray();
+        target.truncate(int(length));
+        hash.addData("L", 1);
+        addFingerprintField(hash, target);
+        return hash.result();
+    }
+    if (S_ISDIR(info.st_mode)) {
+        DIR *handle = ::opendir(entryPath.constData());
+        if (!handle)
+            return QByteArray();
+        std::vector<QByteArray> names;
+        while (const dirent *item = ::readdir(handle)) {
+            const char *name = item->d_name;
+            if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+                continue;
+            names.push_back(QByteArray(name));
+        }
+        ::closedir(handle);
+        std::sort(names.begin(), names.end());
+        hash.addData("D", 1);
+        for (const QByteArray &name : names) {
+            const QByteArray childDigest = treeFingerprint(path(entryPath, name));
+            if (childDigest.size() != 32)
+                return QByteArray();
+            addFingerprintField(hash, name);
+            addFingerprintField(hash, childDigest);
+        }
+        return hash.result();
+    }
+    hash.addData("O", 1);
+    addFingerprintField(hash, QByteArray::number(quint64(info.st_mode)));
+    return hash.result();
+}
+
+} // namespace detail
+
 // Copy, verify, and only then remove the original. A failed removal says so;
-// the verified copy stays, so the data exists in both places.
+// the verified copy stays, so the data exists in both places. Before the
+// original is removed, both the published entry and the source are fingerprinted
+// again by their exact bytes; a destination replaced or changed after publishing,
+// or a source changed after publishing, keeps the original.
 inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
                       const FileOps::Progress &progress, QString *error,
                       QByteArray *digest = nullptr, bool replaceExisting = false)
 {
     if (sameEntry(source, destination) && detail::existsBytes(source))
         return true;
-    struct stat sourceInfo;
-    const bool sourceIsFile = ::lstat(source.constData(), &sourceInfo) == 0
-        && S_ISREG(sourceInfo.st_mode);
+    const QByteArray before = detail::treeFingerprint(source);
+    if (before.size() != 32) {
+        if (error)
+            *error = QObject::tr("Could not read %1 for the move").arg(detail::leafDisplay(source));
+        return false;
+    }
     if (!copyEntry(source, destination, progress, error, digest, replaceExisting))
         return false;
 
-    // The copy verified the bytes it read. This checks the published name by
-    // size too, so a copy that stopped early can never reach the removal.
-    if (sourceIsFile) {
-        struct stat published;
-        if (::lstat(destination.constData(), &published) != 0
-            || !S_ISREG(published.st_mode) || published.st_size != sourceInfo.st_size) {
-            if (error)
-                *error = QObject::tr("%1 was not copied whole to %2, so the original stayed")
-                             .arg(detail::leafDisplay(source), detail::leafDisplay(destination));
-            return false;
-        }
+    // The copy verified the bytes it read. This proves the entry that now sits
+    // at the destination is still the one that was copied, and the source has
+    // not changed since it was read, before anything is deleted.
+    const QByteArray delivered = detail::treeFingerprint(destination);
+    if (delivered.size() != 32 || delivered != before) {
+        if (error)
+            *error = QObject::tr("%1 was not copied whole to %2, so the original stayed")
+                         .arg(detail::leafDisplay(source), detail::leafDisplay(destination));
+        return false;
+    }
+    const QByteArray current = detail::treeFingerprint(source);
+    if (current.size() != 32 || current != before) {
+        if (error)
+            *error = QObject::tr("%1 changed while it was being moved; the original was kept.")
+                         .arg(detail::leafDisplay(source));
+        return false;
     }
 
     QString removeError;

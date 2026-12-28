@@ -367,9 +367,20 @@ already present.
    remain partial; split sets are intentionally read-only.
 8. **BFS attributes.** Keep this Haiku-only except for the local permission
    editor already implemented.
-9. **Move destination recheck.** (implemented) `MoveRecheck` snapshots and
-   re-checks the committed destination (size, mtime, device and inode) before
-   the source is removed; wired into `FileOps::copyAll` and `copyUris`.
+9. **Move destination recheck.** (implemented) `FileOps::moveLocalEntry`
+   checks destination identity before the source is removed. A same-volume
+   move to a new name is one atomic `NoReplace::rename` and copies no bytes, so
+   it needs no recheck. A cross-volume move or a merge (destination existed)
+   captures a `TreeSnapshot` of the source before the copy, requires every
+   source item to have arrived at the destination with the same bytes and
+   metadata (`TreeSnapshot::missing`, `metadataDifferences`), and requires the
+   source tree to be unchanged (`TreeSnapshot::compare`) before `removeTreeLocal`.
+   `RawName::moveEntry` for names that are not valid UTF-8 (files, links and
+   folders) hashes the entry's type and exact bytes with
+   `detail::treeFingerprint` before the copy, then re-checks the published
+   destination and the source before `removeTree`. `MoveRecheck` is a
+   standalone stat+digest helper with its own tests; it is not called by
+   `FileOps::copyAll` or `copyUris`, and no move route needs it.
 10. **Preserve unreadable settings.** (implemented) Legacy-to-Listista
     migration preserves unreadable files and `SettingsSafety` validates keys and
     values and persists settings atomically; covered by tests.

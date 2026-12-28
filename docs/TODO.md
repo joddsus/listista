@@ -2,6 +2,85 @@
 
 Last updated: 2026-12-28.
 
+## Move job identity checks (P0 B4, 28 December 2026)
+
+Started from the B4 item: verify F3 with a test of the move job itself, and
+separate direct rename, volume change, merge and raw names.
+
+`FileOps::moveLocalEntry` (`FileOps::copyAllResult`, `FileOps::copyUrisResult`)
+has four routes with different checks before the source is removed:
+
+- **Same volume, new destination:** `NoReplace::rename` publishes the source
+  under the destination name in one operation. No bytes are copied and no
+  recheck is needed. A file or folder keeps its device and inode.
+- **Cross-volume:** the source tree is captured with `TreeSnapshot::capture`
+  before the copy. After publishing, `TreeSnapshot::missing` requires each
+  source item to be at the destination with matching bytes (SHA-256 for files,
+  link target for links), `metadataDifferences` requires preserved
+  permissions/timestamps/user xattrs, and `TreeSnapshot::compare` requires the
+  source tree to be unchanged before `removeTreeLocal`.
+- **Merge (destination folder existed):** the same `TreeSnapshot` and
+  metadata checks run; destination-only files are ignored and stay in place.
+- **Raw names (not valid UTF-8):** `RawName::moveEntry` hashes the entry's type
+  and exact bytes with `detail::treeFingerprint` before `copyEntry`, then
+  re-checks that the published destination equals that fingerprint and that
+  the source is still unchanged before `removeTree`. This covers files, links
+  and folders.
+
+While testing this, `RawName::copyDirectoryBytes` was found to recurse into
+itself for every child as if it were a folder, so a raw-named folder containing
+a regular file failed to move ("Could not read child.txt"). It now dispatches
+folders to `copyDirectoryBytes`, links to `copyLinkBytes` and other entries to
+`copyFileBytes`.
+
+`MoveRecheck` is not called by `FileOps::copyAll` or `FileOps::copyUris` (or any
+other production code). It is a standalone stat+digest helper with its own
+`MoveRecheck` test; the move routes above already perform the needed
+checks, so `MoveRecheck` is not needed and was left unchanged.
+
+New tests in `tests/test_core_regressions.cpp`, all through the real move
+entry points:
+
+- `moveSameVolumeIsADirectRename`: file and folder direct rename via
+  `FileOps::copyAllResult`; no copy steps (`progress.step` stays 0), one
+  `itemDone`, source gone, payload intact, and on Unix the destination keeps
+  the source device and inode.
+- `moveAcrossFilesystemsKeepsOriginalOnLateChange`: copies from a `/dev/shm`
+  folder to a folder on another filesystem, skips when no second filesystem is
+  available. (1) A `progress.itemDone` hook replaces the published destination
+  with same-size bytes; the job reports "did not deliver everything" and the
+  source stays with its original bytes. (2) The hook changes the source with
+  same-size bytes and restores its mtime; the job reports "changed while it
+  was being moved", the source stays, and the destination keeps the verified
+  bytes.
+- `moveMergeKeepsExistingFilesAndDetectsLateDestinationChange`: a merge move
+  (`ConflictReplace`) keeps the destination's own file and removes the source;
+  if the merged destination changes after publishing, the source folder stays
+  and the report names the missing delivery.
+- `rawMoveKeepsOriginalWhenSourceOrDestinationChanges` (Unix, skipped when the
+  filesystem refuses a non-UTF-8 name): raw-named file with destination changed
+  after publish, raw-named file with source changed after publish, and a
+  raw-named folder whose child changes after publish. In each case
+  `RawName::moveEntry` refuses and the source stays.
+
+Docs: `docs/PORTING.md` row 9 now names the four routes and corrects the old
+claim that `MoveRecheck` was wired into `FileOps::copyAll`/`copyUris`.
+
+Local: full build succeeded; full `ctest --test-dir build -j4 --output-on-failure`
+75/75 passed in 30.85 s. `test_core_regressions` 4 new tests passed (6 passed
+including init/cleanup, 0 skipped; `moveAcrossFilesystemsKeepsOriginalOnLateChange`
+ran on this Linux machine's `/dev/shm`). CI run #188 on `ba96ebcd` (the previous
+B2 wait fix):
+Linux, FreeBSD and Windows CTest all passed. The Windows diagnostic loop (a
+direct run without the offscreen platform) still failed
+`millerSelectionDrivesCompressExportAndTransferPreview`: on the native Windows
+save dialog `selectFile()` has no effect and `selectedFiles()` stays empty, so
+the export check's driver gave up after 40 tries and no file was written.
+`tests/test_selectioncommands.cpp` now has its own `main()` that sets
+`Qt::AA_DontUseNativeDialogs` before creating `QApplication`, so the test uses
+Qt's widget save dialog on every platform. That fix must be rechecked by a
+later Windows CI run.
+
 ## Miller selection in Shelf, copy, move, compress, export and preview (28 December 2026)
 
 Started from the P0 B2 item: a window test for Miller → Shelf, copy and move,

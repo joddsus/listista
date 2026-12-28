@@ -791,5 +791,15 @@ void TestSelectionCommands::millerSelectionFollowsFilterAndRescan()
     window.close();
 }
 
-QTEST_MAIN(TestSelectionCommands)
+int main(int argc, char **argv)
+{
+    // The export check answers the save dialog from selectedFiles() and
+    // selectFile(), which the Windows native save dialog ignores. Use Qt's own
+    // widget dialog in every test run so a direct run (without the offscreen
+    // platform the CI Test step sets) behaves like the CTest run.
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    QApplication app(argc, argv);
+    TestSelectionCommands tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "test_selectioncommands.moc"

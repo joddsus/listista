@@ -195,6 +195,10 @@ private slots:
     void sparseCopyKeepsHolesAtStartMiddleAndEnd();
     void moveKeepsOriginalWhenCopyStops();
     void rawMoveWriteFailureKeepsOriginalAndEarlierTarget();
+    void moveSameVolumeIsADirectRename();
+    void moveAcrossFilesystemsKeepsOriginalOnLateChange();
+    void moveMergeKeepsExistingFilesAndDetectsLateDestinationChange();
+    void rawMoveKeepsOriginalWhenSourceOrDestinationChanges();
     void duplicateFinderChecksWholeFileAfterPrefixMatch();
     void rawTextReadRoundTripsOnEveryPlatform();
     void rawTextSameSecondMillisecondEditOnEveryPlatform();
@@ -1066,6 +1070,311 @@ void TestCoreRegressions::rawMoveWriteFailureKeepsOriginalAndEarlierTarget()
     QCOMPARE(readFile(destination), earlier);
     QCOMPARE(QDir(destDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
              QStringList({QStringLiteral("move-full.bin")}));
+#endif
+}
+
+void TestCoreRegressions::moveSameVolumeIsADirectRename()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString source = root.path() + QStringLiteral("/direct.bin");
+    const QByteArray payload("direct rename bytes");
+    QVERIFY(writeFile(source, payload));
+    const QString destDir = root.path() + QStringLiteral("/landed");
+    QVERIFY(QDir().mkpath(destDir));
+#if defined(Q_OS_UNIX)
+    struct stat before = {};
+    QCOMPARE(::lstat(QFile::encodeName(source).constData(), &before), 0);
+#endif
+
+    int steps = 0;
+    int items = 0;
+    FileOps::Progress progress;
+    progress.step = [&](qint64) { ++steps; };
+    progress.itemDone = [&]() { ++items; };
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, destDir, true, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    const QString destination = destDir + QStringLiteral("/direct.bin");
+    QVERIFY(!QFileInfo::exists(source));
+    QCOMPARE(readFile(destination), payload);
+    QCOMPARE(steps, 0);
+    QCOMPARE(items, 1);
+#if defined(Q_OS_UNIX)
+    struct stat after = {};
+    QCOMPARE(::lstat(QFile::encodeName(destination).constData(), &after), 0);
+    QVERIFY2(before.st_dev == after.st_dev && before.st_ino == after.st_ino,
+             "the same-volume file move copied bytes instead of renaming");
+#endif
+
+    // A folder on the same filesystem is renamed as itself too.
+    const QString folder = root.path() + QStringLiteral("/folder");
+    QVERIFY(QDir().mkpath(folder + QStringLiteral("/inner")));
+    QVERIFY(writeFile(folder + QStringLiteral("/inner/a.txt"), QByteArray("inside")));
+#if defined(Q_OS_UNIX)
+    struct stat folderBefore = {};
+    QCOMPARE(::lstat(QFile::encodeName(folder).constData(), &folderBefore), 0);
+#endif
+    const QString folderDest = root.path() + QStringLiteral("/landed-folder");
+    QVERIFY(QDir().mkpath(folderDest));
+    error.clear();
+    const FileOps::Result folderResult
+        = FileOps::copyAllResult({folder}, folderDest, true, &error, FileOps::Progress());
+    QVERIFY2(folderResult.failed.isEmpty(), qPrintable(folderResult.error));
+    QVERIFY(!QFileInfo::exists(folder));
+    QCOMPARE(readFile(folderDest + QStringLiteral("/folder/inner/a.txt")), QByteArray("inside"));
+#if defined(Q_OS_UNIX)
+    struct stat folderAfter = {};
+    QCOMPARE(::lstat(QFile::encodeName(folderDest + QStringLiteral("/folder")).constData(),
+                     &folderAfter),
+             0);
+    QVERIFY2(folderBefore.st_dev == folderAfter.st_dev && folderBefore.st_ino == folderAfter.st_ino,
+             "the same-volume folder move copied instead of renaming");
+#endif
+}
+
+void TestCoreRegressions::moveAcrossFilesystemsKeepsOriginalOnLateChange()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("The cross-filesystem fallback is a Unix path.");
+#else
+    QTemporaryDir main;
+    QTemporaryDir other(QStringLiteral("/dev/shm/listista-move-b4-XXXXXX"));
+    if (!main.isValid() || !other.isValid())
+        QSKIP("this machine has no second filesystem to move across");
+    struct stat here = {};
+    struct stat there = {};
+    if (::stat(QFile::encodeName(main.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0
+        || here.st_dev == there.st_dev) {
+        QSKIP("the temporary folders are on the same filesystem");
+    }
+
+    const QByteArray original("original bytes 1234");
+    const QByteArray tampered("tampered bytes 4321");
+    QCOMPARE(original.size(), tampered.size());
+
+    // 1. The destination is replaced after publishing. The source must stay.
+    {
+        const QString source = other.path() + QStringLiteral("/across-dest.bin");
+        QVERIFY(writeFile(source, original));
+        const QString destDir = main.path() + QStringLiteral("/landed-dest");
+        QVERIFY(QDir().mkpath(destDir));
+        const QString destination = destDir + QStringLiteral("/across-dest.bin");
+        bool mutated = false;
+        FileOps::Progress progress;
+        progress.itemDone = [&]() {
+            if (!mutated)
+                mutated = writeFile(destination, tampered);
+        };
+        QString error;
+        const FileOps::Result result
+            = FileOps::copyAllResult({source}, destDir, true, &error, progress);
+        QVERIFY(mutated);
+        QVERIFY2(!result.failed.isEmpty(),
+                 "a changed destination after publish still reported a finished move");
+        QVERIFY2(result.error.contains(QStringLiteral("did not deliver everything")),
+                 qPrintable(result.error));
+        QVERIFY2(QFileInfo::exists(source), "the source was removed after the destination changed");
+        QCOMPARE(readFile(source), original);
+    }
+
+    // 2. The source changes after publishing, with the same size and mtime.
+    {
+        const QString source = other.path() + QStringLiteral("/across-source.bin");
+        QVERIFY(writeFile(source, original));
+        struct stat originalStat = {};
+        QCOMPARE(::lstat(QFile::encodeName(source).constData(), &originalStat), 0);
+        const QString destDir = main.path() + QStringLiteral("/landed-source");
+        QVERIFY(QDir().mkpath(destDir));
+        const QString destination = destDir + QStringLiteral("/across-source.bin");
+        bool mutated = false;
+        FileOps::Progress progress;
+        progress.itemDone = [&]() {
+            if (mutated)
+                return;
+            mutated = writeFile(source, tampered);
+            if (mutated) {
+                struct timespec times[2];
+#if defined(Q_OS_MACOS)
+                times[0] = originalStat.st_atimespec;
+                times[1] = originalStat.st_mtimespec;
+#else
+                times[0] = originalStat.st_atim;
+                times[1] = originalStat.st_mtim;
+#endif
+                ::utimensat(AT_FDCWD, QFile::encodeName(source).constData(), times, 0);
+            }
+        };
+        QString error;
+        const FileOps::Result result
+            = FileOps::copyAllResult({source}, destDir, true, &error, progress);
+        QVERIFY(mutated);
+        QVERIFY2(!result.failed.isEmpty(),
+                 "a changed source after publish still reported a finished move");
+        QVERIFY2(result.error.contains(QStringLiteral("changed while it was being moved")),
+                 qPrintable(result.error));
+        QVERIFY2(QFileInfo::exists(source), "the source was removed after it changed");
+        QCOMPARE(readFile(source), tampered);
+        QCOMPARE(readFile(destination), original);
+    }
+#endif
+}
+
+void TestCoreRegressions::moveMergeKeepsExistingFilesAndDetectsLateDestinationChange()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QByteArray original("merge original !");
+    const QByteArray tampered("merge tampered !");
+    QCOMPARE(original.size(), tampered.size());
+
+    // A successful merge keeps the destination's own file and removes the source.
+    {
+        const QString source = root.path() + QStringLiteral("/merge-ok");
+        QVERIFY(QDir().mkpath(source));
+        QVERIFY(writeFile(source + QStringLiteral("/a.txt"), original));
+        const QString destDir = root.path() + QStringLiteral("/merge-ok-target");
+        QVERIFY(QDir().mkpath(destDir + QStringLiteral("/merge-ok")));
+        QVERIFY(writeFile(destDir + QStringLiteral("/merge-ok/keep.txt"), QByteArray("keep me")));
+        FileOps::Progress progress;
+        progress.conflict = [](const QString &, const QString &) {
+            return int(FileOps::ConflictReplace);
+        };
+        QString error;
+        const FileOps::Result result
+            = FileOps::copyAllResult({source}, destDir, true, &error, progress);
+        QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+        QVERIFY(!QFileInfo::exists(source));
+        QCOMPARE(readFile(destDir + QStringLiteral("/merge-ok/a.txt")), original);
+        QCOMPARE(readFile(destDir + QStringLiteral("/merge-ok/keep.txt")), QByteArray("keep me"));
+    }
+
+    // The merged destination changes after publishing. The source folder stays.
+    {
+        const QString source = root.path() + QStringLiteral("/merge-bad");
+        QVERIFY(QDir().mkpath(source));
+        QVERIFY(writeFile(source + QStringLiteral("/a.txt"), original));
+        const QString destDir = root.path() + QStringLiteral("/merge-bad-target");
+        QVERIFY(QDir().mkpath(destDir + QStringLiteral("/merge-bad")));
+        QVERIFY(writeFile(destDir + QStringLiteral("/merge-bad/keep.txt"), QByteArray("keep me")));
+        const QString destination = destDir + QStringLiteral("/merge-bad/a.txt");
+        bool mutated = false;
+        FileOps::Progress progress;
+        progress.conflict = [](const QString &, const QString &) {
+            return int(FileOps::ConflictReplace);
+        };
+        progress.itemDone = [&]() {
+            if (!mutated)
+                mutated = writeFile(destination, tampered);
+        };
+        QString error;
+        const FileOps::Result result
+            = FileOps::copyAllResult({source}, destDir, true, &error, progress);
+        QVERIFY(mutated);
+        QVERIFY2(!result.failed.isEmpty(),
+                 "a changed merge destination still reported a finished move");
+        QVERIFY2(result.error.contains(QStringLiteral("did not deliver everything")),
+                 qPrintable(result.error));
+        QVERIFY2(QFileInfo::exists(source),
+                 "the merged source was removed after the destination changed");
+        QCOMPARE(readFile(source + QStringLiteral("/a.txt")), original);
+        QCOMPARE(readFile(destDir + QStringLiteral("/merge-bad/keep.txt")), QByteArray("keep me"));
+    }
+}
+
+void TestCoreRegressions::rawMoveKeepsOriginalWhenSourceOrDestinationChanges()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("RawName moves are Unix controls.");
+#else
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    if (!canMakeRawName(root))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    const QByteArray rawName = QByteArrayLiteral("raw-move-\xff.bin");
+    const QByteArray sourceBytes = QFile::encodeName(root.path()) + '/' + rawName;
+    const QByteArray original("raw original 1234");
+    const QByteArray tampered("raw tampered 4321");
+    QCOMPARE(original.size(), tampered.size());
+
+    // 1. The published destination bytes are replaced before removal.
+    {
+        QVERIFY(createRawFile(sourceBytes, original));
+        const QString destDir = root.path() + QStringLiteral("/raw-dest");
+        QVERIFY(QDir().mkpath(destDir));
+        const QByteArray destBytes = QFile::encodeName(destDir) + '/' + rawName;
+        bool mutated = false;
+        FileOps::Progress progress;
+        progress.itemDone = [&]() {
+            if (!mutated)
+                mutated = createRawFile(destBytes, tampered);
+        };
+        QString error;
+        QVERIFY(!RawName::moveEntry(sourceBytes, destBytes, progress, &error));
+        QVERIFY(mutated);
+        QVERIFY2(error.contains(QStringLiteral("was not copied whole")), qPrintable(error));
+        QVERIFY2(::access(sourceBytes.constData(), F_OK) == 0,
+                 "the source was removed after the published destination changed");
+        QCOMPARE(readRawFile(sourceBytes), original);
+        ::unlink(sourceBytes.constData());
+        ::unlink(destBytes.constData());
+    }
+
+    // 2. The source bytes change after publishing, with the same size.
+    {
+        QVERIFY(createRawFile(sourceBytes, original));
+        const QString destDir = root.path() + QStringLiteral("/raw-dest-source");
+        QVERIFY(QDir().mkpath(destDir));
+        const QByteArray destBytes = QFile::encodeName(destDir) + '/' + rawName;
+        bool mutated = false;
+        FileOps::Progress progress;
+        progress.itemDone = [&]() {
+            if (!mutated)
+                mutated = createRawFile(sourceBytes, tampered);
+        };
+        QString error;
+        QVERIFY(!RawName::moveEntry(sourceBytes, destBytes, progress, &error));
+        QVERIFY(mutated);
+        QVERIFY2(error.contains(QStringLiteral("changed while it was being moved")),
+                 qPrintable(error));
+        QVERIFY2(::access(sourceBytes.constData(), F_OK) == 0,
+                 "the source was removed after it changed");
+        QCOMPARE(readRawFile(sourceBytes), tampered);
+        QCOMPARE(readRawFile(destBytes), original);
+        ::unlink(sourceBytes.constData());
+        ::unlink(destBytes.constData());
+    }
+
+    // 3. A child inside a raw-named folder changes after publishing.
+    {
+        const QByteArray rawFolder = QByteArrayLiteral("raw-dir-\xfe");
+        const QByteArray sourceDir = QFile::encodeName(root.path()) + '/' + rawFolder;
+        QCOMPARE(::mkdir(sourceDir.constData(), 0755), 0);
+        const QByteArray child = sourceDir + "/child.txt";
+        QVERIFY(createRawFile(child, original));
+        const QString destDir = root.path() + QStringLiteral("/raw-dir-dest");
+        QVERIFY(QDir().mkpath(destDir));
+        const QByteArray destDirBytes = QFile::encodeName(destDir) + '/' + rawFolder;
+        bool mutated = false;
+        FileOps::Progress progress;
+        progress.itemDone = [&]() {
+            if (!mutated)
+                mutated = createRawFile(child, tampered);
+        };
+        QString error;
+        QVERIFY(!RawName::moveEntry(sourceDir, destDirBytes, progress, &error));
+        QVERIFY2(mutated, qPrintable(error));
+        QVERIFY2(error.contains(QStringLiteral("changed while it was being moved")),
+                 qPrintable(error));
+        QVERIFY2(::access(sourceDir.constData(), F_OK) == 0,
+                 "the raw folder was removed after a child changed");
+        QCOMPARE(readRawFile(child), tampered);
+        QCOMPARE(readRawFile(destDirBytes + "/child.txt"), original);
+        RawName::removeTree(sourceDir, nullptr);
+        RawName::removeTree(destDirBytes, nullptr);
+    }
 #endif
 }
 

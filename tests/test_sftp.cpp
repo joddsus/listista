@@ -64,9 +64,10 @@ public:
         }
         if (!output.contains("PORT ")) {
             if (error) {
-                const QByteArray stderr = m_process.readAllStandardError();
+                // Not named stderr: that is a macro in the Windows C library.
+                const QByteArray errorOutput = m_process.readAllStandardError();
                 *error = QStringLiteral("the local SFTP server did not start: %1 %2")
-                             .arg(QString::fromUtf8(output), QString::fromUtf8(stderr));
+                             .arg(QString::fromUtf8(output), QString::fromUtf8(errorOutput));
             }
             stop();
             return false;

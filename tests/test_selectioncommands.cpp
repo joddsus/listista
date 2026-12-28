@@ -611,10 +611,13 @@ void TestSelectionCommands::millerSelectionDrivesCompressExportAndTransferPrevie
     // their full paths inside the subfolder.
     // The save dialog starts in the destination folder with the default name.
     const QString exportPath = workspace.dest.path() + QStringLiteral("/file-list.csv");
+    const QString wantedExport
+        = QDir::cleanPath(QFileInfo(exportPath).absoluteFilePath());
     QTimer exportDriver;
     exportDriver.setInterval(100);
     bool chooserAnswered = false;
     int chooserStage = 0;
+    int chooserTries = 0;
     QStringList seenDialogs;
     QObject::connect(&exportDriver, &QTimer::timeout, [&]() {
         for (QWidget *widget : QApplication::topLevelWidgets()) {
@@ -627,14 +630,28 @@ void TestSelectionCommands::millerSelectionDrivesCompressExportAndTransferPrevie
             if (auto *fileDialog = qobject_cast<QFileDialog *>(widget)) {
                 if (!chooserAnswered) {
                     ++chooserStage;
-                    // Let the dialog finish its first directory load, then pick
-                    // the file and accept it on a later tick.
-                    if (chooserStage == 2) {
-                        fileDialog->setDirectory(QFileInfo(exportPath).absolutePath());
-                        fileDialog->selectFile(exportPath);
-                    } else if (chooserStage >= 3) {
-                        chooserAnswered = true;
-                        static_cast<QDialog *>(fileDialog)->accept();
+                    // Let the dialog finish its first directory load. Then keep
+                    // asking it to select the exact target until its own view
+                    // confirms that name; only then accept it. Accepting too
+                    // early made the dialog return no file on Windows.
+                    if (chooserStage >= 3) {
+                        const auto chosenPath = [fileDialog]() {
+                            const QStringList chosen = fileDialog->selectedFiles();
+                            return chosen.isEmpty()
+                                ? QString()
+                                : QDir::cleanPath(QFileInfo(chosen.first()).absoluteFilePath());
+                        };
+                        QString chosen = chosenPath();
+                        if (chosen != wantedExport && chooserTries < 40) {
+                            fileDialog->setDirectory(QFileInfo(exportPath).absolutePath());
+                            fileDialog->selectFile(exportPath);
+                            chosen = chosenPath();
+                        }
+                        ++chooserTries;
+                        if (chosen == wantedExport || chooserTries >= 40) {
+                            chooserAnswered = true;
+                            static_cast<QDialog *>(fileDialog)->accept();
+                        }
                     }
                 }
                 return;

@@ -46,9 +46,15 @@ and the real `MainWindow`:
   folder and scanning the source again, selecting B and C copies both to a
   fresh destination.
 
+The export check now waits until the save dialog's own `selectedFiles()`
+reports the exact target path before it accepts the dialog. Accepting on the
+first visible tick returned no file in the Windows diagnostic run even though
+the CTest run passed.
+
 Local: full build, `ctest --test-dir build -j4 --output-on-failure` 75/75
 passed, including `SelectionCommands` (13 passed) and `SftpHostKey` (4 passed,
-0 skipped with `python3`).
+0 skipped with `python3`). CI run #187 on `87402147`: Linux, FreeBSD and Windows
+all passed 75/75 CTest, `SelectionCommands` and `SftpHostKey` included.
 
 ## FreeBSD folder rename and recovery bin (28 December 2026)
 

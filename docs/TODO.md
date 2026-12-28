@@ -2,6 +2,54 @@
 
 Last updated: 2026-12-28.
 
+## Miller selection in Shelf, copy, move, compress, export and preview (28 December 2026)
+
+Started from the P0 B2 item: a window test for Miller → Shelf, copy and move,
+and the other selection commands, before trusting their choice of rows.
+
+Five commands read the hidden single-column view's selection even in Miller
+mode: `file.collectToShelf`, `file.copy` / `file.move` (`copyToOtherPanel`),
+`file.compress`, `file.exportList` and `file.checkDestination` /
+`file.dryRunTransfer` (`previewTransfer`). They now use the active panel's
+`selectedUris()` and `selectedEntries()` (the deepest selected Miller column),
+in the same paired order as `clipboardCopy` and `viewFiles`. Export's selected
+rows are built from those entries; "All visible entries" uses
+`visibleListModel()` / `visibleListView()`, the rightmost Miller column. With
+an empty selection, copy, move and transfer preview refuse with the status-line
+message the window already uses, compress says "Select something first.",
+Shelf adds nothing and export falls back to the visible listing instead of a
+stale selection.
+
+The new tests found one more selection bug: `MillerColumnsView::clearVisibleSelection()`
+cleared only the rightmost column, so after "Select none" the selected parent
+folder in an earlier column became the "deepest selected column" and copy or
+move acted on it. It now clears every column.
+
+Tests in `tests/test_selectioncommands.cpp`, all through `CommandRegistry::run`
+and the real `MainWindow`:
+
+- `millerSelectionDrivesShelfCopyAndEmptySelection`: A is selected in details,
+  switch to Miller, select B and C in `sub`; Shelf holds exactly B and C's URIs
+  and a second send adds no duplicate; copy puts only B and C into the other
+  panel; Select none then copy does nothing and does not touch A (also checked
+  for compress, transfer preview and Shelf).
+- `millerSelectionDrivesMoveAfterClearingIt`: Select none then move moves
+  nothing; selecting B and C then moves exactly those two files and leaves A
+  and D in place.
+- `millerSelectionDrivesCompressExportAndTransferPreview`: compress creates
+  `bundle.zip` containing only `b.txt` and `c.log`; export's default selected
+  CSV has only those rows with their full `sub` paths; the dry-run transfer
+  preview names two items to create and neither A nor D. The test registers
+  `ArchiveBackend` beside `LocalBackend`.
+- `millerSelectionFollowsFilterAndRescan`: filter `b` hides `c.log`, Select
+  all and copy takes only `b.txt`; after clearing the filter, scanning another
+  folder and scanning the source again, selecting B and C copies both to a
+  fresh destination.
+
+Local: full build, `ctest --test-dir build -j4 --output-on-failure` 75/75
+passed, including `SelectionCommands` (13 passed) and `SftpHostKey` (4 passed,
+0 skipped with `python3`).
+
 ## FreeBSD folder rename and recovery bin (28 December 2026)
 
 Started from CI run #184 on FreeBSD: `FileOps::renameAcceptsAPathWithATrailingSlash`
@@ -22,7 +70,10 @@ not move the 600 folders into the recovery bin, so the test waited for the full
 The fallback now checks the target once with `lstat` for a directory, refuses an
 existing entry with `EEXIST`, and otherwise calls `rename(2)`. Files keep the
 hard-link fallback. The existing `FileOps`, `RecoveryBin` and `PreviewWindow`
-tests cover this on FreeBSD; the FreeBSD CI job is the proof.
+tests cover this on FreeBSD; the FreeBSD CI job is the proof. CI run #186 on
+`bab61f97`: FreeBSD 75/75 passed, including `FileOps` (0.45 s), `RecoveryBin`
+(0.02 s), `PreviewWindow` (9.05 s, previously the 120 s timeout) and
+`CoreRegressions`; Linux also 75/75.
 
 ## Windows undo, rename error mapping and trash record check (28 December 2026)
 
@@ -53,6 +104,14 @@ The new tests `moveKeepsOriginalWhenCopyStops` and
 `rawMoveWriteFailureKeepsOriginalAndEarlierTarget` are Unix-only, like the
 `RawName` byte paths they exercise. `SftpHostKey` still skips if Python or
 paramiko is missing; the skip message says which one.
+
+CI run #186 on `bab61f97`: Windows 75/75 passed. `CoreRegressions` passed
+`ordinaryMoveUndoPutsTheFileBack`, `undoRenameRefusesOccupiedOriginalName` and
+`trashNameDoesNotOverwriteOrphanInfo` (8 Unix-only skips), and `PreviewWindow`
+passed `renamingAnOrdinaryNameIsUndoneToo`. `SftpHostKey` passed in CTest as a
+skip because the Windows runner has no `python3` or `python` on PATH; Linux
+ran it in 0.86 s and locally all 4 passed, 0 skipped. macOS was cancelled again
+by the workflow, not by a test failure.
 
 ## Sparse copy read from the hole (28 December 2026)
 

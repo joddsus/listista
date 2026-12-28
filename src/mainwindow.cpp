@@ -3089,9 +3089,10 @@ void MainWindow::registerCommands()
                           return;
                       }
 
-                      const QModelIndexList selected
-                          = from->view()->selectionModel()->selectedIndexes();
-                      if (selected.isEmpty()) {
+                      const QStringList selectedUris = from->selectedUris();
+                      const QVector<Entry> selectedEntries = from->selectedEntries();
+                      const int selectedCount = int(qMin(selectedUris.size(), selectedEntries.size()));
+                      if (selectedCount == 0) {
                           statusBar()->showMessage(tr("Select something first."), 4000);
                           return;
                       }
@@ -3112,10 +3113,11 @@ void MainWindow::registerCommands()
                           return;
 
                       QVector<FileOps::CopyItem> items;
-                      for (const QModelIndex &index : selected) {
+                      items.reserve(selectedCount);
+                      for (int i = 0; i < selectedCount; ++i) {
                           FileOps::CopyItem item;
-                          item.uri = index.data(DirModel::UriRole).toString();
-                          item.isDir = index.data(DirModel::IsDirRole).toBool();
+                          item.uri = selectedUris.at(i);
+                          item.isDir = selectedEntries.at(i).isDir;
                           items.append(item);
                       }
 
@@ -3255,24 +3257,26 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("file.exportList"), tr("Export file list…"), tr("Files"),
                   [this](CommandContext &) {
                       Panel *panel = activePanel();
-                      DirModel *model = panel->model();
-                      if (model->rowCount() == 0)
+                      DirModel *model = panel->visibleListModel();
+                      if (!model || model->rowCount() == 0)
                           return;
 
-                      const QModelIndexList selected
-                          = panel->view()->selectionModel()->selectedIndexes();
+                      const QStringList selectedUris = panel->selectedUris();
+                      const QVector<Entry> selectedEntries = panel->selectedEntries();
+                      const int selectedCount
+                          = int(qMin(selectedUris.size(), selectedEntries.size()));
                       QDialog dialog(this);
                       dialog.setWindowTitle(tr("Export file list"));
                       auto *layout = new QVBoxLayout(&dialog);
                       auto *selectedRadio = new QRadioButton(
-                          tr("Selected entries (%1)").arg(selected.size()), &dialog);
-                      selectedRadio->setEnabled(!selected.isEmpty());
+                          tr("Selected entries (%1)").arg(selectedCount), &dialog);
+                      selectedRadio->setEnabled(selectedCount > 0);
                       auto *allRadio = new QRadioButton(
                           tr("All visible entries (%1)").arg(model->rowCount()), &dialog);
                       // A partial selection must start on "Selected entries"; an
                       // unchecked "Selected" radio used to mean "everything".
-                      selectedRadio->setChecked(!selected.isEmpty());
-                      allRadio->setChecked(selected.isEmpty());
+                      selectedRadio->setChecked(selectedCount > 0);
+                      allRadio->setChecked(selectedCount == 0);
                       auto *countLabel = new QLabel(&dialog);
                       auto *preview = new QPlainTextEdit(&dialog);
                       preview->setReadOnly(true);
@@ -3289,10 +3293,30 @@ void MainWindow::registerCommands()
 
                       const auto buildRows = [&](bool onlySelected) {
                           QVector<FileListExport::Row> rows;
+                          if (onlySelected) {
+                              for (int i = 0; i < selectedCount; ++i) {
+                                  const Entry &entry = selectedEntries.at(i);
+                                  const QString uri = selectedUris.at(i);
+                                  const QString localPath = Vfs::isLocal(uri)
+                                      ? Vfs::localPathOf(uri) : QString();
+                                  const bool isLink
+                                      = !localPath.isEmpty() && QFileInfo(localPath).isSymLink();
+
+                                  FileListExport::Row exportRow;
+                                  exportRow.name = entry.name;
+                                  exportRow.fullPath = Panel::displayFor(uri);
+                                  exportRow.type = isLink ? QStringLiteral("link")
+                                                         : (entry.isDir ? QStringLiteral("folder")
+                                                                        : QStringLiteral("file"));
+                                  if (!entry.isDir)
+                                      exportRow.size = QString::number(entry.size);
+                                  exportRow.modified = FileListExport::modifiedUtc(entry.modified);
+                                  rows.append(exportRow);
+                              }
+                              return rows;
+                          }
                           for (int row = 0; row < model->rowCount(); ++row) {
                               const QModelIndex index = model->index(row, 0);
-                              if (onlySelected && !panel->view()->selectionModel()->isSelected(index))
-                                  continue;
                               const QString uri = index.data(DirModel::UriRole).toString();
                               const bool isDir = index.data(DirModel::IsDirRole).toBool();
                               const QString localPath = Vfs::isLocal(uri) ? Vfs::localPathOf(uri) : QString();
@@ -4799,14 +4823,15 @@ void MainWindow::registerCommands()
     registry.add({QStringLiteral("file.collectToShelf"), tr("Send to Shelf"), tr("Files"),
                   [this](CommandContext &context) {
                       Panel *panel = activePanel();
-                      const QModelIndexList rows
-                          = panel->view()->selectionModel()->selectedIndexes();
+                      const QStringList uris = panel->selectedUris();
+                      const QVector<Entry> entries = panel->selectedEntries();
+                      const int count = int(qMin(uris.size(), entries.size()));
                       Q_UNUSED(context)
-                      for (const QModelIndex &index : rows) {
+                      for (int i = 0; i < count; ++i) {
                           Shelf::Entry entry;
-                          entry.uri = index.data(DirModel::UriRole).toString();
-                          entry.name = index.data(Qt::DisplayRole).toString();
-                          entry.isDir = index.data(DirModel::IsDirRole).toBool();
+                          entry.uri = uris.at(i);
+                          entry.name = entries.at(i).name;
+                          entry.isDir = entries.at(i).isDir;
                           m_shelf.addUnique(entry);
                       }
                       refreshShelfView();
@@ -5279,19 +5304,21 @@ void MainWindow::copyToOtherPanel(bool moveFiles)
     Panel *from = activePanel();
     Panel *to = inactivePanel();
 
-    const QModelIndexList selected = from->view()->selectionModel()->selectedIndexes();
+    const QStringList selectedUris = from->selectedUris();
+    const QVector<Entry> selectedEntries = from->selectedEntries();
+    const int selectedCount = int(qMin(selectedUris.size(), selectedEntries.size()));
     QVector<FileOps::CopyItem> items;
-    items.reserve(selected.size());
+    items.reserve(selectedCount);
     QVector<Entry> rawEntries;
-    for (const QModelIndex &index : selected) {
-        const Entry entry = index.data(DirModel::EntryRole).value<Entry>();
+    for (int i = 0; i < selectedCount; ++i) {
+        const Entry &entry = selectedEntries.at(i);
         if (!entry.rawName.isEmpty()) {
             rawEntries.append(entry);
             continue;
         }
         FileOps::CopyItem item;
-        item.uri = index.data(DirModel::UriRole).toString();
-        item.isDir = index.data(DirModel::IsDirRole).toBool();
+        item.uri = selectedUris.at(i);
+        item.isDir = entry.isDir;
         items.append(item);
     }
 
@@ -5931,8 +5958,10 @@ void MainWindow::previewTransfer(bool reportPlan)
         return;
     }
 
-    const QModelIndexList selected = from->view()->selectionModel()->selectedIndexes();
-    if (selected.isEmpty()) {
+    const QStringList selectedUris = from->selectedUris();
+    const QVector<Entry> selectedEntries = from->selectedEntries();
+    const int selectedCount = int(qMin(selectedUris.size(), selectedEntries.size()));
+    if (selectedCount == 0) {
         statusBar()->showMessage(tr("Select something first."), 3000);
         return;
     }
@@ -5986,11 +6015,11 @@ void MainWindow::previewTransfer(bool reportPlan)
     }
 
     QVector<FileOps::CopyItem> items;
-    items.reserve(selected.size());
-    for (const QModelIndex &index : selected) {
+    items.reserve(selectedCount);
+    for (int i = 0; i < selectedCount; ++i) {
         FileOps::CopyItem item;
-        item.uri = index.data(DirModel::UriRole).toString();
-        item.isDir = index.data(DirModel::IsDirRole).toBool();
+        item.uri = selectedUris.at(i);
+        item.isDir = selectedEntries.at(i).isDir;
         items.append(item);
     }
 

@@ -30,7 +30,7 @@ public:
             python = QStandardPaths::findExecutable(QStringLiteral("python"));
         if (python.isEmpty()) {
             if (error)
-                *error = QStringLiteral("python3 was not found");
+                *error = QStringLiteral("python3 or python was not found");
             return false;
         }
         m_process.setProcessChannelMode(QProcess::SeparateChannels);

@@ -1,13 +1,22 @@
 #include <QtTest/QtTest>
 
 #include <QAction>
+#include <QApplication>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QInputDialog>
 #include <QItemSelectionModel>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QSettings>
+#include <QStatusBar>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 
 #include "command.h"
@@ -18,6 +27,7 @@
 #include "millercolumnsview.h"
 #include "panel.h"
 #include "vfs.h"
+#include "vfs_archive.h"
 #include "vfs_local.h"
 
 namespace {
@@ -79,8 +89,13 @@ private slots:
     void otherSelectionCommandsUseTheVisibleMillerColumn();
     void ctrlASelectsThroughTheLister();
     void commandsAreInTheSelectionMenu();
+    void millerSelectionDrivesShelfCopyAndEmptySelection();
+    void millerSelectionDrivesMoveAfterClearingIt();
+    void millerSelectionDrivesCompressExportAndTransferPreview();
+    void millerSelectionFollowsFilterAndRescan();
 
 private:
+    void selectMillerSubfolder(MillerColumnsView *miller, const QStringList &names);
     QTemporaryDir m_config;
     QTemporaryDir m_sourceFolder;
     QTemporaryDir m_destFolder;
@@ -102,6 +117,9 @@ void TestSelectionCommands::initTestCase()
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_config.path());
 
     Vfs::instance().addBackend(std::make_shared<LocalBackend>());
+    // Compress and archive listing go through the archive backend, which the
+    // real program registers beside the local one.
+    Vfs::instance().addBackend(std::make_shared<ArchiveBackend>());
     m_sourceUri = QUrl::fromLocalFile(m_sourceFolder.path()).toString();
     m_destUri = QUrl::fromLocalFile(m_destFolder.path()).toString();
 }
@@ -298,6 +316,461 @@ void TestSelectionCommands::commandsAreInTheSelectionMenu()
              QStringList({QStringLiteral("Ctrl+A")}));
     QCOMPARE(CommandRegistry::instance().shortcutsFor(QStringLiteral("selection.invert")),
              QStringList({QStringLiteral("Ctrl+Shift+I")}));
+    window.close();
+}
+
+// The Miller browser is what the user sees, so Shelf, copy, move, compress,
+// export and the transfer preview must act on the selection in its deepest
+// selected column. A stale selection left in the hidden single-column view
+// must never be transferred or exported.
+namespace {
+
+struct MillerWorkspace
+{
+    QTemporaryDir source;
+    QTemporaryDir dest;
+    QString sourceUri;
+    QString destUri;
+    QString uriTop;
+    QString uriB;
+    QString uriC;
+    QString uriD;
+
+    bool build()
+    {
+        if (!source.isValid() || !dest.isValid())
+            return false;
+        if (!QDir(source.path()).mkdir(QStringLiteral("sub")))
+            return false;
+        if (!writeFile(source.path() + QStringLiteral("/top.txt"), 11))
+            return false;
+        if (!writeFile(source.path() + QStringLiteral("/sub/b.txt"), 22))
+            return false;
+        if (!writeFile(source.path() + QStringLiteral("/sub/c.log"), 33))
+            return false;
+        if (!writeFile(source.path() + QStringLiteral("/sub/d.tmp"), 44))
+            return false;
+        sourceUri = QUrl::fromLocalFile(source.path()).toString();
+        destUri = QUrl::fromLocalFile(dest.path()).toString();
+        uriTop = QUrl::fromLocalFile(source.path() + QStringLiteral("/top.txt")).toString();
+        uriB = QUrl::fromLocalFile(source.path() + QStringLiteral("/sub/b.txt")).toString();
+        uriC = QUrl::fromLocalFile(source.path() + QStringLiteral("/sub/c.log")).toString();
+        uriD = QUrl::fromLocalFile(source.path() + QStringLiteral("/sub/d.tmp")).toString();
+        return true;
+    }
+};
+
+} // namespace
+
+void TestSelectionCommands::selectMillerSubfolder(MillerColumnsView *miller, const QStringList &names)
+{
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0) ? miller->columnModel(0)->rowCount() : -1,
+                              2, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(!miller->openUris().isEmpty(), 5000);
+    const QString rootUri = miller->openUris().first();
+    const QString subUri = VfsUri::childUri(rootUri, QStringLiteral("sub"));
+    miller->restorePath({rootUri, subUri});
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(1) ? miller->columnModel(1)->rowCount() : -1,
+                              3, 10000);
+    ListerView *secondColumn = miller->columnView(1);
+    DirModel *secondModel = miller->columnModel(1);
+    QVERIFY(secondColumn && secondModel);
+    secondColumn->selectionModel()->clearSelection();
+    for (const QString &name : names) {
+        const int row = secondModel->indexOf(name);
+        QVERIFY2(row >= 0, qPrintable(name));
+        secondColumn->selectionModel()->select(secondModel->index(row, 0),
+                                               QItemSelectionModel::Select);
+    }
+    if (!names.isEmpty()) {
+        const int current = secondModel->indexOf(names.last());
+        secondColumn->selectionModel()->setCurrentIndex(secondModel->index(current, 0),
+                                                        QItemSelectionModel::NoUpdate);
+    }
+}
+
+void TestSelectionCommands::millerSelectionDrivesShelfCopyAndEmptySelection()
+{
+    MillerWorkspace workspace;
+    QVERIFY(workspace.build());
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), workspace.sourceUri);
+    settings.setValue(QStringLiteral("startup/dest"), workspace.destUri);
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    window.setActivePanel(source);
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 0, 10000);
+
+    // A was marked in the ordinary details view before Miller took over.
+    const int topRow = source->model()->indexOf(QStringLiteral("top.txt"));
+    QVERIFY(topRow >= 0);
+    source->view()->selectionModel()->select(source->model()->index(topRow, 0),
+                                             QItemSelectionModel::ClearAndSelect);
+    QCOMPARE(source->selectedUris(), QStringList{workspace.uriTop});
+
+    source->setViewMode(FolderViews::Mode::Miller);
+    auto *miller = source->findChild<MillerColumnsView *>();
+    QVERIFY(miller);
+    selectMillerSubfolder(miller, {QStringLiteral("b.txt"), QStringLiteral("c.log")});
+    QCOMPARE(miller->selectedUris(), (QStringList{workspace.uriB, workspace.uriC}));
+    QCOMPARE(source->selectedUris(), (QStringList{workspace.uriB, workspace.uriC}));
+
+    auto *shelfList = window.findChild<QListWidget *>(QStringLiteral("shelfList"));
+    QVERIFY(shelfList);
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("view.clearShelf"), context));
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.collectToShelf"), context));
+    QCOMPARE(shelfList->count(), 2);
+    QStringList shelved;
+    for (int row = 0; row < shelfList->count(); ++row)
+        shelved.append(shelfList->item(row)->data(Qt::UserRole).toString());
+    shelved.sort();
+    QStringList expectedShelf{workspace.uriB, workspace.uriC};
+    expectedShelf.sort();
+    QCOMPARE(shelved, expectedShelf);
+    // Sending the same selection again must not add duplicates.
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.collectToShelf"), context));
+    QCOMPARE(shelfList->count(), 2);
+
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.copy"), context));
+    bool copied = false;
+    for (int attempt = 0; attempt < 150 && !copied; ++attempt) {
+        QTest::qWait(100);
+        copied = QFile::exists(workspace.dest.path() + QStringLiteral("/b.txt"))
+            && QFile::exists(workspace.dest.path() + QStringLiteral("/c.log"));
+    }
+    QVERIFY2(copied, qPrintable(QStringLiteral("dest=[%1] status=[%2]")
+                                    .arg(QDir(workspace.dest.path())
+                                             .entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                        | QDir::Hidden)
+                                             .join(QStringLiteral(",")),
+                                         window.statusBar()->currentMessage())));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/top.txt")));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/d.tmp")));
+    QVERIFY(QFile::exists(workspace.source.path() + QStringLiteral("/sub/b.txt")));
+    QCOMPARE(QFileInfo(workspace.dest.path() + QStringLiteral("/b.txt")).size(), 22);
+    QCOMPARE(QFileInfo(workspace.dest.path() + QStringLiteral("/c.log")).size(), 33);
+
+    // An empty Miller selection must not fall back to the old details-view
+    // selection, and must not repeat the previous transfer.
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("selection.none"), context));
+    QCOMPARE(miller->selectedUris(), QStringList());
+    QFile::remove(workspace.dest.path() + QStringLiteral("/b.txt"));
+    QFile::remove(workspace.dest.path() + QStringLiteral("/c.log"));
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.copy"), context));
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("Select something first, or drag the files over."));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/b.txt")));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/c.log")));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/top.txt")));
+
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.compress"), context));
+    QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Select something first."));
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.dryRunTransfer"), context));
+    QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("Select something first."));
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.collectToShelf"), context));
+    QCOMPARE(shelfList->count(), 2);
+    window.close();
+}
+
+void TestSelectionCommands::millerSelectionDrivesMoveAfterClearingIt()
+{
+    MillerWorkspace workspace;
+    QVERIFY(workspace.build());
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), workspace.sourceUri);
+    settings.setValue(QStringLiteral("startup/dest"), workspace.destUri);
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    window.setActivePanel(source);
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 0, 10000);
+
+    const int topRow = source->model()->indexOf(QStringLiteral("top.txt"));
+    QVERIFY(topRow >= 0);
+    source->view()->selectionModel()->select(source->model()->index(topRow, 0),
+                                             QItemSelectionModel::ClearAndSelect);
+    source->setViewMode(FolderViews::Mode::Miller);
+    auto *miller = source->findChild<MillerColumnsView *>();
+    QVERIFY(miller);
+    selectMillerSubfolder(miller, {QStringLiteral("b.txt"), QStringLiteral("c.log")});
+
+    CommandContext context;
+    // Clear the selection; an old selection must not move anything.
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("selection.none"), context));
+    window.statusBar()->clearMessage();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.move"), context));
+    QCOMPARE(window.statusBar()->currentMessage(),
+             QStringLiteral("Select something first, or drag the files over."));
+    QVERIFY(QFile::exists(workspace.source.path() + QStringLiteral("/sub/b.txt")));
+    QVERIFY(QFile::exists(workspace.source.path() + QStringLiteral("/sub/c.log")));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/b.txt")));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/top.txt")));
+
+    selectMillerSubfolder(miller, {QStringLiteral("b.txt"), QStringLiteral("c.log")});
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.move"), context));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(workspace.dest.path() + QStringLiteral("/b.txt"))
+                                 && QFile::exists(workspace.dest.path() + QStringLiteral("/c.log")),
+                             15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(workspace.source.path() + QStringLiteral("/sub/b.txt"))
+                                 && !QFile::exists(workspace.source.path() + QStringLiteral("/sub/c.log")),
+                             15000);
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/top.txt")));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/d.tmp")));
+    QVERIFY(QFile::exists(workspace.source.path() + QStringLiteral("/top.txt")));
+    QVERIFY(QFile::exists(workspace.source.path() + QStringLiteral("/sub/d.tmp")));
+    window.close();
+}
+
+void TestSelectionCommands::millerSelectionDrivesCompressExportAndTransferPreview()
+{
+    MillerWorkspace workspace;
+    QVERIFY(workspace.build());
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), workspace.sourceUri);
+    settings.setValue(QStringLiteral("startup/dest"), workspace.destUri);
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    window.setActivePanel(source);
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 0, 10000);
+
+    const int topRow = source->model()->indexOf(QStringLiteral("top.txt"));
+    QVERIFY(topRow >= 0);
+    source->view()->selectionModel()->select(source->model()->index(topRow, 0),
+                                             QItemSelectionModel::ClearAndSelect);
+    source->setViewMode(FolderViews::Mode::Miller);
+    auto *miller = source->findChild<MillerColumnsView *>();
+    QVERIFY(miller);
+    selectMillerSubfolder(miller, {QStringLiteral("b.txt"), QStringLiteral("c.log")});
+
+    CommandContext context;
+
+    // Compress asks for the archive name and an optional password.
+    const QString archivePath = workspace.source.path() + QStringLiteral("/bundle.zip");
+    QTimer compressDriver;
+    compressDriver.setInterval(50);
+    int compressAsked = 0;
+    QObject::connect(&compressDriver, &QTimer::timeout, [&]() {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (!widget->isVisible())
+                continue;
+            if (auto *dialog = qobject_cast<QInputDialog *>(widget)) {
+                if (compressAsked == 0)
+                    dialog->setTextValue(QStringLiteral("bundle.zip"));
+                dialog->accept();
+                ++compressAsked;
+                return;
+            }
+        }
+    });
+    compressDriver.start();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.compress"), context));
+    bool archived = false;
+    for (int attempt = 0; attempt < 200 && !archived; ++attempt) {
+        QTest::qWait(100);
+        archived = QFile::exists(archivePath) && QFileInfo(archivePath).size() > 0;
+    }
+    compressDriver.stop();
+    QVERIFY2(archived, qPrintable(QStringLiteral("asked=%1 status=[%2] source=[%3]")
+                                      .arg(compressAsked)
+                                      .arg(window.statusBar()->currentMessage(),
+                                           QDir(workspace.source.path())
+                                               .entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                          | QDir::Hidden)
+                                               .join(QStringLiteral(",")))));
+    QCOMPARE(compressAsked, 2);
+
+    QVector<Entry> archiveEntries;
+    QString archiveError;
+    QVERIFY2(Vfs::instance().list(VfsUri::archiveUriFor(
+                                     QUrl::fromLocalFile(archivePath).toString()),
+                                 true, &archiveEntries, &archiveError),
+             qPrintable(archiveError));
+    QStringList archiveNames;
+    for (const Entry &entry : archiveEntries)
+        archiveNames.append(entry.name);
+    archiveNames.sort();
+    QCOMPARE(archiveNames, (QStringList{QStringLiteral("b.txt"), QStringLiteral("c.log")}));
+
+    // Export defaults to the selected entries and writes only theirs, with
+    // their full paths inside the subfolder.
+    // The save dialog starts in the destination folder with the default name.
+    const QString exportPath = workspace.dest.path() + QStringLiteral("/file-list.csv");
+    QTimer exportDriver;
+    exportDriver.setInterval(100);
+    bool chooserAnswered = false;
+    int chooserStage = 0;
+    QStringList seenDialogs;
+    QObject::connect(&exportDriver, &QTimer::timeout, [&]() {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (!widget->isVisible())
+                continue;
+            const QString seen = QString::fromLatin1(widget->metaObject()->className())
+                + QStringLiteral(":") + widget->windowTitle();
+            if (!seenDialogs.contains(seen))
+                seenDialogs.append(seen);
+            if (auto *fileDialog = qobject_cast<QFileDialog *>(widget)) {
+                if (!chooserAnswered) {
+                    ++chooserStage;
+                    // Let the dialog finish its first directory load, then pick
+                    // the file and accept it on a later tick.
+                    if (chooserStage == 2) {
+                        fileDialog->setDirectory(QFileInfo(exportPath).absolutePath());
+                        fileDialog->selectFile(exportPath);
+                    } else if (chooserStage >= 3) {
+                        chooserAnswered = true;
+                        static_cast<QDialog *>(fileDialog)->accept();
+                    }
+                }
+                return;
+            }
+            if (auto *dialog = qobject_cast<QDialog *>(widget);
+                dialog && dialog->windowTitle() == QStringLiteral("Export file list")) {
+                dialog->accept();
+                return;
+            }
+        }
+    });
+    exportDriver.start();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.exportList"), context));
+    exportDriver.stop();
+    bool exportedFile = false;
+    for (int attempt = 0; attempt < 100 && !exportedFile; ++attempt) {
+        QTest::qWait(100);
+        exportedFile = QFile::exists(exportPath);
+    }
+    QVERIFY2(exportedFile,
+             qPrintable(QStringLiteral("chooser=%1 seen=[%2] status=[%3] dest=[%4]")
+                            .arg(chooserAnswered)
+                            .arg(seenDialogs.join(QStringLiteral(",")),
+                                 window.statusBar()->currentMessage(),
+                                 QDir(workspace.dest.path())
+                                     .entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                | QDir::Hidden)
+                                     .join(QStringLiteral(",")))));
+    QFile exported(exportPath);
+    QVERIFY(exported.open(QIODevice::ReadOnly));
+    const QString csv = QString::fromUtf8(exported.readAll());
+    QVERIFY2(csv.contains(QStringLiteral("\"b.txt\"")), qPrintable(csv));
+    QVERIFY2(csv.contains(QStringLiteral("\"c.log\"")), qPrintable(csv));
+    QVERIFY2(csv.contains(QDir(workspace.source.path()).filePath(QStringLiteral("sub/b.txt"))),
+             qPrintable(csv));
+    QVERIFY2(!csv.contains(QStringLiteral("top.txt")), qPrintable(csv));
+    QVERIFY2(!csv.contains(QStringLiteral("d.tmp")), qPrintable(csv));
+
+    // The transfer preview's plan names only the selected files.
+    QString previewText;
+    int previewDialogs = 0;
+    bool previewBoxHandled = false;
+    QTimer previewDriver;
+    previewDriver.setInterval(50);
+    QObject::connect(&previewDriver, &QTimer::timeout, [&]() {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            if (!widget->isVisible())
+                continue;
+            if (auto *box = qobject_cast<QMessageBox *>(widget)) {
+                if (!previewBoxHandled) {
+                    previewBoxHandled = true;
+                    previewText = box->text();
+                    box->accept();
+                }
+                return;
+            }
+            if (auto *dialog = qobject_cast<QInputDialog *>(widget)) {
+                dialog->accept();
+                ++previewDialogs;
+                return;
+            }
+        }
+    });
+    previewDriver.start();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.dryRunTransfer"), context));
+    QTRY_VERIFY_WITH_TIMEOUT(previewBoxHandled, 20000);
+    previewDriver.stop();
+    QCOMPARE(previewDialogs, 3);
+    QVERIFY2(previewText.contains(QStringLiteral("2 to create")), qPrintable(previewText));
+    QVERIFY2(previewText.contains(QStringLiteral("b.txt")), qPrintable(previewText));
+    QVERIFY2(previewText.contains(QStringLiteral("c.log")), qPrintable(previewText));
+    QVERIFY2(!previewText.contains(QStringLiteral("top.txt")), qPrintable(previewText));
+    QVERIFY2(!previewText.contains(QStringLiteral("d.tmp")), qPrintable(previewText));
+    window.close();
+}
+
+void TestSelectionCommands::millerSelectionFollowsFilterAndRescan()
+{
+    MillerWorkspace workspace;
+    QTemporaryDir secondDest;
+    QVERIFY(workspace.build());
+    QVERIFY(secondDest.isValid());
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"), workspace.sourceUri);
+    settings.setValue(QStringLiteral("startup/dest"), workspace.destUri);
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *source = window.sourcePanel();
+    Panel *dest = window.destPanel();
+    window.setActivePanel(source);
+    QTRY_COMPARE_WITH_TIMEOUT(source->model()->rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 0, 10000);
+
+    source->setViewMode(FolderViews::Mode::Miller);
+    auto *miller = source->findChild<MillerColumnsView *>();
+    QVERIFY(miller);
+    selectMillerSubfolder(miller, {QStringLiteral("b.txt"), QStringLiteral("c.log")});
+
+    // Filtering hides c.log from the open column; copy must take only the
+    // filtered selection, not the name that just disappeared.
+    source->setFilter(QStringLiteral("b"));
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0) ? miller->columnModel(0)->rowCount() : -1,
+                              1, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(1) ? miller->columnModel(1)->rowCount() : -1,
+                              1, 10000);
+    QCOMPARE(miller->selectedUris(), QStringList{workspace.uriB});
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("selection.all"), context));
+    QCOMPARE(miller->selectedUris(), QStringList{workspace.uriB});
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.copy"), context));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(workspace.dest.path() + QStringLiteral("/b.txt")),
+                             15000);
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/c.log")));
+    QVERIFY(!QFile::exists(workspace.dest.path() + QStringLiteral("/top.txt")));
+
+    // Clear the filter, scan the folder again and repeat with the whole pair.
+    source->setFilter(QString());
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(1) ? miller->columnModel(1)->rowCount() : -1,
+                              3, 10000);
+    dest->setUri(QUrl::fromLocalFile(secondDest.path()).toString());
+    QTRY_COMPARE_WITH_TIMEOUT(dest->model()->rowCount(), 0, 10000);
+    source->setUri(QUrl::fromLocalFile(workspace.dest.path()).toString());
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0) ? miller->columnModel(0)->rowCount() : -1,
+                              1, 10000);
+    source->setUri(workspace.sourceUri);
+    QTRY_COMPARE_WITH_TIMEOUT(miller->columnModel(0) ? miller->columnModel(0)->rowCount() : -1,
+                              2, 10000);
+    selectMillerSubfolder(miller, {QStringLiteral("b.txt"), QStringLiteral("c.log")});
+    QCOMPARE(miller->selectedUris(), (QStringList{workspace.uriB, workspace.uriC}));
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.copy"), context));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(secondDest.path() + QStringLiteral("/b.txt"))
+                                 && QFile::exists(secondDest.path() + QStringLiteral("/c.log")),
+                             15000);
+    QVERIFY(!QFile::exists(secondDest.path() + QStringLiteral("/top.txt")));
+    QVERIFY(!QFile::exists(secondDest.path() + QStringLiteral("/d.tmp")));
     window.close();
 }
 

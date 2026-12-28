@@ -117,10 +117,13 @@ void MillerColumnsView::selectAllVisible()
 
 void MillerColumnsView::clearVisibleSelection()
 {
-    const Column *column = activeColumn();
-    if (!column || !column->view || !column->view->selectionModel())
-        return;
-    SelectionState::apply(column->view->selectionModel(), {});
+    // Every column, not only the rightmost: a selection left in an earlier
+    // column would otherwise become the "deepest selected column" at once, so
+    // Select none followed by copy or move would act on a parent folder.
+    for (const Column &column : m_columns) {
+        if (column.view && column.view->selectionModel())
+            SelectionState::apply(column.view->selectionModel(), {});
+    }
 }
 
 void MillerColumnsView::invertVisibleSelection()

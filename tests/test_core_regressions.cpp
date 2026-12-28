@@ -28,6 +28,7 @@
 
 #if defined(Q_OS_UNIX)
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -148,6 +149,8 @@ private slots:
     void keepBothCopyFindsNextNameAfterOldLimit();
     void restoreFromTrashFindsNextNameAfterOldLimit();
     void rawRestoreFromTrashFindsNextNameAfterOldLimit();
+    void copySparseFileStaysSparse();
+    void copyRefusesWhenFreeSpaceIsTooLow();
 
 private:
     QString sourcePath() const { return QDir(m_root.path()).filePath(QStringLiteral("source")); }
@@ -425,6 +428,128 @@ void TestCoreRegressions::rawRestoreFromTrashFindsNextNameAfterOldLimit()
     ::unlink(original.constData());
     ::rmdir(dir.constData());
 #endif
+}
+
+void TestCoreRegressions::copySparseFileStaysSparse()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Sparse holes are checked on Unix.");
+#else
+    const qint64 size = 16 * 1024 * 1024;
+    // The temporary folder may sit on a filesystem that stores no holes (for
+    // example a network mount). Try it first, then a tmpfs if one exists.
+    QTemporaryDir defaultRoot;
+    QTemporaryDir shmRoot(QStringLiteral("/dev/shm/listista-sparse-XXXXXX"));
+    QString root;
+    for (QTemporaryDir *candidate : {&defaultRoot, &shmRoot}) {
+        if (!candidate->isValid())
+            continue;
+        QVERIFY(QDir(candidate->path()).mkpath(QStringLiteral("probe")));
+        const QString probe = QDir(candidate->path()).filePath(QStringLiteral("probe/sparse.bin"));
+        const int fd = ::open(QFile::encodeName(probe).constData(),
+                              O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0)
+            continue;
+        ::pwrite(fd, "head", 4, 0);
+        ::pwrite(fd, "tail", 4, off_t(size - 4));
+        ::ftruncate(fd, off_t(size));
+        ::close(fd);
+        struct stat probeStat = {};
+        const bool sparse = ::stat(QFile::encodeName(probe).constData(), &probeStat) == 0
+            && probeStat.st_blocks * 512 < size / 2;
+        QFile::remove(probe);
+        QDir().rmdir(QDir(candidate->path()).filePath(QStringLiteral("probe")));
+        if (sparse) {
+            root = candidate->path();
+            break;
+        }
+    }
+    if (root.isEmpty())
+        QSKIP("No writable filesystem here stores holes in a sparse file.");
+
+    const QString sourceDir = QDir(root).filePath(QStringLiteral("sparse-source"));
+    const QString destDir = QDir(root).filePath(QStringLiteral("sparse-dest"));
+    QVERIFY(QDir().mkpath(sourceDir));
+    QVERIFY(QDir().mkpath(destDir));
+    const QString source = QDir(sourceDir).filePath(QStringLiteral("sparse.bin"));
+    const int fd = ::open(QFile::encodeName(source).constData(), O_WRONLY | O_CREAT | O_TRUNC,
+                          0644);
+    QVERIFY(fd >= 0);
+    QCOMPARE(::pwrite(fd, "head", 4, 0), ssize_t(4));
+    QCOMPARE(::pwrite(fd, "tail", 4, off_t(size - 4)), ssize_t(4));
+    QCOMPARE(::ftruncate(fd, off_t(size)), 0);
+    ::close(fd);
+
+    struct stat sourceStat = {};
+    QCOMPARE(::stat(QFile::encodeName(source).constData(), &sourceStat), 0);
+
+    QByteArray expected(int(size), '\0');
+    expected.replace(0, 4, QByteArrayLiteral("head"));
+    expected.replace(int(size) - 4, 4, QByteArrayLiteral("tail"));
+
+    // The free-space check counts the blocks the sparse file occupies, so the
+    // copy is allowed even when the logical size is far larger than the room.
+    FileOps::Progress progress;
+    progress.availableBytes = qint64(sourceStat.st_blocks) * 512;
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, destDir, false, &error, progress);
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.error));
+    QVERIFY(error.isEmpty());
+
+    const QString destination = QDir(destDir).filePath(QStringLiteral("sparse.bin"));
+    struct stat destStat = {};
+    QCOMPARE(::stat(QFile::encodeName(destination).constData(), &destStat), 0);
+    QCOMPARE(qint64(destStat.st_size), size);
+    QVERIFY2(destStat.st_blocks * 512 < size / 4,
+             qPrintable(QStringLiteral("the copy took %1 bytes on disk for %2 logical bytes")
+                            .arg(qint64(destStat.st_blocks) * 512)
+                            .arg(size)));
+    QCOMPARE(readFile(destination), expected);
+#endif
+}
+
+void TestCoreRegressions::copyRefusesWhenFreeSpaceIsTooLow()
+{
+    const QString source = QDir(sourcePath()).filePath(QStringLiteral("needs-space.bin"));
+    const QByteArray payload(4096, 'n');
+    QVERIFY(writeFile(source, payload));
+
+    FileOps::Progress progress;
+    progress.availableBytes = 100;
+    QString error;
+    const FileOps::Result result
+        = FileOps::copyAllResult({source}, destPath(), false, &error, progress);
+    QVERIFY(result.failed.contains(source));
+    QVERIFY2(result.error.contains(QStringLiteral("Not enough free space")),
+             qPrintable(result.error));
+    QVERIFY(error.contains(QStringLiteral("Not enough free space")));
+    QCOMPARE(result.itemsCopied, 0);
+
+    // Nothing was written: no file, no staged sibling, and the source is intact.
+    QCOMPARE(QDir(destPath()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+    QCOMPARE(readFile(source), payload);
+
+    // The URI entry point makes the same refusal before it writes anything.
+    const FileOps::CopyItem item{QUrl::fromLocalFile(source).toString(), false};
+    QString uriError;
+    const FileOps::Result uriResult
+        = FileOps::copyUrisResult({item}, destPath(), false, &uriError, progress);
+    QVERIFY(uriResult.failed.contains(item.uri));
+    QVERIFY2(uriResult.error.contains(QStringLiteral("Not enough free space")),
+             qPrintable(uriResult.error));
+    QCOMPARE(QDir(destPath()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+             QStringList());
+
+    // The same job with room for the file completes.
+    progress.availableBytes = payload.size();
+    error.clear();
+    const FileOps::Result enough
+        = FileOps::copyAllResult({source}, destPath(), false, &error, progress);
+    QVERIFY2(enough.failed.isEmpty(), qPrintable(enough.error));
+    QVERIFY(error.isEmpty());
+    QCOMPARE(readFile(QDir(destPath()).filePath(QStringLiteral("needs-space.bin"))), payload);
 }
 
 QTEST_MAIN(TestCoreRegressions)

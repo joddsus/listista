@@ -21,6 +21,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QSet>
+#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QThread>
@@ -183,6 +184,31 @@ qint64 treeBytes(const QString &path)
         return true;
     });
     return total;
+}
+
+// Bytes the destination volume has to hold for these sources. A sparse file
+// is copied sparse, so it needs its allocated blocks, not its logical size.
+// Elsewhere the logical size is the only answer there is.
+qint64 neededTreeBytes(const QString &path)
+{
+#if defined(Q_OS_UNIX)
+    const RawWalk::Stat root = RawWalk::statPath(QFile::encodeName(path));
+    if (!root.ok || root.isSymLink || !root.isDir)
+        return (root.ok && root.isFile && !root.isSymLink) ? root.allocated : 0;
+
+    qint64 total = 0;
+    RawWalk::Options options;
+    options.includeHidden = true;
+    options.wantMetadata = true;
+    RawWalk::walk(path, options, [&total](const RawWalk::Item &item) {
+        if (item.isFile && !item.isSymLink)
+            total += item.allocated;
+        return true;
+    });
+    return total;
+#else
+    return treeBytes(path);
+#endif
 }
 
 // The source file's own times and mode, taken from the stat the copy already
@@ -1252,6 +1278,65 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     const int stagedFd = out.handle();
 #endif
 
+#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+    // A sparse source is copied sparse: a hole in the source becomes an
+    // unwritten hole in the staged file, so a large file with little data keeps
+    // its small size on disk. The logical bytes still take part in the digest
+    // and the read-back, because a hole reads back as zeros.
+    bool sparseSource = false;
+    // A source that is sparse on disk but lives on a filesystem that cannot
+    // report holes (tmpfs answers EINVAL to SEEK_DATA): all-zero chunks are
+    // left as holes while the file is read, so the copy stays sparse too.
+    bool sparseZeroSkip = false;
+    qint64 sparseSize = 0;
+    bool sparseHoleWritten = false;
+    QByteArray zeroChunk;
+    {
+        struct stat stagedSource;
+        if (::fstat(sourceFd, &stagedSource) == 0 && S_ISREG(stagedSource.st_mode)
+            && stagedSource.st_blocks * 512 < stagedSource.st_size) {
+            sparseSource = true;
+            sparseSize = expected >= 0
+                ? qMin<qint64>(expected, qint64(stagedSource.st_size))
+                : qint64(stagedSource.st_size);
+        }
+    }
+    // Writes one hole to the staged file: skip the bytes there, hash the zeros
+    // the hole stands for, and let the read-back read the same zeros back.
+    const auto writeHole = [&](qint64 start, qint64 length) -> bool {
+        if (length <= 0)
+            return true;
+        if (zeroChunk.size() != buffer.size())
+            zeroChunk = QByteArray(buffer.size(), '\0');
+        if (::lseek(stagedFd, off_t(start + length), SEEK_SET) != off_t(start + length)) {
+            if (error)
+                *error = QObject::tr("Could not write %1").arg(target);
+            return false;
+        }
+        // Extend the staged file to the end of the hole before the read-back is
+        // told about those bytes: reading past the current end is EOF, not zero.
+        if (::ftruncate(stagedFd, off_t(start + length)) != 0) {
+            if (error)
+                *error = QObject::tr("Could not write %1").arg(target);
+            return false;
+        }
+        for (qint64 done = 0; done < length;) {
+            const qint64 part = qMin<qint64>(zeroChunk.size(), length - done);
+            sourceDigest.addData(QByteArrayView(zeroChunk.constData(), int(part)));
+            if (reader) {
+                for (qint64 queued = 0; queued < part; queued += kCopyChunk)
+                    reader->queueChunk(start + done + queued,
+                                       qMin<qint64>(kCopyChunk, part - queued));
+            }
+            done += part;
+        }
+        if (progress.step)
+            progress.step(length);
+        sparseHoleWritten = true;
+        return true;
+    };
+#endif
+
     while (true) {
         waitIfPaused(progress);
         if (cancelledNow(progress)) {
@@ -1259,8 +1344,74 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
             break;
         }
 
-        const qint64 want = expected >= 0
+        qint64 dataLimit = -1;
+#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+        if (sparseSource) {
+            // SEEK_DATA and SEEK_HOLE do not move the descriptor's offset.
+            const qint64 dataStart = ::lseek(sourceFd, off_t(written), SEEK_DATA);
+            if (dataStart < 0 && errno == ENXIO) {
+                // No data is left: the rest of the file is one hole.
+                if (sparseSize > written) {
+                    if (!writeHole(written, sparseSize - written)) {
+                        ok = false;
+                        break;
+                    }
+                    written = sparseSize;
+                }
+                break;
+            }
+            if (dataStart < 0) {
+                // The filesystem does not report holes: read dense from here,
+                // and leave all-zero chunks as holes in the staged file.
+                sparseSource = false;
+                sparseZeroSkip = true;
+                if (::lseek(sourceFd, off_t(written), SEEK_SET) != off_t(written)) {
+                    if (error)
+                        *error = QObject::tr("Could not read %1").arg(source);
+                    ok = false;
+                    break;
+                }
+            } else if (dataStart > written) {
+                const qint64 holeEnd = qMin<qint64>(dataStart, sparseSize);
+                if (!writeHole(written, holeEnd - written)) {
+                    ok = false;
+                    break;
+                }
+                written = holeEnd;
+                if (written >= sparseSize)
+                    break;
+                // The skipped hole left the source's offset behind.
+                if (::lseek(sourceFd, off_t(written), SEEK_SET) != off_t(written)) {
+                    if (error)
+                        *error = QObject::tr("Could not read %1").arg(source);
+                    ok = false;
+                    break;
+                }
+                continue;
+            } else {
+                const qint64 holeStart = ::lseek(sourceFd, off_t(written), SEEK_HOLE);
+                if (holeStart < 0) {
+                    sparseSource = false;
+                    sparseZeroSkip = true;
+                    if (::lseek(sourceFd, off_t(written), SEEK_SET) != off_t(written)) {
+                        if (error)
+                            *error = QObject::tr("Could not read %1").arg(source);
+                        ok = false;
+                        break;
+                    }
+                } else if (holeStart > written) {
+                    dataLimit = holeStart;
+                }
+            }
+        }
+#endif
+
+        qint64 want = expected >= 0
             ? qMin<qint64>(buffer.size(), expected - written) : buffer.size();
+#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+        if (sparseSource && dataLimit > written && want > dataLimit - written)
+            want = dataLimit - written;
+#endif
         if (expected >= 0 && want <= 0)
             break;
 
@@ -1293,6 +1444,38 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
             }
             break;
         }
+
+#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+        if (sparseZeroSkip) {
+            bool allZero = true;
+            const char *bytes = buffer.constData();
+            for (qint64 i = 0; i < read; ++i) {
+                if (bytes[i] != '\0') {
+                    allZero = false;
+                    break;
+                }
+            }
+            if (allZero) {
+                TimedPhase phase(timing ? &timing->writeNs : nullptr);
+                const qint64 end = written + read;
+                if (::lseek(stagedFd, off_t(end), SEEK_SET) != off_t(end)
+                    || ::ftruncate(stagedFd, off_t(end)) != 0) {
+                    if (error)
+                        *error = QObject::tr("Could not write %1").arg(target);
+                    ok = false;
+                    break;
+                }
+                sparseHoleWritten = true;
+                if (reader)
+                    reader->queueChunk(written, read);
+                written += read;
+                sourceDigest.addData(QByteArrayView(buffer.constData(), int(read)));
+                if (progress.step)
+                    progress.step(read);
+                continue;
+            }
+        }
+#endif
 
         {
             TimedPhase phase(timing ? &timing->writeNs : nullptr);
@@ -1331,6 +1514,18 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         if (progress.step)
             progress.step(read);
     }
+
+#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+    // A file that ends in a hole has to be given its logical size: seeking
+    // past the last data byte does not extend the staged file on its own.
+    if (ok && sparseHoleWritten && stagedFd >= 0) {
+        if (::ftruncate(stagedFd, off_t(written)) != 0) {
+            if (error)
+                *error = QObject::tr("Could not write %1").arg(target);
+            ok = false;
+        }
+    }
+#endif
 
     bool flushed = false;
     {
@@ -2277,6 +2472,25 @@ FileOps::Result copyAllResult(const QStringList &sources, const QString &targetD
     }
     result.bytesTotal = totalBytes;
 
+    // Refuse a copy that the destination volume cannot hold before anything is
+    // written. A dry run writes nothing and is not refused; a move on one
+    // volume is a rename and needs no room, so only copies are checked.
+    if (!moveFiles && !progress.planned) {
+        qint64 neededBytes = 0;
+        for (const QString &source : sources)
+            neededBytes += neededTreeBytes(source);
+        const qint64 available = progress.availableBytes >= 0
+            ? progress.availableBytes : QStorageInfo(targetDir).bytesAvailable();
+        if (available >= 0 && neededBytes > available) {
+            result.failed = sources;
+            result.error = QObject::tr("Not enough free space in %1: %2 bytes needed, %3 bytes available")
+                               .arg(targetDir).arg(neededBytes).arg(available);
+            if (error)
+                *error = result.error;
+            return result;
+        }
+    }
+
     Progress wrapped = progress;
     if (progress.total)
         wrapped.total = [&result, progress](qint64 totalBytes) {
@@ -2745,6 +2959,26 @@ FileOps::Result copyUrisResult(const QVector<CopyItem> &items, const QString &ta
     }
     result.bytesTotal = totalBytes;
     result.itemsTotal = items.size();
+
+    // Refuse a copy that the destination volume cannot hold before anything is
+    // written. Only local sources can be sized; the remote and archive items
+    // still check their own space when they write.
+    if (!moveFiles && !progress.planned) {
+        qint64 neededBytes = 0;
+        for (const QString &source : localSources)
+            neededBytes += neededTreeBytes(source);
+        const qint64 available = progress.availableBytes >= 0
+            ? progress.availableBytes : QStorageInfo(targetDir).bytesAvailable();
+        if (available >= 0 && neededBytes > available) {
+            for (const CopyItem &item : items)
+                result.failed.append(item.uri);
+            result.error = QObject::tr("Not enough free space in %1: %2 bytes needed, %3 bytes available")
+                               .arg(targetDir).arg(neededBytes).arg(available);
+            if (error)
+                *error = result.error;
+            return result;
+        }
+    }
 
     Progress wrapped = progress;
     if (progress.total)

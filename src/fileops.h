@@ -159,6 +159,10 @@ struct Progress
     // application never changes it. tools/bench_copy.py sets the others to
     // measure what the read-back hash costs; see the comment on Readback.
     Readback readback = Readback::ReadBackAndHash;
+    // Free bytes on the destination volume, when the caller already knows it.
+    // -1 asks the filesystem before a copy job starts; a test sets it to force
+    // the low-space refusal without filling a real volume.
+    qint64 availableBytes = -1;
 };
 
 inline bool cancelled(const Progress &progress)

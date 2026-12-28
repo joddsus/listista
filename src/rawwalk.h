@@ -38,6 +38,9 @@ struct Item
     QByteArray rawLinkTarget;     // exact bytes a symlink stores
     QString linkTarget;           // display form of those bytes
     qint64 size = 0;
+    // Bytes the file occupies on disk (st_blocks * 512), which is less than
+    // size for a sparse file. Zero when the platform does not report it.
+    qint64 allocated = 0;
     QDateTime modified;
     bool isDir = false;           // a folder, or a link to one
     bool isSymLink = false;
@@ -62,6 +65,7 @@ struct Options
 struct Stat
 {
     qint64 size = 0;
+    qint64 allocated = 0;
     QDateTime modified;
     bool isDir = false;
     bool isSymLink = false;
@@ -140,6 +144,8 @@ inline void readFolderUnix(const QByteArray &dirRaw, bool includeHidden, bool wa
                 ? 0
                 : (targetKnown ? qint64(target.st_size)
                                : (linkKnown ? qint64(link.st_size) : 0));
+            if (item.isFile && !item.isSymLink && targetKnown)
+                item.allocated = qint64(target.st_blocks) * 512;
             item.hasMetadata = true;
             item.modified = targetKnown
                 ? QDateTime::fromMSecsSinceEpoch(modifiedMs(target))
@@ -423,6 +429,8 @@ inline Stat statPath(const QByteArray &rawPath)
     result.isDir = S_ISDIR(target.st_mode);
     result.isFile = S_ISREG(target.st_mode);
     result.size = result.isDir ? 0 : qint64(target.st_size);
+    if (result.isFile && !result.isSymLink)
+        result.allocated = qint64(target.st_blocks) * 512;
     result.modified = QDateTime::fromMSecsSinceEpoch(detail::modifiedMs(target));
     result.ok = true;
 #else

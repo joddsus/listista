@@ -333,7 +333,17 @@ void TestCoreRegressions::trashNameDoesNotOverwriteOrphanInfo()
     const QString newInfo = base + QStringLiteral("/info/") + result.names.first()
         + QStringLiteral(".trashinfo");
     QVERIFY2(QFileInfo::exists(newInfo), qPrintable(newInfo));
-    QVERIFY(QString::fromUtf8(readFile(newInfo)).contains(source));
+    // The record stores the path percent-encoded, as the freedesktop format
+    // asks (a Windows drive colon becomes %3A). Decode before comparing so the
+    // stored form and the decoded path are both checked.
+    const QByteArray newRecord = readFile(newInfo);
+    const int pathLine = newRecord.indexOf("Path=");
+    QVERIFY2(pathLine >= 0, qPrintable(QString::fromUtf8(newRecord)));
+    QByteArray encodedPath = newRecord.mid(pathLine + 5);
+    const int lineEnd = encodedPath.indexOf('\n');
+    if (lineEnd >= 0)
+        encodedPath.truncate(lineEnd);
+    QCOMPARE(QUrl::fromPercentEncoding(encodedPath), source);
     QCOMPARE(readFile(base + QStringLiteral("/files/") + result.names.first()),
              QByteArray("the file being trashed now"));
 }

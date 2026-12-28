@@ -2,6 +2,58 @@
 
 Last updated: 2026-12-28.
 
+## FreeBSD folder rename and recovery bin (28 December 2026)
+
+Started from CI run #184 on FreeBSD: `FileOps::renameAcceptsAPathWithATrailingSlash`
+returned "Could not rename dir", `RecoveryBin` failed three folder cases with
+"Could not move tree: Operation not permitted" (`takesAFolderWithAnEmptyFolderAndALink`,
+`takesAFolderOnlyOnceWhenAChildIsAlsoSelected`, `restorePutsAFolderBack`), and
+`PreviewWindow` hit the 120 s CTest timeout.
+
+All three have one cause. `NoReplace::renameRaw` falls back to `linkat` plus
+`unlink` when the kernel has no exclusive rename (FreeBSD 14 has no
+`renameat2`) or the filesystem refuses the flag. A directory has no hard link,
+so the fallback failed with `EPERM` for every folder rename. That broke folder
+renames and the recovery bin's folder moves. `PreviewWindow` then hung in
+`emptyingDeletedFilesKeepsTheWindowAnswering`, because emptying the trash could
+not move the 600 folders into the recovery bin, so the test waited for the full
+120 s timeout.
+
+The fallback now checks the target once with `lstat` for a directory, refuses an
+existing entry with `EEXIST`, and otherwise calls `rename(2)`. Files keep the
+hard-link fallback. The existing `FileOps`, `RecoveryBin` and `PreviewWindow`
+tests cover this on FreeBSD; the FreeBSD CI job is the proof.
+
+## Windows undo, rename error mapping and trash record check (28 December 2026)
+
+Started from CI run #184 on Windows, where `CoreRegressions` failed on
+`ordinaryMoveUndoPutsTheFileBack`, `undoRenameRefusesOccupiedOriginalName` and
+`trashNameDoesNotOverwriteOrphanInfo`, and `PreviewWindow` failed on
+`renamingAnOrdinaryNameIsUndoneToo`.
+
+- `RawName::renameEntry` under `#else // Q_OS_UNIX` was a stub that always
+  failed with "Names that are not valid UTF-8 can only be handled on Unix."
+  `MainWindow::applyUndo` calls it for ordinary rename and move undo on every
+  platform, so undo of an ordinary rename or move always failed on Windows.
+  The Windows branch now renames with `NoReplace::rename` on the encoded bytes.
+- `NoReplace::rename` on Windows returned raw `GetLastError()` values while
+  callers compare with `EEXIST`, `ENOTEMPTY` and `EXDEV`. The Windows branch
+  now maps Win32 codes to errno values and retries briefly on a sharing
+  violation or access denied, as `AtomicFile::publish` already did for
+  replace. `AtomicFile::publish` Windows branch uses the same errno values.
+- `trashNameDoesNotOverwriteOrphanInfo` compared the raw source path with the
+  `.trashinfo` record, whose `Path=` is percent-encoded (a Windows drive colon
+  is `%3A`). The test now parses the `Path=` line and decodes it before the
+  comparison, so both the old record and the new record's stored path are
+  checked.
+- `tests/test_sftp.cpp` now also looks for `python` when `python3` is missing,
+  so the SFTP host-key tests can run on a machine that only has `python`.
+
+The new tests `moveKeepsOriginalWhenCopyStops` and
+`rawMoveWriteFailureKeepsOriginalAndEarlierTarget` are Unix-only, like the
+`RawName` byte paths they exercise. `SftpHostKey` still skips if Python or
+paramiko is missing; the skip message says which one.
+
 ## Sparse copy read from the hole (28 December 2026)
 
 Started from `a5b1fe9d`, whose Linux and FreeBSD jobs failed in

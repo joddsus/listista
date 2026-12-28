@@ -8,6 +8,7 @@
 #include <QUuid>
 
 #include <atomic>
+#include <cstring>
 
 #ifdef Q_OS_UNIX
 #include <limits.h>
@@ -174,14 +175,14 @@ bool publish(const QString &staged, const QString &target, QString *error, bool 
     // The move itself is written through by the system call below.
     Q_UNUSED(syncFolder)
     if (!replaceExisting) {
-        int winError = 0;
-        if (NoReplace::rename(staged, target, &winError))
+        int renameError = 0;
+        if (NoReplace::rename(staged, target, &renameError))
             return true;
-        if (winError == ERROR_ALREADY_EXISTS || winError == ERROR_FILE_EXISTS)
+        if (renameError == EEXIST || renameError == ENOTEMPTY)
             return fail(staged, QObject::tr("%1 already exists").arg(target), error);
         return fail(staged,
-                    QObject::tr("Could not create %1 (Windows error %2)")
-                        .arg(target, QString::number(winError)),
+                    QObject::tr("Could not create %1: %2")
+                        .arg(target, QString::fromLocal8Bit(::strerror(renameError))),
                     error);
     }
     // MoveFileExW reads only the extended-length form past MAX_PATH (it fails

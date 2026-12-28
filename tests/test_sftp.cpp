@@ -25,7 +25,9 @@ public:
     bool start(const QString &hostKeyPath, int port, const QString &scriptPath, QString *error)
     {
         stop();
-        const QString python = QStandardPaths::findExecutable(QStringLiteral("python3"));
+        QString python = QStandardPaths::findExecutable(QStringLiteral("python3"));
+        if (python.isEmpty())
+            python = QStandardPaths::findExecutable(QStringLiteral("python"));
         if (python.isEmpty()) {
             if (error)
                 *error = QStringLiteral("python3 was not found");

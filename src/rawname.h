@@ -13,6 +13,8 @@
 #include <QThread>
 #include <QUrl>
 
+#include <cstring>
+
 #include "fileops.h"
 #include "noreplace.h"
 
@@ -1366,10 +1368,20 @@ inline bool removeTree(const QByteArray &target, QString *error, int *removedFil
 
 inline bool renameEntry(const QByteArray &source, const QByteArray &destination, QString *error)
 {
-    Q_UNUSED(source)
-    Q_UNUSED(destination)
-    if (error)
-        *error = QObject::tr("Names that are not valid UTF-8 can only be handled on Unix.");
+    // Ordinary undo calls this on every platform. The bytes are the local
+    // encoding QFile::encodeName gave, so an ordinary path renames with the
+    // same exclusive call the Unix branch uses.
+    int renameError = 0;
+    if (NoReplace::rename(source, destination, &renameError))
+        return true;
+    if (error) {
+        if (renameError == EEXIST || renameError == ENOTEMPTY)
+            *error = QObject::tr("%1 already exists").arg(detail::leafDisplay(destination));
+        else
+            *error = QObject::tr("Could not rename %1: %2")
+                         .arg(detail::leafDisplay(source),
+                              QString::fromLocal8Bit(::strerror(renameError)));
+    }
     return false;
 }
 

@@ -61,11 +61,20 @@ and `docs/SAFETY_FIXES.md` now name this flow. The command is `file.trash`
 Local: full build succeeded; `test_confirmeddelete` 8 passed, 0 failed, 0
 skipped; `test_windowui` new cases 4 passed (2 tests plus init/cleanup), 0
 failed, 0 skipped. Full `ctest --test-dir build -j4 --output-on-failure` 76/76
-passed in 33.24 s on a second run; the first parallel run had
-`SelectionCommands::millerSelectionDrivesCompressExportAndTransferPreview`
-fail once on the archive listing (`archiveNames` had 1 entry instead of 2) and
-passed alone and on the rerun (not changed by this task, noted as a
-parallel-load flake).
+passed in 33.24 s on a second run.
+
+The first parallel run had `SelectionCommands::millerSelectionDrivesCompressExportAndTransferPreview`
+fail once (`archiveNames` had 1 entry instead of 2). Root cause: compressing
+to an archive uploads each selected member as its own verified atomic rewrite
+of the archive, so the archive file exists and is non-empty after the first
+member while the second is still being written. The test waited only for
+"file exists and size > 0" and then listed the archive during the job. The
+product path is correct (each rewrite is verified and published atomically;
+the task is still shown as running). The test now waits for the task's
+`Done` status before listing the archive, and keeps the same two-member
+assertion. Checked with 5 consecutive full `ctest --test-dir build -j4` runs:
+76/76 passed each time (33.29 s, 35.21 s, 32.68 s, 34.74 s, 38.85 s) and 5
+consecutive `test_selectioncommands` runs, 13 passed each time.
 
 ## Move job identity checks (P0 B4, 28 December 2026)
 

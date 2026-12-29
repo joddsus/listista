@@ -580,10 +580,15 @@ void TestSelectionCommands::millerSelectionDrivesCompressExportAndTransferPrevie
     });
     compressDriver.start();
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.compress"), context));
+    // Each member is published into the archive as its own verified atomic
+    // rewrite, so the archive is non-empty while the second member is still
+    // being written. Wait for the job to finish before listing it; reading it
+    // as soon as the file appeared once listed only the first member.
     bool archived = false;
     for (int attempt = 0; attempt < 200 && !archived; ++attempt) {
         QTest::qWait(100);
-        archived = QFile::exists(archivePath) && QFileInfo(archivePath).size() > 0;
+        archived = QFile::exists(archivePath) && QFileInfo(archivePath).size() > 0
+            && window.statusBar()->currentMessage().contains(QStringLiteral("Done"));
     }
     compressDriver.stop();
     QVERIFY2(archived, qPrintable(QStringLiteral("asked=%1 status=[%2] source=[%3]")

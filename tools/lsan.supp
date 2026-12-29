@@ -8,3 +8,4 @@ leak:libQt6Widgets.so
 leak:libQt6Network.so
 leak:libcrypto.so
 leak:libssl.so
+leak:libssh2.so

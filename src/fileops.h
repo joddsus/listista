@@ -280,6 +280,13 @@ bool makeDirectory(const QString &parentDir, const QString &name, QString *newPa
 // be a single safe path component; the returned path is contained in parentDir.
 bool createFile(const QString &parentDir, const QString &name, QString *newPath,
                 QString *error);
+// Creates a hard link named linkPath to the regular file sourcePath. Refuses
+// a missing source, a directory or symlink source, an occupied name and a
+// cross-filesystem link, and leaves any existing entry untouched.
+bool createHardLink(const QString &sourcePath, const QString &linkPath, QString *error);
+// Creates a symbolic link named linkPath that points at linkTarget. Refuses an
+// occupied name, including a dangling symlink, and reports the failure.
+bool createSymbolicLink(const QString &linkTarget, const QString &linkPath, QString *error);
 bool rename(const QString &path, const QString &newName, QString *newPath, QString *error);
 // Result of sending several items to the trash. Items are handled one by one:
 // a failure on the second file must not undo or misreport the first.

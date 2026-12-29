@@ -200,6 +200,9 @@ private slots:
     void moveMergeKeepsExistingFilesAndDetectsLateDestinationChange();
     void rawMoveKeepsOriginalWhenSourceOrDestinationChanges();
     void duplicateFinderChecksWholeFileAfterPrefixMatch();
+    void createHardLinkSharesTheFile();
+    void createHardLinkRefusesUnsafeTargets();
+    void createHardLinkCommandUsesSelectedFile();
     void rawTextReadRoundTripsOnEveryPlatform();
     void rawTextSameSecondMillisecondEditOnEveryPlatform();
 
@@ -1404,6 +1407,118 @@ void TestCoreRegressions::duplicateFinderChecksWholeFileAfterPrefixMatch()
     QCOMPARE(names, QStringList({QStringLiteral("a.bin"), QStringLiteral("b.bin")}));
     QCOMPARE(group.digest, QString::fromLatin1(
                               QCryptographicHash::hash(same, QCryptographicHash::Sha256).toHex()));
+}
+
+void TestCoreRegressions::createHardLinkSharesTheFile()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString original = QDir(folder.path()).filePath(QStringLiteral("original.txt"));
+    const QString linked = QDir(folder.path()).filePath(QStringLiteral("second-name.txt"));
+    QVERIFY(writeFile(original, QByteArrayLiteral("first contents")));
+
+    QString error;
+    QVERIFY2(FileOps::createHardLink(original, linked, &error), qPrintable(error));
+    QVERIFY(!QFileInfo(linked).isSymLink());
+    QCOMPARE(readFile(linked), QByteArrayLiteral("first contents"));
+
+    // A hard link is another name for the same file: a write through one name
+    // is visible through the other, and the data is not copied.
+    QVERIFY(writeFile(original, QByteArrayLiteral("changed through the first name")));
+    QCOMPARE(readFile(linked), QByteArrayLiteral("changed through the first name"));
+    QVERIFY(writeFile(linked, QByteArrayLiteral("changed through the second name")));
+    QCOMPARE(readFile(original), QByteArrayLiteral("changed through the second name"));
+#if !defined(Q_OS_WIN)
+    QVERIFY(QFileInfo(original).size() > 0);
+#endif
+}
+
+void TestCoreRegressions::createHardLinkRefusesUnsafeTargets()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString original = QDir(folder.path()).filePath(QStringLiteral("original.txt"));
+    const QString occupied = QDir(folder.path()).filePath(QStringLiteral("occupied.txt"));
+    const QString subdir = QDir(folder.path()).filePath(QStringLiteral("folder"));
+    QVERIFY(writeFile(original, QByteArrayLiteral("original")));
+    QVERIFY(writeFile(occupied, QByteArrayLiteral("keep me")));
+    QVERIFY(QDir().mkpath(subdir));
+
+    QString error;
+    QVERIFY(!FileOps::createHardLink(original, occupied, &error));
+    QVERIFY2(error.contains(QStringLiteral("already exists")), qPrintable(error));
+    QCOMPARE(readFile(occupied), QByteArrayLiteral("keep me"));
+
+    error.clear();
+    QVERIFY(!FileOps::createHardLink(subdir, QDir(folder.path()).filePath(QStringLiteral("dir-link")),
+                                     &error));
+    QVERIFY2(error.contains(QStringLiteral("regular files")), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(QDir(folder.path()).filePath(QStringLiteral("dir-link"))));
+
+    error.clear();
+    QVERIFY(!FileOps::createHardLink(QDir(folder.path()).filePath(QStringLiteral("missing.txt")),
+                                     QDir(folder.path()).filePath(QStringLiteral("missing-link")),
+                                     &error));
+    QVERIFY2(error.contains(QStringLiteral("does not exist")), qPrintable(error));
+
+    // A symlink is not a regular file source, so a hard link cannot silently
+    // attach to the symlink or to what it points at.
+    const QString symlink = QDir(folder.path()).filePath(QStringLiteral("sym.lnk"));
+    error.clear();
+    QVERIFY2(FileOps::createSymbolicLink(original, symlink, &error), qPrintable(error));
+#if !defined(Q_OS_WIN)
+    QVERIFY(QFileInfo(symlink).isSymLink());
+    QCOMPARE(QFileInfo(symlink).symLinkTarget(), original);
+#endif
+    error.clear();
+    QVERIFY(!FileOps::createHardLink(symlink,
+                                     QDir(folder.path()).filePath(QStringLiteral("from-sym")),
+                                     &error));
+    QVERIFY2(error.contains(QStringLiteral("regular files")), qPrintable(error));
+
+    // The symbolic link command refuses an occupied name, including a
+    // dangling symlink, and never replaces what is there.
+    error.clear();
+    QVERIFY(!FileOps::createSymbolicLink(original, occupied, &error));
+    QVERIFY2(error.contains(QStringLiteral("already exists")), qPrintable(error));
+    QCOMPARE(readFile(occupied), QByteArrayLiteral("keep me"));
+#if !defined(Q_OS_WIN)
+    // Windows QFile::link creates a shortcut rather than a POSIX symlink, so
+    // the dangling-link case is meaningful only where symlinks exist.
+    const QString dangling = QDir(folder.path()).filePath(QStringLiteral("dangling.lnk"));
+    error.clear();
+    QVERIFY2(FileOps::createSymbolicLink(QDir(folder.path()).filePath(QStringLiteral("gone.txt")),
+                                         dangling, &error),
+             qPrintable(error));
+    error.clear();
+    QVERIFY(!FileOps::createSymbolicLink(original, dangling, &error));
+    QVERIFY2(error.contains(QStringLiteral("already exists")), qPrintable(error));
+    QFile::remove(dangling);
+#endif
+}
+
+void TestCoreRegressions::createHardLinkCommandUsesSelectedFile()
+{
+    const QString original = QDir(sourcePath()).filePath(QStringLiteral("hardlink-source.txt"));
+    const QString linked = QDir(sourcePath()).filePath(QStringLiteral("hardlink-second.txt"));
+    const QByteArray payload("the file behind two names");
+    QVERIFY(writeFile(original, payload));
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    selectRow(panel, rowOf(panel, QStringLiteral("hardlink-source.txt")));
+
+    answerNextRename(QStringLiteral("hardlink-second.txt"));
+    runCommand(QStringLiteral("file.hardlink"));
+    QTRY_COMPARE_WITH_TIMEOUT(readFile(linked), payload, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        window.statusBar()->currentMessage().contains(QStringLiteral("Hard link created")), 5000);
+    QVERIFY2(!QFileInfo(linked).isSymLink(), "the command made a symbolic link instead of a hard link");
+
+    QVERIFY(writeFile(original, QByteArrayLiteral("edited after linking")));
+    QCOMPARE(readFile(linked), QByteArrayLiteral("edited after linking"));
+    window.close();
 }
 
 void TestCoreRegressions::rawTextReadRoundTripsOnEveryPlatform()

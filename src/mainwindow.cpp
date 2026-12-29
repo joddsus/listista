@@ -199,6 +199,8 @@ const QStringList &fileContextMenu()
         QStringLiteral("lister.open"),    QStringLiteral("tab.openFolder"),
         QStringLiteral("file.view"),      QStringLiteral("file.edit"),
         QStringLiteral("file.rename"),    QStringLiteral("file.renameBatch"),
+        QStringLiteral("file.duplicate"), QStringLiteral("file.symlink"),
+        QStringLiteral("file.hardlink"),
         QStringLiteral("selection.sameType"), QStringLiteral("file.collectToShelf"),
         QStringLiteral("-"),             QStringLiteral("file.copy"),
                 QStringLiteral("file.move"),     QStringLiteral("file.clipboardCopy"),
@@ -4698,9 +4700,75 @@ void MainWindow::registerCommands()
                           vfsLeafName(uris.first()) + QStringLiteral(".lnk"), &accepted);
                       if (!accepted || name.trimmed().isEmpty())
                           return;
-                      QFile::link(Vfs::localPathOf(uris.first()),
-                                  QDir(Vfs::localPathOf(panel->uri())).filePath(name.trimmed()));
+                      const QString linkName = name.trimmed();
+                      if (!PathSafety::isSafePathComponent(linkName)) {
+                          QMessageBox::warning(this, tr("Create link"),
+                                               tr("Enter a single file name without path separators."));
+                          return;
+                      }
+                      const QString source = Vfs::localPathOf(uris.first());
+                      const QString linkPath = PathSafety::safeJoin(
+                          Vfs::localPathOf(panel->uri()), linkName);
+                      if (linkPath.isEmpty()) {
+                          QMessageBox::warning(this, tr("Create link"),
+                                               tr("Enter a single file name without path separators."));
+                          return;
+                      }
+                      QString error;
+                      if (!FileOps::createSymbolicLink(source, linkPath, &error)) {
+                          QMessageBox::warning(this, tr("Create link"), error);
+                          return;
+                      }
                       panel->model()->refresh();
+                      panel->selectName(linkName);
+                      statusBar()->showMessage(tr("Link created."), 3000);
+                  }});
+
+    registry.add({QStringLiteral("file.hardlink"), tr("Create hard link"), tr("Files"),
+                  [this](CommandContext &) {
+                      Panel *panel = activePanel();
+                      if (!Vfs::isLocal(panel->uri())) {
+                          QMessageBox::information(this, tr("Hard link"),
+                                                  tr("Hard links are local only."));
+                          return;
+                      }
+                      const QStringList uris = panel->selectedUris();
+                      if (uris.isEmpty())
+                          return;
+                      const QString source = Vfs::localPathOf(uris.first());
+                      const QFileInfo sourceInfo(source);
+                      if (!sourceInfo.isFile() || sourceInfo.isSymLink()) {
+                          QMessageBox::warning(this, tr("Create hard link"),
+                                               tr("Hard links can only be made to regular files."));
+                          return;
+                      }
+                      bool accepted = false;
+                      const QString name = QInputDialog::getText(
+                          this, tr("Create hard link"), tr("Link name:"), QLineEdit::Normal,
+                          sourceInfo.fileName() + QStringLiteral(".hardlink"), &accepted);
+                      if (!accepted || name.trimmed().isEmpty())
+                          return;
+                      const QString linkName = name.trimmed();
+                      if (!PathSafety::isSafePathComponent(linkName)) {
+                          QMessageBox::warning(this, tr("Create hard link"),
+                                               tr("Enter a single file name without path separators."));
+                          return;
+                      }
+                      const QString folder = Vfs::localPathOf(panel->uri());
+                      const QString linkPath = PathSafety::safeJoin(folder, linkName);
+                      if (linkPath.isEmpty()) {
+                          QMessageBox::warning(this, tr("Create hard link"),
+                                               tr("Enter a single file name without path separators."));
+                          return;
+                      }
+                      QString error;
+                      if (!FileOps::createHardLink(source, linkPath, &error)) {
+                          QMessageBox::warning(this, tr("Create hard link"), error);
+                          return;
+                      }
+                      panel->model()->refresh();
+                      panel->selectName(linkName);
+                      statusBar()->showMessage(tr("Hard link created."), 3000);
                   }});
 
     registry.add({QStringLiteral("edit.undo"), tr("Undo"), tr("Edit"),

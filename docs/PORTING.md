@@ -270,7 +270,7 @@ adapted yet.
 | Conflict policy (Replace/Skip/All/Abort) | yes | yes | Replace/Skip/Replace All/Skip All/Abort dialog in copy/move |
 | Transactional copy, read-back before source removal | yes | yes | Size verification before source removal in moves; SHA-256 read-back verification for copied files |
 | Trash restore | yes | yes | FileOps::restoreFromTrash + emptyTrash command |
-| Duplicate, symbolic link | yes | yes | file.duplicate, file.symlink commands |
+| Duplicate, symbolic link, hard link | yes | yes | `file.duplicate`, `file.symlink` and `file.hardlink` commands; `FileOps::createSymbolicLink`/`createHardLink` refuse occupied names and report failures, hard links are local regular files only; covered by `tests/test_core_regressions.cpp` |
 | Properties, permissions, BFS attributes | yes | yes for local files (multi-selection and recursive chmod); BFS attributes Haiku-only | Qt permissions editor handles the whole selection, shows mixed bits as partially checked, and can apply changes recursively (`PropertiesBatch`) |
 | Open with | yes | yes | file.openWith application chooser |
 | Clipboard copy/cut/paste | yes | yes | Keep |

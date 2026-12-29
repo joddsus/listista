@@ -4056,6 +4056,87 @@ bool createFile(const QString &parentDir, const QString &name, QString *newPath,
 
 namespace {
 
+// A link name is one new entry. An existing file, directory or symlink,
+// including a dangling symlink, is never replaced.
+bool linkTargetIsFree(const QString &linkPath, QString *error)
+{
+    const QFileInfo link(linkPath);
+    if (!link.exists() && !link.isSymLink())
+        return true;
+    if (error)
+        *error = QObject::tr("%1 already exists").arg(link.fileName());
+    return false;
+}
+
+QString linkFailure(const QString &what, int code)
+{
+#if defined(Q_OS_WIN)
+    return QObject::tr("%1 (error %2)").arg(what).arg(code);
+#else
+    if (code == EXDEV)
+        return QObject::tr("Hard links cannot cross filesystems.");
+    if (code != 0)
+        return QObject::tr("%1: %2").arg(what, QString::fromLocal8Bit(::strerror(code)));
+    return what;
+#endif
+}
+
+} // namespace
+
+bool createHardLink(const QString &sourcePath, const QString &linkPath, QString *error)
+{
+    const QFileInfo source(sourcePath);
+    if (!source.exists()) {
+        if (error)
+            *error = QObject::tr("The source file does not exist.");
+        return false;
+    }
+    if (source.isSymLink() || !source.isFile()) {
+        if (error)
+            *error = QObject::tr("Hard links can only be made to regular files.");
+        return false;
+    }
+    if (!linkTargetIsFree(linkPath, error))
+        return false;
+
+    const QString sourceNative = QDir::cleanPath(source.absoluteFilePath());
+    const QString linkNative = QDir::cleanPath(QFileInfo(linkPath).absoluteFilePath());
+#if !defined(Q_OS_WIN)
+    errno = 0;
+#endif
+    if (makeHardLink(sourceNative, linkNative))
+        return true;
+#if defined(Q_OS_WIN)
+    const int code = int(::GetLastError());
+#else
+    const int code = errno;
+#endif
+    if (error)
+        *error = linkFailure(QObject::tr("The hard link could not be created"), code);
+    return false;
+}
+
+bool createSymbolicLink(const QString &linkTarget, const QString &linkPath, QString *error)
+{
+    if (!linkTargetIsFree(linkPath, error))
+        return false;
+#if !defined(Q_OS_WIN)
+    errno = 0;
+#endif
+    if (QFile::link(linkTarget, linkPath))
+        return true;
+#if defined(Q_OS_WIN)
+    const int code = int(::GetLastError());
+#else
+    const int code = errno;
+#endif
+    if (error)
+        *error = linkFailure(QObject::tr("The link could not be created"), code);
+    return false;
+}
+
+namespace {
+
 // True when `b` is `a` under another case: the same directory entry, which a
 // case-insensitive volume resolves to one file. Two files that are only case
 // apart on a case-sensitive volume have different identities, so the identity

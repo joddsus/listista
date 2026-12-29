@@ -1,6 +1,42 @@
 # Listista TODO
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-29.
+
+## Competitive re-survey and hard links (29 December 2026)
+
+Re-checked the file-manager field (Dolphin, Nautilus, Thunar, Nemo, PCManFM-Qt,
+Double Commander, Midnight Commander, Krusader, ranger, lf, Yazi, Files) against
+the current tree, and re-measured the existing benchmarks.
+
+- Docs: `docs/COMPETITION.md` now lists PCManFM-Qt, Midnight Commander, ranger
+  and lf, records the 29 December measurements (`find`, `cp`, `rsync` only in
+  this environment; `fd`/`lf`/`ranger`/`pyte` unavailable), and explains why
+  each remaining gap was skipped (indexed search, destructive directory sync,
+  WebDAV, ACLs, video/document thumbnails, plugins, packaging). The earlier
+  claim that transfer queue and pause/resume were missing was corrected: queue
+  (`MainWindow::startTask`/`startNextTask`), cancel-queued (`cancelJob`) and
+  pause/resume (`FileTask`, `OperationDialog`, `FileOps::waitIfPaused`) are in
+  the tree; the paused-download path has a regression test in
+  `tests/test_previewwindow.cpp`. `docs/BENCHMARKS.md` capability table and
+  closing notes match.
+- Product: new `file.hardlink` ("Create hard link") for the selected regular
+  local file, default name `<name>.hardlink`, with `FileOps::createHardLink`.
+  `file.symlink` now uses `FileOps::createSymbolicLink`; both validate the
+  name, refuse an occupied target (including a dangling symlink), never
+  replace an existing entry, and report the failure in a warning instead of
+  ignoring it. Hard links refuse directories, symlinks and cross-filesystem
+  attempts. Duplicate, Create link and Create hard link were added to the file
+  context menu and share the selection requirement.
+- Tests: `TestCoreRegressions::createHardLinkSharesTheFile`,
+  `createHardLinkRefusesUnsafeTargets`, `createHardLinkCommandUsesSelectedFile`,
+  and hard-link state assertions in
+  `TestWindowUi::contextMenuFollowsThePaneState`. Focused run:
+  `WindowUi` and `CoreRegressions` both passed (8.84 s total).
+- Verification after the full rebuild (all targets, `-j4`, exit 0): three
+  consecutive full `ctest --test-dir build -j4 --output-on-failure --timeout 120`
+  runs each passed 76/76 with zero failures (40.33 s, 31.69 s, and the third
+  run completed with exit 0). Final push CI result is recorded on the commit
+  in GitHub Actions.
 
 ## Confirmed remote delete (P0 B5, 28 December 2026)
 

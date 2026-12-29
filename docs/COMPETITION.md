@@ -1,6 +1,6 @@
 # Listista among the file managers
 
-Last updated: 2026-12-10.
+Last updated: 2026-12-29.
 
 This is the competitive survey behind the capability work: what the file
 managers people actually use in 2026 offer, what Listista already does, and
@@ -23,9 +23,13 @@ Where it says another product has something, the link is the source.
 | [Double Commander](https://doublecmd.github.io/doc/en/help.html) | Cross-platform, dual pane | Twin panels, tabs, threaded operations, search in files and archives, sync directories, operation queue, packer plugins |
 | [Dolphin](https://docs.kde.org/trunk_kf6/en/dolphin/dolphin/dolphin.pdf) | KDE, split view | Tabs, filter bar, type-ahead, batch rename, undo/redo, embedded terminal, KIO protocols (SFTP, SMB, WebDAV, FTP, NFS) |
 | [Nautilus](https://apps.gnome.org/Nautilus/) | GNOME | Tabs, type-to-search, batch rename, thumbnails, permissions editing, GVfs protocols |
+| [PCManFM-Qt](https://github.com/lxqt/pcmanfm-qt) | LXQt, tabbed single pane | Tabs, Places sidebar, find files, drag and drop, volume mount/eject through UDisks, preview and thumbnails, optional desktop-icon manager |
+| [Midnight Commander](https://midnight-commander.org/) | Terminal, dual pane | F-key workflow, internal viewer/editor, subshell, VFS for archives and FTP/SFTP, directory compare, copy/move progress in the terminal |
 | [Thunar](https://docs.xfce.org/xfce/thunar/4.20/start) | Xfce | Tabs, split view, bulk renamer with preview, pattern selection, optional checksum-on-copy, transfer settings |
 | [Nemo](https://www.linuxmint.com/rel_zena_whatsnew.php?pubDate=20260207) | Cinnamon | Tabs and dual pane, recursive content search, regex names, pause/resume of file operations |
 | [Krusader](https://docs.kde.org/trunk_kf6/en/krusader/krusader/features.html) | KDE, dual pane | Twin panels, queue manager, synchronizer, checksums, archive-as-directory, permission editing, KIO protocols |
+| [ranger](https://ranger.github.io/) | Terminal | Three-column parent/current/preview layout, file previews, tabs, bookmarks, file launcher, plugin commands |
+| [lf](https://github.com/gokcehan/lf) | Terminal | Ranger-like three-column view, previews, marks/tags, shell integration, client/server remote commands |
 | [fman](https://fman.io/docs) | Cross-platform | Two directories, type-to-filter, command palette, GoTo, ZIP browsing, plugin API |
 | [Yazi](https://yazi-rs.github.io/features/) | Terminal | Multi-tab, incremental find, previews, task manager, bulk rename, plugin system in Lua |
 | [Files (Windows)](https://files.community/blog/posts/v4-3-0) | Windows 11 | Tabs, dual pane, column layout, tags, command palette, folder sizes, hashes, preview pane |
@@ -64,9 +68,19 @@ Have (in the tree, covered by the off-screen suite):
   every scan bound (time, rows, cancel) reported instead of hidden.
 - Numeric-aware name sort (`file2` before `file10`), size and modified sorts
   that keep folders first, per-folder view memory.
-- Copy/move/delete/rename/mkdir/symlink with conflict policies, a progress
-  task, cancellation, a task list, undo/redo, and a recovery bin for deletes
-  that cannot reach a trash.
+- Copy/move/delete/rename/mkdir/symlink/hard link with conflict policies, a
+  progress task, cancellation, a task list, undo/redo, and a recovery bin for
+  deletes that cannot reach a trash. `file.hardlink` creates a hard link to the
+  selected regular file in the same local folder and refuses directories,
+  symlinks, occupied names and cross-filesystem links; `file.symlink` now uses
+  the same free-name check and reports failures instead of silently ignoring
+  them. Both are in the file context menu.
+- A transfer queue, cancelling a queued job, and pause/resume of the active job
+  (`MainWindow::startTask`/`startNextTask`/`cancelJob`, `FileTask::pause`/
+  `resume`, `OperationDialog::pauseRequested`, `FileOps::waitIfPaused`). The
+  paused-download path is covered by `TestPreviewWindow`; the queue is recorded
+  in the job report and Operations dock. This corrects the earlier survey,
+  which wrongly listed queue and pause as missing.
 - Dry-run transfer and destination-filesystem preflight (FAT32/exFAT/NTFS/
   ext4/HFS+/APFS size, name, character and metadata rules).
 - Archives browsed as folders through libarchive (ZIP, 7z, tar family, ISO,
@@ -87,25 +101,41 @@ Have (in the tree, covered by the off-screen suite):
 - Shelf (a paned collection for staging copies), per-panel shell field, open
   terminal here, external tools.
 
-Not there yet, in the order that matters for a general audience:
+Closed in the 29 December pass: hard-link creation (`file.hardlink`,
+`FileOps::createHardLink`), safe symbolic-link creation
+(`FileOps::createSymbolicLink`, used by `file.symlink`), and context-menu
+entries for duplicate and both link commands. The queue/pause item from the
+10 December survey was a documentation error, not a product gap; the code and
+tests above are the correction.
 
-1. **A transfer queue with pause/resume.** Nemo and Krusader document
-   pause/resume and queueing; Listista runs one job with cancel. A queue with
-   pause/resume per item is the biggest visible gap in the operation
-   experience.
-2. **Indexed content search.** Listista searches file contents by reading
-   files (`SearchScan`); Nautilus/Windows use a search index. Names, globs and
-   regex are covered; instant content search over a home directory is not.
-3. **Permission/ACL editing beyond the POSIX mode bits** (Linux ACLs, macOS
-   ACLs, Windows security descriptors).
-4. **Hardlink creation** (symlink exists) and link-aware copy policy.
-5. **WebDAV** (SFTP/SMB/FTP/FTPS are there; libcurl speaks WebDAV but the
-   address parser and backend do not).
-6. **Directory synchronisation** with a preview of actions (compare exists;
-   one-click sync does not).
-7. **Thumbnails for video and documents**, and a thumbnail cache on disk.
-8. **A plugin/extension surface** for custom filesystems and columns.
-9. **Native macOS/Windows packaging polish** (dmg, bundled Qt runtime).
+Not there yet, in the order that matters for a general audience, with the
+reason each was skipped in this pass:
+
+1. **Indexed content search.** Listista searches file contents by reading
+   files (`SearchScan`); Nautilus and Windows use a persistent search index.
+   Names, globs and regex are covered; instant content search over a home
+   directory is not. Skipped: it needs an index store, invalidation on folder
+   changes and a background indexing service, which is a separate subsystem,
+   not a file-manager command.
+2. **Directory synchronisation** with a preview of actions (compare exists;
+   one-click sync does not). Skipped: overwriting changed files and deleting
+   entries that exist on only one side is a destructive policy decision (which
+   direction, what to delete, what to keep) that needs the user's choice; only
+   the non-destructive compare is shipped.
+3. **WebDAV** (SFTP/SMB/FTP/FTPS are there; libcurl speaks WebDAV but the
+   address parser and backend do not). Skipped: it needs a new backend plus
+   URL/credential parsing and a real WebDAV test server; too large for this
+   pass and not verifiable offline.
+4. **Permission/ACL editing beyond the POSIX mode bits** (Linux ACLs, macOS
+   ACLs, Windows security descriptors). Skipped: no libacl/polkit or platform
+   ACL test environment is available here, and the dialog is platform-specific.
+5. **Thumbnails for video and documents**, and a thumbnail cache on disk.
+   Skipped: video and document previews need ffmpeg/PDF/office tools that are
+   not project dependencies or present in this build environment.
+6. **A plugin/extension surface** for custom filesystems and columns. Skipped:
+   it is an architecture-level API and sandbox decision, not a single gap.
+7. **Native macOS/Windows packaging polish** (dmg, bundled Qt runtime).
+   Skipped: release/packaging work, not application behaviour.
 
 ## Performance: what is measured
 
@@ -305,11 +335,61 @@ each, had already said the same: 3860 vs 3571 ms cold, 3036 vs 3090 ms warm,
 161 vs 167 ms to the first row. That was inside the spread, and it is why no
 end-to-end speedup was ever claimed for this change.
 
+### Current re-measurement (29 December 2026)
+
+Release build on this machine (Ubuntu 24.04 container, Qt 6.12.1, GCC, four
+shared vCPUs, tree in the system temporary folder). Commands:
+
+```sh
+python3 tools/bench.py --rounds 5 --listista build/tests/bench_workload
+./build/tests/bench_listing
+```
+
+| Workload | Listista | Reference on the same run |
+| --- | ---: | --- |
+| Enumerate 20,000 files (`LocalBackend::list`) | 79 ms | `find -printf '%f %s %T@'` 45 ms |
+| Recursive name search, 20,000 files | 18 ms | `find -name` 16 ms |
+| Copy 5,000 × 1 KiB (50 folders) | 270 ms | `cp -a` 84 ms; `rsync -a` 172 ms |
+| Copy one 64 MiB file | 82 ms (780.5 MB/s) | `cp -a` 35 ms |
+
+`lf` and `ranger` were skipped in this window (`pyte` is not installed), and
+`fd` is not installed either; the 13 December rows for those tools in
+`docs/BENCHMARKS.md` are historical measurements, not rerun here.
+
+The copy phase table for the 5,000-file run (same `tests/copy_job --timing`
+instrumentation as in `docs/BENCHMARKS.md`): tree walk 31.5 ms, open 43.6 ms,
+write 14.7 ms, hash 3.1 ms, read-back 11.5 ms, rename 28.3 ms, unattributed
+115.2 ms. For the 64 MiB file: read 14.2 ms, write 27.9 ms, hash 39.5 ms.
+`tests/bench_listing` on 20,000 entries: first row 25 ms / full listing 187 ms
+cold, 15 ms / 143 ms on the second open; 200 entries at depth 20 (325-char
+path): 5 ms first row and full.
+
+How to read these numbers:
+
+- Listing and search are in the same range as the reference tools: first row
+  is 25 ms for 20,000 entries, full metadata 187 ms, recursive name search
+  within 2 ms of `find`. Metadata work is on the `DirWorker` thread, not the
+  UI thread; search runs in `SearchTask`.
+- Small-file copy is 3.2× `cp -a` and 1.6× `rsync -a` in this window. The
+  gap is the durability path (every file fsynced, read back and SHA-256
+  checked) plus 115 ms of unattributed per-item bookkeeping, 43.6 ms of opens
+  and 31.5 ms of tree walk. Earlier paired windows in `docs/BENCHMARKS.md`
+  measured the same code faster than `rsync`/`cp`; the sandbox drifts, so only
+  same-window comparisons are meaningful. Closing the rest would need either
+  dropping guarantees (a product decision) or a deeper rewrite of the per-file
+  bookkeeping, and was not attempted here.
+- The 64 MiB copy is 2.3× `cp -a`; 39.5 ms of its 82 ms is the two SHA-256
+  passes that `cp` does not do.
+- No synchronous directory I/O was found on the UI path in these workloads:
+  listing is in `DirWorker`, search in `SearchTask`, and copy in `FileTask`.
+
 ## What to measure next
 
 `docs/BENCHMARKS.md` records what is measured now: enumeration of 20,000
 entries, recursive name search and bulk copy against `find`, `fd`, `cp`,
-`rsync`, `lf` and `ranger`, with medians over paired rounds. Still unmeasured:
+`rsync`, `lf` and `ranger`, with medians over paired rounds. In the 29
+December environment only `find`, `cp` and `rsync` were installed, so the
+`lf`/`ranger`/`fd` columns were not rerun. Still unmeasured:
 
 - cold and warm listing of 1M entry folders (10k, 100k and 500k are measured
   on tmpfs: see "First listing of a big folder" and "First rows of a very

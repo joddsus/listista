@@ -811,6 +811,10 @@ void TestWindowUi::contextMenuFollowsThePaneState()
     QAction *rename = menuAction(menu, QStringLiteral("file.rename"), QStringLiteral("Rename"));
     QVERIFY(rename);
     QVERIFY2(!rename->isEnabled(), "Rename is offered enabled on an empty pane");
+    QAction *hardlink = menuAction(menu, QStringLiteral("file.hardlink"),
+                                   QStringLiteral("Create hard link"));
+    QVERIFY(hardlink);
+    QVERIFY2(!hardlink->isEnabled(), "Create hard link is offered enabled with no selected file");
     QAction *copy = menuAction(menu, QStringLiteral("file.copy"), QStringLiteral("Copy here"));
     QVERIFY(copy);
     QVERIFY2(!copy->isEnabled(), "Copy is offered enabled on an empty pane");
@@ -843,6 +847,9 @@ void TestWindowUi::contextMenuFollowsThePaneState()
     QVERIFY(menuAction(selected, QStringLiteral("file.rename"), QStringLiteral("Rename"))
                 ->isEnabled());
     QVERIFY(menuAction(selected, QStringLiteral("file.copy"), QStringLiteral("Copy here"))
+                ->isEnabled());
+    QVERIFY(menuAction(selected, QStringLiteral("file.hardlink"),
+                       QStringLiteral("Create hard link"))
                 ->isEnabled());
     delete selected;
     window.close();

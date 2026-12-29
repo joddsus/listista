@@ -1,6 +1,6 @@
 # Measured against the field: capability and speed
 
-Last updated: 2026-12-13.
+Last updated: 2026-12-29.
 
 This is the answer to one question: how does Listista compare with the file
 managers people actually use, on capability and on speed? The numbers below
@@ -598,7 +598,7 @@ documented there, `part` means only part of the operation.
 | SFTP / FTP / FTPS / SMB | ✓ | part | ✓ | — | — | ✓ | ✓ (SMB if built) | `VfsCurl`, `VfsSmb` |
 | WebDAV | ✓ | part | ✓ | ✓ | — | — | **lacks** | address parser and backend absent |
 | Copy / move / delete with conflicts, progress, cancel | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `FileOps`, `OperationDialog` |
-| Transfer queue with pause / resume | ✓ | — | ✓ (pause) | ✓ | ✓ | ✓ | **lacks** (one job, cancel) | `FileTask` |
+| Transfer queue with pause / resume | ✓ | — | ✓ (pause) | ✓ | ✓ | ✓ | ✓ | `MainWindow::startTask`/`startNextTask`/`cancelJob`, `FileTask::pause`/`resume`, `OperationDialog::pauseRequested`, `FileOps::waitIfPaused`; paused download covered by `tests/test_previewwindow.cpp` |
 | Undo / redo of file operations | ✓ | — | — | ✓ | part | — | ✓ | `UndoStack`, `Redo` |
 | Trash, and a recovery bin when no trash exists | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | `RecoveryBin` |
 | Batch rename with a preview | ✓ | ✓ | ✓ | part | ✓ | ✓ | ✓ | `RenameBatch` |
@@ -612,21 +612,21 @@ documented there, `part` means only part of the operation.
 | Preview pane (text, image, folder contents) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `Panel` preview, `PreviewWindow` test |
 | Thumbnails | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ images only, no video/documents | `Thumbnails` |
 | Folder sizes / disk usage | ✓ | part | part | part | ✓ | part | ✓ | `TreeSnapshot`, `PropertiesBatch` |
-| Symbolic links | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `VfsLocal`, `TreeSnapshot` |
-| Hard-link creation | ✓ | — | — | ✓ | — | ✓ | **lacks** | no `link()` path |
+| Symbolic links | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `FileOps::createSymbolicLink`, `file.symlink`; refuses an occupied name (including a dangling link) and reports failure; tested in `tests/test_core_regressions.cpp` |
+| Hard-link creation | ✓ | — | — | ✓ | — | ✓ | ✓ | `FileOps::createHardLink`, `file.hardlink`; same-folder link to a regular local file, refuses directories, symlinks, occupied names and cross-filesystem links; `tests/test_core_regressions.cpp` and `tests/test_windowui.cpp` |
 | Terminal integration | ✓ | ✓ | part | part | part | ✓ | ✓ | `TerminalLauncher`, `ShellSession` |
 | Command palette | — | — | — | — | ✓ | — | ✓ | `CommandPalette` |
 | Plugin / extension surface | ✓ | ✓ | ✓ | — | part | ✓ | **lacks** | — |
 | Long paths past MAX_PATH | part | part | part | ✓ | ✓ | part | ✓ on Windows, refused on Unix past `PATH_MAX` | `WinPath`, `VfsLocal::list` |
-| Names that are not valid UTF-8 | ✓ | part | part | ✓ | ✓ | part | ✓ list, rename, delete; **not** copy/open/trash | `RawName` |
+| Names that are not valid UTF-8 | ✓ | part | part | ✓ | ✓ | part | ✓ list, open, copy, move, rename, delete, trash, Undo; drag to another app and archive/server destinations refused | `RawName` |
 
 What the table says, in one line: Listista covers the everyday operations of the
-field, and its gaps are the ones already written down in `docs/COMPETITION.md` —
-a transfer queue with pause, indexed search, ACL editing, hard links, WebDAV,
-directory sync, video/document thumbnails, plugins, and the last raw-name
-actions. None of those is cheap, and none was added here: this turn measured,
-then fixed the one thing the measurement showed was a defect rather than a
-missing feature.
+field, including hard-link creation and the transfer queue with pause/resume
+that the earlier table wrongly marked as missing. Its remaining gaps are the
+ones written down in `docs/COMPETITION.md` — indexed content search, ACL
+editing, WebDAV, destructive directory sync, video/document thumbnails,
+plugins, and the last raw-name actions — each skipped in the 29 December pass
+for the reason recorded there.
 
 ## What the measurement does not cover
 
@@ -802,3 +802,40 @@ size and a different prefix, then reports the median of three rounds on tmpfs
 That is about 19× faster for a same-sized, non-duplicate set (120 MiB read
 before against about 3.8 MiB of prefixes after). A real duplicate group still
 pays the same full hash for its members, plus one 64 KiB prefix read per file.
+
+## Re-measurement and hard links (29 December 2026)
+
+A fresh measurement on this machine (Release build, Ubuntu 24.04 container, Qt
+6.12.1, GCC, four shared vCPUs, tree in the system temporary folder):
+
+| Workload | Listista | Reference on the same run |
+| --- | ---: | --- |
+| Enumerate 20,000 files (`tools/bench.py --rounds 5`) | 79 ms | `find -printf '%f %s %T@'` 45 ms |
+| Recursive name search, 20,000 files | 18 ms | `find -name` 16 ms |
+| Copy 5,000 × 1 KiB | 270 ms | `cp -a` 84 ms; `rsync -a` 172 ms |
+| Copy one 64 MiB file | 82 ms (780.5 MB/s) | `cp -a` 35 ms |
+
+`lf` and `ranger` were skipped (`pyte` not installed) and `fd` is not
+installed here; the 13 December reference rows above are not rerun in this
+window. Copy phases for the 5,000-file run: tree walk 31.5 ms, open 43.6 ms,
+write 14.7 ms, hash 3.1 ms, read-back 11.5 ms, rename 28.3 ms, unattributed
+115.2 ms. For the 64 MiB file: read 14.2 ms, write 27.9 ms, hash 39.5 ms.
+`tests/bench_listing`: 20,000 entries first row 25 ms / full 187 ms cold,
+15 ms / 143 ms on the second open; 200 entries at depth 20: 5 ms / 5 ms.
+
+The small-copy gap against `cp`/`rsync` in this window is the durability path
+(fsync, read-back, SHA-256) plus per-item bookkeeping; earlier paired windows
+in this document measured the same code faster than the reference tools, so
+compare rows only within one window. No synchronous directory I/O is on the UI
+path: listing runs in `DirWorker`, search in `SearchTask`, copy in `FileTask`.
+
+Product change in the same pass: `FileOps::createHardLink` and
+`FileOps::createSymbolicLink` back the new `file.hardlink` command and the
+hardened `file.symlink` command. Both refuse an occupied link name (a dangling
+symlink counts as occupied), hard links accept only regular local files and
+report cross-filesystem failures, and no existing entry is replaced. The file
+context menu now offers Duplicate, Create link and Create hard link. Covered by
+`TestCoreRegressions::createHardLinkSharesTheFile`,
+`createHardLinkRefusesUnsafeTargets`,
+`createHardLinkCommandUsesSelectedFile` and the context-menu assertions in
+`TestWindowUi::contextMenuFollowsThePaneState`.

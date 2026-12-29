@@ -440,7 +440,7 @@ already present.
     good. Every stored entry keeps a record beside it, so `file.recoveryBin`
     ("Deleted files…") can list, restore and individually purge entries deleted
     before a restart, with the same shape checks and refusals; both actions run
-    on the task worker like any other file operation. Remote/archive deletes and shredding stay permanent. Covered by
+    on the task worker like any other file operation. Network deletes (`file.trash` on SFTP/SMB/FTP) are still permanent but no longer recursive from the job: `ConfirmedDelete` captures the approved list, re-checks each path and its folder's child set before a non-recursive `Vfs::remove`, and returns a one-line-per-path receipt also on stop, abort and no answer (`tests/test_confirmeddelete.cpp`, `tests/test_windowui.cpp`). Archive deletes and shredding stay permanent. Covered by
     `tests/test_recoverybin.cpp` and the delete cases in `tests/test_redo.cpp`.
 21. **Redo of file operations.** (implemented) `Redo::run` replays an undone
     journal entry with a preflight (sources present, destinations free, names

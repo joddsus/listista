@@ -52,6 +52,7 @@
 #include "millercolumnsview.h"
 #include "panel.h"
 #include "rawname.h"
+#include "memoryremote.h"
 #include "vfs.h"
 #include "vfs_local.h"
 
@@ -285,6 +286,8 @@ private slots:
     void rawNamedBinaryOpensExternally();
     void rawNamedTextSaveConflictOverwrite();
     void rawNamedTextSaveConflictReload();
+    void remoteDeleteKeepsNewEntryAndShowsPerPathReceipt();
+    void remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles();
 
 private:
     QTemporaryDir m_config;
@@ -1956,6 +1959,160 @@ void TestWindowUi::rawNamedTextSaveConflictReload()
     struct stat after;
     QVERIFY(::stat(rawPath.constData(), &after) == 0);
 #endif
+}
+
+void TestWindowUi::remoteDeleteKeepsNewEntryAndShowsPerPathReceipt()
+{
+    auto backend = std::make_shared<MemoryRemoteBackend>(QStringLiteral("sftp"));
+    Vfs::instance().addBackend(backend);
+    const QString root = QStringLiteral("sftp://host/root");
+    const QString docs = VfsUri::childUri(root, QStringLiteral("docs"));
+    const QString a = VfsUri::childUri(docs, QStringLiteral("a.txt"));
+    const QString b = VfsUri::childUri(docs, QStringLiteral("b.txt"));
+    const QString added = VfsUri::childUri(docs, QStringLiteral("added.txt"));
+    backend->addDir(root);
+    backend->addDir(docs);
+    backend->addFile(a, "alpha");
+    backend->addFile(b, "bravo");
+
+    MainWindow window{root};
+    window.resize(900, 600);
+    window.show();
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    window.setActivePanel(panel);
+    const QModelIndex row = panel->model()->index(0, 0);
+    QVERIFY(row.isValid());
+    panel->view()->selectionModel()->select(row, QItemSelectionModel::ClearAndSelect);
+    panel->view()->setCurrentIndex(row);
+
+    bool sawConfirm = false;
+    bool sawReceipt = false;
+    QString receipt;
+    QTimer driver;
+    driver.setInterval(50);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box)
+            return;
+        if (!sawConfirm) {
+            QAbstractButton *yes = box->button(QMessageBox::Yes);
+            if (!yes)
+                return;
+            sawConfirm = true;
+            QTest::mouseClick(yes, Qt::LeftButton);
+            // Added after the user confirmed, before the queued delete runs.
+            backend->addFile(added, "late entry");
+            return;
+        }
+        sawReceipt = true;
+        receipt = box->text();
+        if (QAbstractButton *ok = box->button(QMessageBox::Ok)) {
+            QTest::mouseClick(ok, Qt::LeftButton);
+        } else {
+            box->accept();
+        }
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.trash"), context));
+    for (int i = 0; i < 120 && !sawReceipt; ++i)
+        QTest::qWait(100);
+    driver.stop();
+    window.close();
+
+    QVERIFY2(sawConfirm, "the remote delete confirmation did not open");
+    QVERIFY2(sawReceipt, "the remote delete receipt did not open");
+    const QStringList lines = receipt.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QCOMPARE(lines.size(), 3);
+    const auto lineFor = [&lines](const QString &uri) {
+        for (const QString &line : lines) {
+            if (line.startsWith(uri + QStringLiteral(" \u2014 ")))
+                return line;
+        }
+        return QString();
+    };
+    QVERIFY2(lineFor(docs).contains(QStringLiteral("kept, changed")), qPrintable(receipt));
+    QVERIFY2(lineFor(docs).contains(QStringLiteral("new entry appeared")), qPrintable(receipt));
+    QVERIFY2(lineFor(a).contains(QStringLiteral("deleted")), qPrintable(receipt));
+    QVERIFY2(lineFor(b).contains(QStringLiteral("deleted")), qPrintable(receipt));
+    QVERIFY2(!receipt.contains(added), qPrintable(receipt));
+    QVERIFY(backend->containsFile(added));
+    QCOMPARE(backend->fileData(added), QByteArray("late entry"));
+    QVERIFY(!backend->containsFile(a));
+    QVERIFY(!backend->containsFile(b));
+    QVERIFY(backend->containsDir(docs));
+}
+
+void TestWindowUi::remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles()
+{
+    auto backend = std::make_shared<MemoryRemoteBackend>(QStringLiteral("sftp"));
+    Vfs::instance().addBackend(backend);
+    const QString root = QStringLiteral("sftp://host/root");
+    const QString docs = VfsUri::childUri(root, QStringLiteral("docs"));
+    const QString a = VfsUri::childUri(docs, QStringLiteral("a.txt"));
+    backend->addDir(root);
+    backend->addDir(docs);
+    backend->addFile(a, "alpha");
+
+    MainWindow window{root};
+    window.resize(900, 600);
+    window.show();
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 10000);
+    window.setActivePanel(panel);
+    const QModelIndex row = panel->model()->index(0, 0);
+    QVERIFY(row.isValid());
+    panel->view()->selectionModel()->select(row, QItemSelectionModel::ClearAndSelect);
+    panel->view()->setCurrentIndex(row);
+
+    bool sawConfirm = false;
+    bool sawReceipt = false;
+    QString receipt;
+    QTimer driver;
+    driver.setInterval(50);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box)
+            return;
+        if (!sawConfirm) {
+            if (!box->button(QMessageBox::Yes))
+                return;
+            sawConfirm = true;
+            // Closing the question is a missing answer, not a Yes.
+            box->reject();
+            return;
+        }
+        sawReceipt = true;
+        receipt = box->text();
+        if (QAbstractButton *ok = box->button(QMessageBox::Ok)) {
+            QTest::mouseClick(ok, Qt::LeftButton);
+        } else {
+            box->accept();
+        }
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("file.trash"), context));
+    for (int i = 0; i < 120 && !sawReceipt; ++i)
+        QTest::qWait(100);
+    driver.stop();
+    window.close();
+
+    QVERIFY2(sawConfirm, "the remote delete confirmation did not open");
+    QVERIFY2(sawReceipt, "the no-answer receipt did not open");
+    const QStringList lines = receipt.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    QCOMPARE(lines.size(), 2);
+    for (const QString &uri : {docs, a}) {
+        bool found = false;
+        for (const QString &line : lines) {
+            if (line.startsWith(uri + QStringLiteral(" \u2014 not deleted, not confirmed")))
+                found = true;
+        }
+        QVERIFY2(found, qPrintable(receipt));
+    }
+    QVERIFY(backend->containsFile(a));
+    QVERIFY(backend->containsDir(docs));
 }
 
 QTEST_MAIN(TestWindowUi)

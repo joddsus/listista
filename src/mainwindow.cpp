@@ -14,6 +14,7 @@
 #include "panel.h"
 #include "folderviews.h"
 #include "recoverybin.h"
+#include "confirmeddelete.h"
 #include "redo.h"
 #include "sessionstore.h"
 #include "settingsafety.h"
@@ -2852,33 +2853,76 @@ void MainWindow::registerCommands()
                           return;
 
                       if (!Vfs::isLocal(panel->uri())) {
+                          // Capture the list the user is about to approve. The
+                          // queued job works only from this snapshot: every
+                          // path is checked again and removed one by one with
+                          // recursive=false, so an entry added after the
+                          // confirmation stays.
+                          const ConfirmedDelete::Snapshot snapshot
+                              = ConfirmedDelete::capture(uris);
+                          if (!snapshot.unclear.isEmpty()) {
+                              const ConfirmedDelete::Result blocked
+                                  = ConfirmedDelete::unverified(snapshot);
+                              QMessageBox::warning(
+                                  this, tr("Delete"),
+                                  tr("Nothing was deleted because the selection could not be "
+                                     "verified:\n\n%1")
+                                      .arg(ConfirmedDelete::receiptText(blocked)));
+                              return;
+                          }
+
                           const auto answer = QMessageBox::question(
                               this, tr("Delete"),
-                              tr("Delete %1 permanently from this location?")
-                                  .arg(itemCount(int(uris.size()))),
+                              tr("Delete %1 permanently from this location?\n\nThis deletes the "
+                                 "%2 entries you approved. Entries added after this "
+                                 "confirmation stay.")
+                                  .arg(itemCount(int(uris.size())))
+                                  .arg(snapshot.items.size()),
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-                          if (answer != QMessageBox::Yes)
+                          if (answer != QMessageBox::Yes) {
+                              const ConfirmedDelete::Result receipt
+                                  = ConfirmedDelete::notConfirmed(snapshot);
+                              QMessageBox::information(this, tr("Delete receipt"),
+                                                       ConfirmedDelete::receiptText(receipt));
                               return;
+                          }
 
-                          startTask(tr("Deleting %1").arg(itemCount(int(uris.size()))),
-                                    [uris](FileOps::Progress &progress, QString *deleteError) {
-                                        QStringList failed;
-                                        for (const QString &uri : uris) {
-                                            if (progress.cancelled && progress.cancelled())
-                                                break;
-                                            if (progress.current)
-                                                progress.current(vfsLeafName(uri));
-                                            QString error;
-                                            if (!Vfs::instance().remove(uri, true, &error)) {
-                                                if (deleteError)
-                                                    *deleteError = error;
-                                                failed.append(uri);
-                                            }
-                                            if (progress.itemDone)
-                                                progress.itemDone();
-                                        }
-                                        return failed;
-                                    });
+                          auto receipt = std::make_shared<ConfirmedDelete::Result>();
+                          startTask(
+                              tr("Deleting %1").arg(itemCount(int(uris.size()))),
+                              [snapshot, receipt](FileOps::Progress &progress,
+                                                  QString *deleteError) {
+                                  if (progress.current)
+                                      progress.current(tr("Deleting"));
+                                  *receipt = ConfirmedDelete::execute(
+                                      snapshot, [&progress]() {
+                                          return progress.cancelled && progress.cancelled();
+                                      });
+                                  QStringList failed;
+                                  for (const ConfirmedDelete::Row &row : receipt->rows) {
+                                      if (row.outcome == ConfirmedDelete::Outcome::Deleted) {
+                                          if (progress.itemDone)
+                                              progress.itemDone();
+                                      } else {
+                                          failed.append(row.uri);
+                                      }
+                                  }
+                                  if (!receipt->cancelled && receipt->stopped && deleteError)
+                                      *deleteError = ConfirmedDelete::receiptText(*receipt);
+                                  return failed;
+                              },
+                              QString(),
+                              [this, receipt](const TaskOutcome &outcome) {
+                                  // A stop or failure already shows this text in
+                                  // the warning box; success and abort show the
+                                  // same one-line-per-path receipt here.
+                                  if (outcome.error.isEmpty()
+                                      && (outcome.cancelled || outcome.failed.isEmpty())) {
+                                      QMessageBox::information(
+                                          this, tr("Delete receipt"),
+                                          ConfirmedDelete::receiptText(*receipt));
+                                  }
+                              });
                           return;
                       }
 

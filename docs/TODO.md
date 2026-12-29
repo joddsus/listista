@@ -2,6 +2,71 @@
 
 Last updated: 2026-12-28.
 
+## Confirmed remote delete (P0 B5, 28 December 2026)
+
+Started from the B5 item: bind queued SFTP/SMB folder deletion to the list the
+user approved, with a local test double first.
+
+`file.trash` in `src/mainwindow.cpp` no longer calls `Vfs::remove(uri, true)`
+from the job. The non-local branch now goes through the new module
+`src/confirmeddelete.h/.cpp`:
+
+- **Approval list:** `ConfirmedDelete::capture` lists each selected path and
+  every child on the server (through `Vfs::list`). A path whose parent listing
+  fails, or whose row is unreadable or has no verified name, goes to
+  `Snapshot::unclear`; nothing is deleted while that list is not empty, and the
+  UI shows a warning with those paths. The confirmation names the number of
+  approved entries and says new entries stay.
+- **Queued execution:** `ConfirmedDelete::execute` runs on the task worker
+  from the captured snapshot, deepest first. Before each path it reads a fresh
+  parent listing and checks type, link kind, reported size and date (when the
+  backend reports them), and for a folder the current child names: an approved
+  child may be gone because it was already deleted, but any new name is a
+  change. Every removal is `recursive=false`, so a new entry can never be
+  swept into a folder delete. Missing, changed or unreadable entries and a
+  refused delete stop the job and leave that path and the rest unhandled.
+- **Receipt:** `Result` has one row per approved path with an outcome
+  (`deleted`, `failed`, `kept, changed`, `kept, identity unclear`,
+  `not attempted`, `not deleted, not confirmed`). `receiptText` writes exactly
+  one line per path. A stopped or failed job puts that text in the task error
+  (the warning box); success and cancel show it in a `Delete receipt` box; a
+  No or a closed question (`notConfirmed`) shows it with nothing deleted.
+
+Tests:
+
+- `tests/test_confirmeddelete.cpp` (local `MemoryRemoteBackend` in
+  `tests/memoryremote.h`, schemes `sftp` and `smb`):
+  `newEntryAfterConfirmationStaysAndStopsTheFolder`,
+  `changedFileIdentityKeepsTheFile`,
+  `unclearIdentityStopsBeforeAndDuringTheDelete`,
+  `abortGivesEveryPathAnOutcomeAndKeepsTheRest`,
+  `noAnswerGivesEveryPathAnOutcomeAndDeletesNothing`,
+  `smbFolderWithoutMetadataIsDeletedFromTheApprovedList` (SMB lists no size or
+  date; identity is path, type and the approved child set, and every remove is
+  non-recursive and deepest first).
+- `tests/test_windowui.cpp` through the real window and `file.trash` on an
+  `sftp://` pane: `remoteDeleteKeepsNewEntryAndShowsPerPathReceipt` (an entry
+  added after Yes before the queued job runs stays; the receipt has three
+  lines and no line for the new entry) and
+  `remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles` (closing the question
+  gives a `not deleted, not confirmed` line for each approved path and keeps
+  every file).
+
+Docs: `docs/PORTING.md` item 20, `docs/CAPABILITY_GAP.md` remote-delete note
+and `docs/SAFETY_FIXES.md` now name this flow. The command is `file.trash`
+(`MainWindow` `Files` command), which calls `ConfirmedDelete::capture`,
+`ConfirmedDelete::execute`, `ConfirmedDelete::notConfirmed` and
+`ConfirmedDelete::unverified`.
+
+Local: full build succeeded; `test_confirmeddelete` 8 passed, 0 failed, 0
+skipped; `test_windowui` new cases 4 passed (2 tests plus init/cleanup), 0
+failed, 0 skipped. Full `ctest --test-dir build -j4 --output-on-failure` 76/76
+passed in 33.24 s on a second run; the first parallel run had
+`SelectionCommands::millerSelectionDrivesCompressExportAndTransferPreview`
+fail once on the archive listing (`archiveNames` had 1 entry instead of 2) and
+passed alone and on the rerun (not changed by this task, noted as a
+parallel-load flake).
+
 ## Move job identity checks (P0 B4, 28 December 2026)
 
 Started from the B4 item: verify F3 with a test of the move job itself, and

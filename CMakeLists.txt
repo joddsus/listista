@@ -94,6 +94,7 @@ add_executable(listista MACOSX_BUNDLE
     src/redo.cpp
     src/recoverybin.cpp
     src/mainwindow.cpp
+    src/confirmeddelete.cpp
     src/moverecheck.cpp
     src/pathsafety.cpp
     src/propertiesbatch.cpp

@@ -136,7 +136,12 @@ Notes:
   listed and explained instead of being guessed at; an entry already back is
   not listed, and restoring it again counts as success rather than a failure. A
   remote or archive entry has no local bin, so such a delete stays permanent and
-  is not journaled. Shredding also stays permanent by definition.
+  is not journaled. A network delete is no longer recursive from the job: the
+  user approves a captured list, each path and folder child set is checked
+  again before a non-recursive remove, a new entry after the confirmation
+  stays, and the receipt gives one outcome per path also on stop, abort and a
+  missing answer (`src/confirmeddelete.cpp`, `tests/test_confirmeddelete.cpp`,
+  `tests/test_windowui.cpp`). Shredding also stays permanent by definition.
 - Uploads are undoable. An upload records where each file and folder came
   from, where it went and the SHA-256 of every file. `edit.undo` reads the
   copies back on a worker thread, refuses the whole undo if a copy changed or

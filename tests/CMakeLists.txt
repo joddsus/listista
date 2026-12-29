@@ -102,6 +102,11 @@ target_include_directories(test_redo PRIVATE ${CMAKE_SOURCE_DIR}/src ${ARCHIVE_I
 target_link_libraries(test_redo PRIVATE Qt6::Core Qt6::Test ${ARCHIVE_LIBRARY2})
 add_test(NAME Redo COMMAND test_redo -o -,txt -o test_redo.log,txt)
 
+add_executable(test_confirmeddelete test_confirmeddelete.cpp ../src/confirmeddelete.cpp ../src/vfs.cpp)
+target_include_directories(test_confirmeddelete PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_confirmeddelete PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME ConfirmedDelete COMMAND test_confirmeddelete -o -,txt -o test_confirmeddelete.log,txt)
+
 add_executable(test_remotemove test_remotemove.cpp ../src/fileops.cpp ../src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/destinationrules.cpp
     ../src/moverecheck.cpp ../src/pathsafety.cpp ../src/vfs.cpp ../src/vfs_local.cpp
@@ -457,6 +462,7 @@ add_executable(test_sortcommands test_sortcommands.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -531,6 +537,7 @@ add_executable(test_windowui test_windowui.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -606,6 +613,7 @@ add_executable(test_selectioncommands test_selectioncommands.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -681,6 +689,7 @@ add_executable(test_previewpane test_previewpane.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -756,6 +765,7 @@ add_executable(test_previewwindow test_previewwindow.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -831,6 +841,7 @@ add_executable(test_navigationhistory test_navigationhistory.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -906,6 +917,7 @@ add_executable(test_statuscounts test_statuscounts.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -980,6 +992,7 @@ add_executable(test_samefolder test_samefolder.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -1054,6 +1067,7 @@ add_executable(test_selectionsummary test_selectionsummary.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -1128,6 +1142,7 @@ add_executable(test_typeselection test_typeselection.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -1202,6 +1217,7 @@ add_executable(test_golocations test_golocations.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -1276,6 +1292,7 @@ add_executable(test_archiveextract test_archiveextract.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp
@@ -1376,6 +1393,7 @@ add_executable(test_core_regressions test_core_regressions.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
     ${CMAKE_SOURCE_DIR}/src/sessionstore.cpp

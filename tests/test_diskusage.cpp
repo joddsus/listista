@@ -275,8 +275,9 @@ void TestDiskUsage::vanishingFileDoesNotCrashScan()
 
     // A broken link is an entry whose target is gone: it is skipped as a
     // link, never as a file with bytes, and never crashes the scan.
-    if (QFile::link(root.filePath(QStringLiteral("missing-target")),
-                    root.filePath(QStringLiteral("broken")))) {
+    const QString broken = root.filePath(QStringLiteral("broken"));
+    if (QFile::link(root.filePath(QStringLiteral("missing-target")), broken)
+        && QFileInfo(broken).isSymLink()) {
         const DiskUsage::Result linked = DiskUsage::scan(root.path());
         QVERIFY2(linked.error.isEmpty(), qPrintable(linked.error));
         QCOMPARE(linked.symlinksSkipped, 1);

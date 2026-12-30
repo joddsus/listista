@@ -33,6 +33,7 @@
 #include "sshauth.h"
 #include "vfs_curl.h"
 #include "duplicatefinder.h"
+#include "diskusage.h"
 #include "externaltools.h"
 #include "filehash.h"
 #include "fileshred.h"
@@ -209,6 +210,7 @@ const QStringList &fileContextMenu()
         QStringLiteral("file.compress"),
         QStringLiteral("file.extractHere"), QStringLiteral("file.extract"),
         QStringLiteral("file.trash"),     QStringLiteral("file.properties"),
+        QStringLiteral("tools.diskUsage"),
     };
     return ids;
 }
@@ -4058,6 +4060,111 @@ void MainWindow::registerCommands()
                           layout->addWidget(buttons);
                           connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
                           connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+                          dialog.exec();
+                      });
+                  }});
+
+    registry.add({QStringLiteral("tools.diskUsage"), tr("Disk usage…"), tr("Tools"),
+                  [this](CommandContext &) {
+                      Panel *panel = activePanel();
+                      if (!Vfs::isLocal(panel->uri())) {
+                          QMessageBox::information(this, tr("Disk usage"),
+                                                  tr("This works in local folders."));
+                          return;
+                      }
+                      QString root = Vfs::localPathOf(panel->uri());
+                      const QStringList selected = panel->selectedUris();
+                      if (selected.size() == 1 && Vfs::isLocal(selected.first())) {
+                          const QString candidate = Vfs::localPathOf(selected.first());
+                          if (QFileInfo(candidate).isDir())
+                              root = candidate;
+                      }
+
+                      auto result = std::make_shared<DiskUsage::Result>();
+                      startTask(tr("Measuring disk usage"),
+                                [root, result](FileOps::Progress &progress, QString *error) {
+                          DiskUsage::Callbacks callbacks;
+                          callbacks.cancelled = [&progress]() {
+                              return progress.cancelled && progress.cancelled();
+                          };
+                          callbacks.current = [&progress](const QString &path) {
+                              if (progress.current)
+                                  progress.current(path);
+                              if (progress.itemDone)
+                                  progress.itemDone();
+                          };
+                          *result = DiskUsage::scan(root, true, 50, callbacks);
+                          if (result->cancelled)
+                              return QStringList();
+                          if (!result->error.isEmpty())
+                              *error = result->error;
+                          return QStringList();
+                      }, QString(), [this, root, result](const TaskOutcome &outcome) {
+                          if (outcome.cancelled || !outcome.error.isEmpty())
+                              return;
+
+                          const QString name = QDir(root).dirName().isEmpty()
+                              ? root
+                              : QDir(root).dirName();
+                          QDialog dialog(this);
+                          dialog.setWindowTitle(tr("Disk usage — %1").arg(name));
+                          dialog.resize(760, 560);
+                          auto *layout = new QVBoxLayout(&dialog);
+                          auto *summaryLabel = new QLabel(DiskUsage::summary(*result), &dialog);
+                          summaryLabel->setTextFormat(Qt::PlainText);
+                          layout->addWidget(summaryLabel);
+                          if (!result->unreadableFolders.isEmpty()) {
+                              QStringList shown = result->unreadableFolders.mid(0, 8);
+                              if (result->unreadableFolders.size() > shown.size())
+                                  shown.append(tr("… and %1 more")
+                                                   .arg(result->unreadableFolders.size()
+                                                        - shown.size()));
+                              auto *warning = new QLabel(
+                                  tr("Could not read: %1").arg(shown.join(QStringLiteral(", "))),
+                                  &dialog);
+                              warning->setTextFormat(Qt::PlainText);
+                              warning->setWordWrap(true);
+                              layout->addWidget(warning);
+                          }
+
+                          layout->addWidget(new QLabel(tr("Folders"), &dialog));
+                          auto *folders = new QTreeWidget(&dialog);
+                          folders->setColumnCount(3);
+                          folders->setHeaderLabels(
+                              {tr("Folder"), tr("Recursive size"), tr("Files")});
+                          folders->setRootIsDecorated(false);
+                          folders->setUniformRowHeights(true);
+                          folders->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+                          folders->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+                          folders->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+                          for (const DiskUsage::FolderSize &folder : result->children) {
+                              auto *row = new QTreeWidgetItem(folders);
+                              row->setText(0, folder.relativePath);
+                              row->setText(1, folder.unreadable ? tr("Unreadable")
+                                                                : humanSize(folder.bytes));
+                              row->setText(2, folder.unreadable ? QString()
+                                                                : QString::number(folder.files));
+                          }
+                          if (result->children.isEmpty())
+                              folders->setVisible(false);
+                          layout->addWidget(folders, 1);
+
+                          layout->addWidget(new QLabel(tr("Largest items"), &dialog));
+                          auto *largest = new QListWidget(&dialog);
+                          for (const DiskUsage::Item &item : result->largest) {
+                              const QString path = item.isDir
+                                  ? item.relativePath + QLatin1Char('/')
+                                  : item.relativePath;
+                              largest->addItem(QStringLiteral("%1  —  %2")
+                                                   .arg(humanSize(item.bytes), path));
+                          }
+                          layout->addWidget(largest, 2);
+
+                          auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close,
+                                                               &dialog);
+                          layout->addWidget(buttons);
+                          connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                                  &QDialog::reject);
                           dialog.exec();
                       });
                   }});

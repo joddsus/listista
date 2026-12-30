@@ -32,6 +32,7 @@
 #include <QLineEdit>
 #include <QSet>
 #include <QTimer>
+#include <QTreeWidget>
 
 #include <memory>
 
@@ -288,6 +289,7 @@ private slots:
     void rawNamedTextSaveConflictReload();
     void remoteDeleteKeepsNewEntryAndShowsPerPathReceipt();
     void remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles();
+    void diskUsageDialogShowsRecursiveFolderSizesAndLargestItems();
 
 private:
     QTemporaryDir m_config;
@@ -2120,6 +2122,75 @@ void TestWindowUi::remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles()
     }
     QVERIFY(backend->containsFile(a));
     QVERIFY(backend->containsDir(docs));
+}
+
+void TestWindowUi::diskUsageDialogShowsRecursiveFolderSizesAndLargestItems()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QDir dir(folder.path());
+    QVERIFY(dir.mkdir(QStringLiteral("sub")));
+    QVERIFY(dir.mkdir(QStringLiteral("sub/deep")));
+    const QByteArray data(1000, 'x');
+    const auto write = [&data](const QString &path, int size) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        for (int done = 0; done < size; done += data.size()) {
+            const int part = qMin(data.size(), size - done);
+            if (file.write(data.constData(), part) != part)
+                return false;
+        }
+        return true;
+    };
+    QVERIFY(write(dir.filePath(QStringLiteral("root.bin")), 1000));
+    QVERIFY(write(dir.filePath(QStringLiteral("sub/a.bin")), 3000));
+    QVERIFY(write(dir.filePath(QStringLiteral("sub/deep/b.bin")), 5000));
+
+    MainWindow window{QUrl::fromLocalFile(folder.path()).toString()};
+    QTRY_VERIFY_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount() > 0, 10000);
+
+    bool sawDialog = false;
+    bool folderRowHasSize = false;
+    bool largestShowsFolder = false;
+    QString summaryText;
+    QTimer driver;
+    driver.setInterval(20);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        if (sawDialog)
+            return;
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || qobject_cast<QMessageBox *>(dialog))
+            return;
+        auto *tree = dialog->findChild<QTreeWidget *>();
+        auto *list = dialog->findChild<QListWidget *>();
+        if (!tree || !list)
+            return; // the progress dialog has no result tables
+        sawDialog = true;
+        for (const QLabel *label : dialog->findChildren<QLabel *>()) {
+            if (label->text().startsWith(QStringLiteral("Total:")))
+                summaryText = label->text();
+        }
+        for (int row = 0; row < tree->topLevelItemCount(); ++row) {
+            QTreeWidgetItem *item = tree->topLevelItem(row);
+            if (item->text(0) == QStringLiteral("sub") && item->text(1).contains(QLatin1Char('K')))
+                folderRowHasSize = true;
+        }
+        if (list->count() > 0 && list->item(0)->text().contains(QStringLiteral("sub/")))
+            largestShowsFolder = true;
+        dialog->reject();
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("tools.diskUsage"), context));
+    QTRY_VERIFY_WITH_TIMEOUT(sawDialog, 15000);
+    driver.stop();
+    window.close();
+
+    QVERIFY2(sawDialog, "the disk usage result dialog did not open");
+    QVERIFY2(summaryText.contains(QStringLiteral("8.8 K")), qPrintable(summaryText));
+    QVERIFY2(folderRowHasSize, "the folder table did not show the recursive size of sub");
+    QVERIFY2(largestShowsFolder, "the largest-items list did not show the folder first");
 }
 
 QTEST_MAIN(TestWindowUi)

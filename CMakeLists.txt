@@ -52,6 +52,7 @@ add_executable(listista MACOSX_BUNDLE
     src/checksummanifest.cpp
     src/destinationrules.cpp
     src/duplicatefinder.cpp
+    src/diskusage.cpp
     src/externaltools.cpp
     src/filehash.cpp
     src/filelistexport.cpp

@@ -398,6 +398,15 @@ add_executable(bench_duplicates bench_duplicates.cpp ../src/duplicatefinder.cpp
 target_include_directories(bench_duplicates PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_duplicates PRIVATE Qt6::Core Qt6::Test)
 
+add_executable(test_diskusage test_diskusage.cpp ../src/diskusage.cpp ../src/filetask.cpp)
+target_include_directories(test_diskusage PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_diskusage PRIVATE Qt6::Core Qt6::Concurrent Qt6::Test)
+add_test(NAME DiskUsage COMMAND test_diskusage -o -,txt -o test_diskusage.log,txt)
+
+add_executable(bench_diskusage bench_diskusage.cpp ../src/diskusage.cpp ../src/filetask.cpp)
+target_include_directories(bench_diskusage PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(bench_diskusage PRIVATE Qt6::Core Qt6::Concurrent)
+
 # The copy that tools/crashcopy.py kills mid-job and after success. It is a
 # driver, not a test: the script decides when to send SIGKILL, so it is not
 # registered with ctest.
@@ -420,6 +429,7 @@ add_executable(test_sortcommands test_sortcommands.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -495,6 +505,7 @@ add_executable(test_windowui test_windowui.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -571,6 +582,7 @@ add_executable(test_selectioncommands test_selectioncommands.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -647,6 +659,7 @@ add_executable(test_previewpane test_previewpane.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -723,6 +736,7 @@ add_executable(test_previewwindow test_previewwindow.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -799,6 +813,7 @@ add_executable(test_navigationhistory test_navigationhistory.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -875,6 +890,7 @@ add_executable(test_statuscounts test_statuscounts.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -950,6 +966,7 @@ add_executable(test_samefolder test_samefolder.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -1025,6 +1042,7 @@ add_executable(test_selectionsummary test_selectionsummary.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -1100,6 +1118,7 @@ add_executable(test_typeselection test_typeselection.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -1175,6 +1194,7 @@ add_executable(test_golocations test_golocations.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -1250,6 +1270,7 @@ add_executable(test_archiveextract test_archiveextract.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp
@@ -1351,6 +1372,7 @@ add_executable(test_core_regressions test_core_regressions.cpp
     ${CMAKE_SOURCE_DIR}/src/archivepaths.cpp
     ${CMAKE_SOURCE_DIR}/src/atomicfile.cpp
     ${CMAKE_SOURCE_DIR}/src/duplicatefinder.cpp
+    ${CMAKE_SOURCE_DIR}/src/diskusage.cpp
     ${CMAKE_SOURCE_DIR}/src/externaltools.cpp
     ${CMAKE_SOURCE_DIR}/src/filehash.cpp
     ${CMAKE_SOURCE_DIR}/src/filelistexport.cpp

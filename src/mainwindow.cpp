@@ -799,6 +799,8 @@ void MainWindow::newTab(const QString &sourceUri)
     if (m_source && m_dest) {
         source->model()->setShowHidden(m_source->model()->showHidden());
         dest->model()->setShowHidden(m_dest->model()->showHidden());
+        source->setFolderSizesEnabled(m_source->model()->folderSizesEnabled());
+        dest->setFolderSizesEnabled(m_dest->model()->folderSizesEnabled());
         source->setSort(m_source->sortColumn(), m_source->sortOrder());
         dest->setSort(m_dest->sortColumn(), m_dest->sortOrder());
         // A new tab opens with the current view modes; a folder with its own
@@ -7568,6 +7570,9 @@ void MainWindow::restoreSession(const QString &startPath)
     const bool showHidden = settings.value(QStringLiteral("view/showHidden"), true).toBool();
     m_source->model()->setShowHidden(showHidden);
     m_dest->model()->setShowHidden(showHidden);
+    const bool folderSizes = settings.value(QStringLiteral("view/folderSizes"), true).toBool();
+    m_source->setFolderSizesEnabled(folderSizes);
+    m_dest->setFolderSizesEnabled(folderSizes);
 
     // The last sort is a display preference like the hidden-file choice: it
     // applies to the first listing instead of being forgotten each launch.
@@ -7726,6 +7731,8 @@ void MainWindow::saveSession()
     updates.insert(QStringLiteral("startup/dest"),
                    VfsUri::redactCredentials(m_dest->uri()));
     updates.insert(QStringLiteral("view/showHidden"), m_source->model()->showHidden());
+    updates.insert(QStringLiteral("view/folderSizes"),
+                   m_source->model()->folderSizesEnabled());
     // The view toggles also round-trip on a clean exit, so a path that showed
     // or hid a pane without persisting it is still remembered.
     if (m_placesBox)
@@ -7792,7 +7799,7 @@ void MainWindow::openPreferences()
 {
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Preferences"));
-    dialog.resize(720, 540);
+    dialog.resize(720, 620);
 
     auto *layout = new QVBoxLayout(&dialog);
     layout->addWidget(new QLabel(tr("Keys are global, except inside text fields. "
@@ -7820,6 +7827,23 @@ void MainWindow::openPreferences()
     commanderHelp->setWordWrap(true);
     commanderHelp->setContentsMargins(22, 0, 0, 0);
     layout->addWidget(commanderHelp);
+
+    // Recursive folder sizes cost a background walk of every folder. They are
+    // on by default and can be turned off, or capped by the worker limits, so a
+    // very large folder stays quick to browse.
+    auto *folderSizes = new QCheckBox(
+        tr("Show recursive folder sizes in the Size column"), &dialog);
+    folderSizes->setObjectName(QStringLiteral("folderSizes"));
+    folderSizes->setChecked(initial.value(QStringLiteral("view/folderSizes"), true).toBool());
+    layout->addWidget(folderSizes);
+    auto *folderSizesHelp = new QLabel(
+        tr("Counts the bytes inside each folder in the background. Very large "
+           "trees stop at a fixed work limit, so browsing stays fast."),
+        &dialog);
+    folderSizesHelp->setObjectName(QStringLiteral("folderSizesHelp"));
+    folderSizesHelp->setWordWrap(true);
+    folderSizesHelp->setContentsMargins(22, 0, 0, 0);
+    layout->addWidget(folderSizesHelp);
 
     auto *table = new QTableWidget(&dialog);
     table->setColumnCount(3);
@@ -7878,6 +7902,10 @@ void MainWindow::openPreferences()
     const bool commanderWasOn = initial.value(QStringLiteral("keys/commander"), false).toBool();
     if (commander->isChecked() != commanderWasOn)
         updates.insert(QStringLiteral("keys/commander"), commander->isChecked());
+    const bool folderSizesWasOn =
+        initial.value(QStringLiteral("view/folderSizes"), true).toBool();
+    if (folderSizes->isChecked() != folderSizesWasOn)
+        updates.insert(QStringLiteral("view/folderSizes"), folderSizes->isChecked());
     for (int row = 0; row < editors.size(); ++row) {
         const QString id = registry.all().value(row).id;
         const QString updated = editors.value(row)->keySequence().toString(QKeySequence::PortableText);
@@ -7891,9 +7919,17 @@ void MainWindow::openPreferences()
         QString error;
         if (!SettingsSafety::updateSettings(settings.fileName(), updates, &error)) {
             QMessageBox::warning(this, tr("Preferences"),
-                                 tr("The keys were not saved. %1").arg(error));
+                                 tr("The settings were not saved. %1").arg(error));
             return;
         }
+    }
+
+    // Apply the folder-size choice to every open panel at once.
+    for (const Tab &tab : m_tabs) {
+        if (tab.source)
+            tab.source->setFolderSizesEnabled(folderSizes->isChecked());
+        if (tab.dest)
+            tab.dest->setFolderSizesEnabled(folderSizes->isChecked());
     }
 
     loadBindings();
@@ -7901,7 +7937,7 @@ void MainWindow::openPreferences()
     // rebuild both so a new key shows up at once instead of after a restart.
     buildMenus();
     buildButtonBank();
-    statusBar()->showMessage(tr("Keys updated."), 3000);
+    statusBar()->showMessage(tr("Preferences updated."), 3000);
 }
 
 void MainWindow::loadBindings()

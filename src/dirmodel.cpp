@@ -104,6 +104,16 @@ void DirModel::setShowHidden(bool show)
     startScan();
 }
 
+void DirModel::setFolderSizesEnabled(bool enabled)
+{
+    if (m_folderSizes == enabled)
+        return;
+    m_folderSizes = enabled;
+    // A rescan gives fresh entries, so turning the setting off drops the sizes
+    // already shown and turning it on measures them.
+    startScan();
+}
+
 void DirModel::setFilter(const QString &filter)
 {
     if (m_filter == filter)
@@ -174,7 +184,7 @@ void DirModel::startScan()
     }
     QMetaObject::invokeMethod(m_worker, "scan", Qt::QueuedConnection, Q_ARG(QString, m_uri),
                               Q_ARG(quint64, token), Q_ARG(bool, m_showHidden),
-                              Q_ARG(bool, m_flat));
+                              Q_ARG(bool, m_flat), Q_ARG(bool, m_folderSizes));
 }
 
 void DirModel::applyProvisional(const QString &uri, quint64 token, const QVector<Entry> &entries)

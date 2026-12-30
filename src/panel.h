@@ -94,6 +94,8 @@ public:
     void setSort(int column, Qt::SortOrder order);
     void setSortColumn(int column);
     void setShowHidden(bool show);
+    // Automatic recursive folder sizes, for this panel and every Miller column.
+    void setFolderSizesEnabled(bool enabled);
     // The same filter the Ctrl+F bar applies, kept on the flat model and every
     // open Miller column so both views summarize the same visible rows.
     void setFilter(const QString &filter);

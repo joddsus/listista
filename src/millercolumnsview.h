@@ -32,6 +32,7 @@ public:
     // choices must be handed to the existing columns and remembered for later
     // ones.
     void setShowHidden(bool show);
+    void setFolderSizesEnabled(bool enabled);
     void setFilter(const QString &filter);
 
     // The selection in the deepest column that has one. Commands must act on
@@ -115,6 +116,7 @@ private:
     int m_sortColumn = 0;
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
     bool m_showHidden = false;
+    bool m_folderSizes = true;
     QString m_filter;
     // A column clears its model as soon as it is built, which is not a finished
     // listing. Emitting visibleListingLoaded for that empty state would let a

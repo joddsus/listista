@@ -57,6 +57,12 @@ struct Result
     // True when the cancellation callback stopped the scan. Partial totals
     // must not be shown as if they were complete.
     bool cancelled = false;
+    // True when the callback's maxEntries limit stopped the scan. Like a
+    // cancelled scan, the totals are partial and must not be shown as final.
+    bool truncated = false;
+    // Directory entries the walk looked at, so a caller sharing one budget
+    // across several scans knows how much it spent.
+    int entriesVisited = 0;
     // Set when the root itself is missing or cannot be read.
     QString error;
 };
@@ -67,13 +73,18 @@ struct Callbacks
     std::function<bool()> cancelled;
     // Called with the current folder or entry, for a progress line.
     std::function<void(const QString &)> current;
+    // Stop after this many directory entries when positive; 0 means no limit.
+    // A capped scan sets Result::truncated and its totals are partial.
+    int maxEntries = 0;
 };
 
 // Scans `root` recursively and returns the total bytes, per-folder recursive
 // sizes and the largest items. Hidden entries are included by default so the
 // total is the real folder size. Symbolic links are skipped rather than
 // followed, which also makes a link cycle harmless. An unreadable subfolder is
-// reported and the rest of the tree is still measured.
+// reported and the rest of the tree is still measured. With
+// Callbacks::maxEntries the walk stops at that many entries and marks the
+// result truncated.
 Result scan(const QString &root, bool includeHidden = true, int largestCount = 50,
             const Callbacks &callbacks = Callbacks());
 

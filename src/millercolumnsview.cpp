@@ -358,6 +358,7 @@ void MillerColumnsView::addColumn(const QString &uri)
     m_buildingColumn = true;
     column.model->setSort(m_sortColumn, m_sortOrder);
     column.model->setShowHidden(m_showHidden);
+    column.model->setFolderSizesEnabled(m_folderSizes);
     column.model->setFilter(m_filter);
     column.model->setUri(uri);
     m_buildingColumn = false;
@@ -369,6 +370,15 @@ void MillerColumnsView::setShowHidden(bool show)
     for (const Column &column : m_columns) {
         if (column.model)
             column.model->setShowHidden(show);
+    }
+}
+
+void MillerColumnsView::setFolderSizesEnabled(bool enabled)
+{
+    m_folderSizes = enabled;
+    for (const Column &column : m_columns) {
+        if (column.model)
+            column.model->setFolderSizesEnabled(enabled);
     }
 }
 

@@ -435,6 +435,13 @@ void Panel::setShowHidden(bool show)
         m_miller->setShowHidden(show);
 }
 
+void Panel::setFolderSizesEnabled(bool enabled)
+{
+    m_model->setFolderSizesEnabled(enabled);
+    if (m_miller)
+        m_miller->setFolderSizesEnabled(enabled);
+}
+
 void Panel::setFilter(const QString &filter)
 {
     m_model->setFilter(filter);

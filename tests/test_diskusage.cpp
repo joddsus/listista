@@ -77,6 +77,7 @@ private slots:
     void cancellationStopsTheWalk();
     void runsOffTheCallingThreadAndKeepsTheEventLoopAlive();
     void fileTaskCancelStopsTheScan();
+    void entryBudgetStopsTheWalkAndMarksTruncation();
 };
 
 void TestDiskUsage::recursiveSizesAndLargestItems()
@@ -403,6 +404,33 @@ void TestDiskUsage::fileTaskCancelStopsTheScan()
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 30000);
     const TaskOutcome outcome = finished.first().first().value<TaskOutcome>();
     QVERIFY(outcome.cancelled);
+}
+
+void TestDiskUsage::entryBudgetStopsTheWalkAndMarksTruncation()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QDir dir(root.path());
+    QVERIFY(dir.mkdir(QStringLiteral("sub")));
+    for (int i = 0; i < 20; ++i)
+        QVERIFY(writeFile(dir.filePath(QStringLiteral("f%1.bin").arg(i)), 10));
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("sub/a.bin")), 100));
+
+    DiskUsage::Callbacks callbacks;
+    callbacks.maxEntries = 5;
+    const DiskUsage::Result cut = DiskUsage::scan(root.path(), true, 20, callbacks);
+    QVERIFY(cut.truncated);
+    QVERIFY(!cut.cancelled);
+    QVERIFY2(cut.error.isEmpty(), qPrintable(cut.error));
+    QCOMPARE(cut.entriesVisited, 5);
+    QVERIFY(DiskUsage::summary(cut).contains(QStringLiteral("Stopped at the size limit")));
+
+    // Without the budget the same tree is walked whole and is not truncated.
+    const DiskUsage::Result full = DiskUsage::scan(root.path(), true, 20);
+    QVERIFY(!full.truncated);
+    QCOMPARE(full.files, 21);
+    QCOMPARE(full.entriesVisited, 22); // 21 files and the sub folder
+    QVERIFY(!DiskUsage::summary(full).contains(QStringLiteral("Stopped at the size limit")));
 }
 
 QTEST_GUILESS_MAIN(TestDiskUsage)

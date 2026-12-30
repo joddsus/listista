@@ -290,6 +290,7 @@ private slots:
     void remoteDeleteKeepsNewEntryAndShowsPerPathReceipt();
     void remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles();
     void diskUsageDialogShowsRecursiveFolderSizesAndLargestItems();
+    void preferencesDialogTurnsFolderSizesOffAndOn();
 
 private:
     QTemporaryDir m_config;
@@ -2191,6 +2192,97 @@ void TestWindowUi::diskUsageDialogShowsRecursiveFolderSizesAndLargestItems()
     QVERIFY2(summaryText.contains(QStringLiteral("8.8 K")), qPrintable(summaryText));
     QVERIFY2(folderRowHasSize, "the folder table did not show the recursive size of sub");
     QVERIFY2(largestShowsFolder, "the largest-items list did not show the folder first");
+}
+
+void TestWindowUi::preferencesDialogTurnsFolderSizesOffAndOn()
+{
+    MainWindow window{m_sourceUri};
+    window.resize(900, 600);
+    window.show();
+    QTRY_COMPARE_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount(), 1, 10000);
+    QVERIFY(window.sourcePanel()->model()->folderSizesEnabled());
+    QVERIFY(window.destPanel()->model()->folderSizesEnabled());
+
+    bool sawDialog = false;
+    bool sawCheckbox = false;
+    bool checkedByDefault = false;
+    bool pressedOk = false;
+    QTimer::singleShot(300, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        sawDialog = true;
+        auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("folderSizes"));
+        if (box) {
+            sawCheckbox = true;
+            checkedByDefault = box->isChecked();
+            QTest::mouseClick(box, Qt::LeftButton, Qt::NoModifier,
+                              QPoint(box->height() / 2, box->height() / 2));
+        }
+        if (auto *buttons = dialog->findChild<QDialogButtonBox *>()) {
+            if (QAbstractButton *ok = buttons->button(QDialogButtonBox::Ok)) {
+                pressedOk = true;
+                QTest::mouseClick(ok, Qt::LeftButton, Qt::NoModifier, ok->rect().center());
+            }
+        }
+    });
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("app.preferences"), context));
+    QVERIFY2(sawDialog, "the Preferences dialog never opened");
+    QVERIFY2(sawCheckbox, "the folder sizes checkbox is missing");
+    QVERIFY2(checkedByDefault, "folder sizes were not on by default");
+    QVERIFY2(pressedOk, "the Preferences dialog had no OK button");
+    {
+        const QSettings saved;
+        QVERIFY2(saved.contains(QStringLiteral("view/folderSizes")),
+                 "the checkbox did not persist view/folderSizes");
+        QCOMPARE(saved.value(QStringLiteral("view/folderSizes")).toBool(), false);
+    }
+
+    // The choice applies to the open window at once, and a new tab inherits it.
+    QTRY_VERIFY_WITH_TIMEOUT(!window.sourcePanel()->model()->folderSizesEnabled(), 10000);
+    QVERIFY(!window.destPanel()->model()->folderSizesEnabled());
+    CommandContext tabContext;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("tab.new"), tabContext));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.activePanel()->model()->folderSizesEnabled(), 10000);
+    QVERIFY(!window.sourcePanel()->model()->folderSizesEnabled());
+    window.close();
+
+    // A fresh launch reads the saved setting and shows the box unchecked.
+    MainWindow relaunch{QString()};
+    relaunch.resize(900, 600);
+    relaunch.show();
+    QTRY_COMPARE_WITH_TIMEOUT(relaunch.sourcePanel()->model()->rowCount(), 1, 10000);
+    QVERIFY(!relaunch.sourcePanel()->model()->folderSizesEnabled());
+    bool relaunchUnchecked = false;
+    bool relaunchPressedOk = false;
+    QTimer::singleShot(300, [&]() {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *box = dialog->findChild<QCheckBox *>(QStringLiteral("folderSizes"));
+        if (box) {
+            relaunchUnchecked = !box->isChecked();
+            QTest::mouseClick(box, Qt::LeftButton, Qt::NoModifier,
+                              QPoint(box->height() / 2, box->height() / 2));
+        }
+        if (auto *buttons = dialog->findChild<QDialogButtonBox *>()) {
+            if (QAbstractButton *ok = buttons->button(QDialogButtonBox::Ok)) {
+                relaunchPressedOk = true;
+                QTest::mouseClick(ok, Qt::LeftButton, Qt::NoModifier, ok->rect().center());
+            }
+        }
+    });
+    CommandContext relaunchContext;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("app.preferences"), relaunchContext));
+    QVERIFY2(relaunchUnchecked, "the saved folder sizes choice was not shown as off");
+    QVERIFY2(relaunchPressedOk, "the second Preferences dialog had no OK button");
+    {
+        const QSettings saved;
+        QCOMPARE(saved.value(QStringLiteral("view/folderSizes")).toBool(), true);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(relaunch.sourcePanel()->model()->folderSizesEnabled(), 10000);
+    relaunch.close();
 }
 
 QTEST_MAIN(TestWindowUi)

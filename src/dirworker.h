@@ -33,8 +33,16 @@ public:
     // Safe to call from another thread: it touches only one atomic value.
     void setCurrentToken(quint64 token);
 
+    // Work limits for the automatic folder-size pass of one listing, so a very
+    // large tree stays fast. Folders past the folder limit and entries past the
+    // entry budget keep no size; the listing itself is never affected.
+    static constexpr int kDefaultMaxFolders = 1000;
+    static constexpr int kDefaultMaxEntries = 200000;
+    void setFolderSizeLimits(int maxFolders, int maxEntries);
+
 public slots:
-    void scan(const QString &uri, quint64 token, bool showHidden, bool flat);
+    void scan(const QString &uri, quint64 token, bool showHidden, bool flat,
+              bool measureSizes);
 
 signals:
     // The names of a large local folder, sent before the full listing: a stat of
@@ -51,8 +59,11 @@ signals:
 
 private:
     // Measures each real folder row with the disk usage scanner. Runs on this
-    // worker thread after the listing is sent, and stops when the token changes.
+    // worker thread after the listing is sent, and stops when the token changes
+    // or a work limit is reached.
     void measureFolderSizes(const QString &uri, quint64 token, const QVector<Entry> &entries);
 
     QAtomicInteger<quint64> m_currentToken{0};
+    int m_maxFolders = kDefaultMaxFolders;
+    int m_maxEntries = kDefaultMaxEntries;
 };

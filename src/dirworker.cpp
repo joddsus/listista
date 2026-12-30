@@ -15,7 +15,14 @@ void DirWorker::setCurrentToken(quint64 token)
     m_currentToken.storeRelaxed(token);
 }
 
-void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool flat)
+void DirWorker::setFolderSizeLimits(int maxFolders, int maxEntries)
+{
+    m_maxFolders = qMax(0, maxFolders);
+    m_maxEntries = qMax(0, maxEntries);
+}
+
+void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool flat,
+                     bool measureSizes)
 {
     QVector<Entry> entries;
     QString error;
@@ -74,7 +81,8 @@ void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool fl
                 return;
             }
             emit scanned(uri, token, entries);
-            measureFolderSizes(uri, token, entries);
+            if (measureSizes)
+                measureFolderSizes(uri, token, entries);
             return;
         }
     }
@@ -102,7 +110,7 @@ void DirWorker::measureFolderSizes(const QString &uri, quint64 token,
             continue;
         folders.append(entry.name);
     }
-    if (folders.isEmpty())
+    if (folders.isEmpty() || m_maxFolders <= 0 || m_maxEntries <= 0)
         return;
 
     const auto cancelled = [this, token]() {
@@ -111,14 +119,23 @@ void DirWorker::measureFolderSizes(const QString &uri, quint64 token,
     const QDir root(Vfs::localPathOf(uri));
     QVector<FolderSizeUpdate> batch;
     batch.reserve(16);
+    int measured = 0;
+    int remainingEntries = m_maxEntries;
     for (const QString &name : folders) {
-        if (cancelled())
-            return;
+        // The listing stays complete; only the size pass stops at the limit.
+        // The rows not measured keep their empty size cell.
+        if (cancelled() || measured >= m_maxFolders || remainingEntries <= 0)
+            break;
         DiskUsage::Callbacks callbacks;
         callbacks.cancelled = cancelled;
+        callbacks.maxEntries = remainingEntries;
         const DiskUsage::Result result = DiskUsage::scan(root.filePath(name), true, 0, callbacks);
         if (cancelled())
             return;
+        remainingEntries -= result.entriesVisited;
+        ++measured;
+        if (result.truncated)
+            break; // partial totals are not shown as a folder size
         FolderSizeUpdate update;
         update.name = name;
         update.bytes = result.totalBytes;

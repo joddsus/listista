@@ -50,6 +50,11 @@ public:
     bool showHidden() const { return m_showHidden; }
     void setShowHidden(bool show);
 
+    // Automatic recursive folder sizes in the Size column. Off means the
+    // worker does no size pass at all; folder rows show no size.
+    bool folderSizesEnabled() const { return m_folderSizes; }
+    void setFolderSizesEnabled(bool enabled);
+
     QString filter() const { return m_filter; }
     void setFilter(const QString &filter);
 
@@ -157,6 +162,7 @@ private:
     QString m_filter;
     quint64 m_token = 0;
     bool m_showHidden = true;
+    bool m_folderSizes = true;
     bool m_flat = false;
     bool m_provisional = false;
     int m_sortColumn = NameColumn;

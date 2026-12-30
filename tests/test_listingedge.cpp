@@ -1384,13 +1384,13 @@ void TestListingEdge::staleScanTokenStopsBeforeListing()
     QSignalSpy provisional(&worker, &DirWorker::provisional);
 
     worker.setCurrentToken(2);
-    worker.scan(localUri(folder.path()), 1, true, false);
+    worker.scan(localUri(folder.path()), 1, true, false, true);
     QCOMPARE(scanned.count(), 0);
     QCOMPARE(failed.count(), 0);
     QCOMPARE(provisional.count(), 0);
 
     worker.setCurrentToken(3);
-    worker.scan(localUri(folder.path()), 3, true, false);
+    worker.scan(localUri(folder.path()), 3, true, false, true);
     QCOMPARE(scanned.count(), 1);
     QCOMPARE(scanned.first().at(1).toULongLong(), quint64(3));
     QCOMPARE(failed.count(), 0);

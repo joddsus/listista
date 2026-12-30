@@ -25,14 +25,24 @@ struct Context
     int largestCount = 50;
     DiskUsage::Callbacks callbacks;
     DiskUsage::Result result;
+    int visited = 0;
 
     bool stopped()
     {
+        if (result.cancelled || result.truncated)
+            return true;
         if (callbacks.cancelled && callbacks.cancelled()) {
             result.cancelled = true;
             return true;
         }
         return false;
+    }
+
+    // True when the entry budget is spent. The caller records the stop and
+    // treats the totals as partial.
+    bool atBudgetLimit() const
+    {
+        return callbacks.maxEntries > 0 && visited >= callbacks.maxEntries;
     }
 
     void current(const QString &path)
@@ -70,6 +80,10 @@ bool scanFolder(const QString &dirDisplay, const QByteArray &dirRaw, const QStri
 {
     if (ctx.stopped())
         return false;
+    if (ctx.atBudgetLimit()) {
+        ctx.result.truncated = true;
+        return false;
+    }
 
     ctx.current(relPath.isEmpty() ? dirDisplay : relPath);
 
@@ -89,6 +103,11 @@ bool scanFolder(const QString &dirDisplay, const QByteArray &dirRaw, const QStri
     for (const RawWalk::Item &item : items) {
         if (ctx.stopped())
             return false;
+        if (ctx.atBudgetLimit()) {
+            ctx.result.truncated = true;
+            return false;
+        }
+        ++ctx.visited;
 
         const QString rel = relPath.isEmpty() ? item.name : relPath + QLatin1Char('/') + item.name;
         ctx.current(rel);
@@ -194,11 +213,13 @@ Result scan(const QString &root, bool includeHidden, int largestCount,
 
     Totals totals;
     if (!scanFolder(root, QFile::encodeName(root), QString(), true, ctx, &totals)) {
-        if (!ctx.result.cancelled && ctx.result.error.isEmpty())
+        ctx.result.entriesVisited = ctx.visited;
+        if (!ctx.result.cancelled && !ctx.result.truncated && ctx.result.error.isEmpty())
             ctx.result.error = QObject::tr("%1 cannot be read").arg(root);
         return ctx.result;
     }
 
+    ctx.result.entriesVisited = ctx.visited;
     ctx.result.totalBytes = totals.bytes;
     ctx.result.files = totals.files;
     ctx.result.folders = totals.folders;
@@ -232,6 +253,8 @@ QString summary(const Result &result)
                          .arg(folderCount(int(result.unreadableFolders.size()))));
     if (result.cancelled)
         parts.append(QObject::tr("Cancelled"));
+    if (result.truncated)
+        parts.append(QObject::tr("Stopped at the size limit"));
     return parts.join(QStringLiteral(" · "));
 }
 

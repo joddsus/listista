@@ -71,6 +71,8 @@ private slots:
     void navigationCancelsAndDiscardsTheOldSizeScan();
     void folderSizeScanKeepsTheEventLoopResponsive();
     void workerStopsMeasuringWhenTheTokenChanges();
+    void folderSizesSettingOffSkipsMeasurementAndClearsSizes();
+    void workerCapsTheFolderSizeWork();
 };
 
 void TestFolderSizes::initTestCase()
@@ -317,7 +319,7 @@ void TestFolderSizes::workerStopsMeasuringWhenTheTokenChanges()
     worker->setCurrentToken(1);
     thread.start();
     QMetaObject::invokeMethod(
-        worker, [worker, uri]() { worker->scan(uri, 1, true, false); }, Qt::QueuedConnection);
+        worker, [worker, uri]() { worker->scan(uri, 1, true, false, true); }, Qt::QueuedConnection);
     loop.exec();
     if (scanned != 1) {
         thread.quit();
@@ -337,6 +339,160 @@ void TestFolderSizes::workerStopsMeasuringWhenTheTokenChanges()
 
     QVERIFY2(!doneSeen, "the cancelled size scan still finished and sent a final batch");
     Q_UNUSED(batches)
+}
+
+void TestFolderSizes::folderSizesSettingOffSkipsMeasurementAndClearsSizes()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QDir dir(root.path());
+    QVERIFY(dir.mkdir(QStringLiteral("sub")));
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("sub/a.bin")), 4096));
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("plain.txt")), 10));
+
+    DirModel model;
+    QVERIFY(model.folderSizesEnabled()); // on by default
+    model.setUri(localUri(root.path()));
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 2, 10000);
+    const int subRow = rowOf(model, QStringLiteral("sub"));
+    QVERIFY(subRow >= 0);
+    QTRY_COMPARE_WITH_TIMEOUT(
+        model.index(subRow, 0).data(DirModel::SizeBytesRole).toLongLong(), qint64(4096), 15000);
+
+    // Turning the setting off reloads the folder with no size pass: the old
+    // recursive size is gone and an Entry has no folder size.
+    model.setFolderSizesEnabled(false);
+    QVERIFY(!model.folderSizesEnabled());
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 2, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        model.index(rowOf(model, QStringLiteral("sub")), 0)
+            .data(DirModel::SizeTextRole).toString().isEmpty(),
+        10000);
+    const int offSubRow = rowOf(model, QStringLiteral("sub"));
+    QVERIFY(!model.entry(offSubRow).hasFolderSize);
+    QCOMPARE(model.entry(offSubRow).folderSize, qint64(0));
+
+    // The listing itself is unchanged: files keep their own size.
+    QCOMPARE(model.index(rowOf(model, QStringLiteral("plain.txt")), 0)
+                 .data(DirModel::SizeBytesRole).toLongLong(), qint64(10));
+
+    // Turning it back on measures the folder again.
+    model.setFolderSizesEnabled(true);
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 2, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(
+        model.index(rowOf(model, QStringLiteral("sub")), 0)
+            .data(DirModel::SizeBytesRole).toLongLong(), qint64(4096), 15000);
+}
+
+void TestFolderSizes::workerCapsTheFolderSizeWork()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QDir dir(root.path());
+    // Five folders; the first holds many files, the others hold one small file.
+    for (int f = 0; f < 5; ++f) {
+        const QString sub = QStringLiteral("dir-%1").arg(f);
+        QVERIFY(dir.mkdir(sub));
+        const int files = f == 0 ? 40 : 1;
+        for (int i = 0; i < files; ++i)
+            QVERIFY(writeFile(dir.filePath(sub + QStringLiteral("/file-%1.bin").arg(i)), 16));
+    }
+
+    const auto measure = [&](int maxFolders, int maxEntries) {
+        QThread thread;
+        auto *worker = new DirWorker;
+        worker->moveToThread(&thread);
+        worker->setFolderSizeLimits(maxFolders, maxEntries);
+        connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
+        QObject receiver;
+        QVector<FolderSizeUpdate> updates;
+        bool doneSeen = false;
+        QEventLoop loop;
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        connect(worker, &DirWorker::scanned, &receiver,
+                [&](const QString &, quint64, const QVector<Entry> &) {
+                    // The listing arrives whole even when the size pass is capped.
+                });
+        connect(worker, &DirWorker::folderSizes, &receiver,
+                [&](const QString &, quint64, const QVector<FolderSizeUpdate> &batch, bool done) {
+                    updates.append(batch);
+                    if (done) {
+                        doneSeen = true;
+                        loop.quit();
+                    }
+                });
+        const QString uri = localUri(root.path());
+        worker->setCurrentToken(1);
+        thread.start();
+        QMetaObject::invokeMethod(
+            worker, [worker, uri]() { worker->scan(uri, 1, true, false, true); },
+            Qt::QueuedConnection);
+        loop.exec();
+        worker->setCurrentToken(2);
+        thread.quit();
+        thread.wait();
+        QCoreApplication::processEvents();
+        return qMakePair(updates, doneSeen);
+    };
+
+    // Folder limit: only the first three folders are measured, the last two
+    // stay empty, and the pass still reports that it is done.
+    {
+        const auto result = measure(3, 100000);
+        const QVector<FolderSizeUpdate> &updates = result.first;
+        QVERIFY(result.second);
+        QCOMPARE(updates.size(), 3);
+        for (const FolderSizeUpdate &update : updates)
+            QVERIFY(update.hasSize);
+    }
+
+    // Entry budget: one folder holds more entries than the budget. Its partial
+    // total is not shown and the pass ends at once.
+    QTemporaryDir big;
+    QVERIFY(big.isValid());
+    QDir bigDir(big.path());
+    QVERIFY(bigDir.mkdir(QStringLiteral("huge")));
+    for (int i = 0; i < 40; ++i)
+        QVERIFY(writeFile(bigDir.filePath(QStringLiteral("huge/file-%1.bin").arg(i)), 16));
+
+    const auto measureRoot = [&](const QString &rootPath, int maxFolders, int maxEntries) {
+        QThread thread;
+        auto *worker = new DirWorker;
+        worker->moveToThread(&thread);
+        worker->setFolderSizeLimits(maxFolders, maxEntries);
+        connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
+        QObject receiver;
+        QVector<FolderSizeUpdate> updates;
+        bool doneSeen = false;
+        QEventLoop loop;
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        connect(worker, &DirWorker::folderSizes, &receiver,
+                [&](const QString &, quint64, const QVector<FolderSizeUpdate> &batch, bool done) {
+                    updates.append(batch);
+                    if (done) {
+                        doneSeen = true;
+                        loop.quit();
+                    }
+                });
+        const QString uri = localUri(rootPath);
+        worker->setCurrentToken(1);
+        thread.start();
+        QMetaObject::invokeMethod(
+            worker, [worker, uri]() { worker->scan(uri, 1, true, false, true); },
+            Qt::QueuedConnection);
+        loop.exec();
+        worker->setCurrentToken(2);
+        thread.quit();
+        thread.wait();
+        QCoreApplication::processEvents();
+        return qMakePair(updates, doneSeen);
+    };
+
+    {
+        const auto result = measureRoot(big.path(), 100, 10);
+        QVERIFY(result.second);
+        QVERIFY2(result.first.isEmpty(), "a truncated folder got a size");
+    }
 }
 
 QTEST_GUILESS_MAIN(TestFolderSizes)

@@ -95,13 +95,19 @@ void TestFolderSizes::recursiveFolderSizesAppearInTheSizeColumn()
     QVERIFY(writeFile(dir.filePath(QStringLiteral("sub/deep/c.bin")), 5000));
     QVERIFY(writeFile(dir.filePath(QStringLiteral("other/d.bin")), 2000));
 
+    // Windows may create a shortcut file instead of a symbolic link, and the
+    // file is still a row. Count what the folder really holds on this system.
     const QString link = dir.filePath(QStringLiteral("linkdir"));
-    const bool hasLink = QFile::link(dir.filePath(QStringLiteral("sub")), link)
-        && QFileInfo(link).isSymLink();
+    const bool linkCreated = QFile::link(dir.filePath(QStringLiteral("sub")), link);
+    const int expectedRows = QDir(root.path())
+                                 .entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                            | QDir::Hidden | QDir::System)
+                                 .size();
+    const bool hasLink = linkCreated && QFileInfo(link).isSymLink();
 
     DirModel model;
     model.setUri(localUri(root.path()));
-    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), hasLink ? 5 : 4, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), expectedRows, 10000);
 
     const int subRow = rowOf(model, QStringLiteral("sub"));
     const int otherRow = rowOf(model, QStringLiteral("other"));

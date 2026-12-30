@@ -1,11 +1,23 @@
 #pragma once
 
 #include <QAtomicInt>
+#include <QMetaType>
 #include <QObject>
 #include <QString>
 #include <QVector>
 
 #include "entry.h"
+
+// One folder's recursive size, sent to the model after the listing.
+struct FolderSizeUpdate
+{
+    QString name;
+    qint64 bytes = 0;
+    // False when the folder could not be read; the row shows no size then.
+    bool hasSize = false;
+};
+
+Q_DECLARE_METATYPE(FolderSizeUpdate)
 
 // Scans a location off the UI thread. One scan at a time; a stale result is
 // discarded by the token, so a slow archive or a slow FTP site never blocks the
@@ -32,7 +44,15 @@ signals:
     void provisional(const QString &uri, quint64 token, const QVector<Entry> &entries);
     void scanned(const QString &uri, quint64 token, const QVector<Entry> &entries);
     void failed(const QString &uri, quint64 token, const QString &error);
+    // Recursive sizes of the folder rows, sent in batches after `scanned`.
+    // `done` is true on the last batch. A stale token discards the update.
+    void folderSizes(const QString &uri, quint64 token,
+                     const QVector<FolderSizeUpdate> &sizes, bool done);
 
 private:
+    // Measures each real folder row with the disk usage scanner. Runs on this
+    // worker thread after the listing is sent, and stops when the token changes.
+    void measureFolderSizes(const QString &uri, quint64 token, const QVector<Entry> &entries);
+
     QAtomicInteger<quint64> m_currentToken{0};
 };

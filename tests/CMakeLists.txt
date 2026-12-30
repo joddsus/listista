@@ -336,7 +336,7 @@ add_executable(test_sorting test_sorting.cpp ../src/panel.cpp ../src/dirmodel.cp
     ../src/millercolumns.cpp ../src/thumbnails.cpp ../src/vfs.cpp ../src/vfs_local.cpp
     ../src/clipboardtofile.cpp ../src/folderwatcher.cpp ../src/folderviews.cpp
     ../src/recentfolders.cpp ../src/command.cpp ../src/selectionstate.cpp
-    ../src/sortstate.cpp ../src/atomicfile.cpp)
+    ../src/sortstate.cpp ../src/atomicfile.cpp ../src/diskusage.cpp)
 target_include_directories(test_sorting PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_sorting PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)
 add_test(NAME Sorting COMMAND test_sorting -o -,txt -o test_sorting.log,txt)
@@ -352,10 +352,23 @@ add_executable(test_listingedge test_listingedge.cpp ../src/dirmodel.cpp
     ../src/sortstate.cpp ../src/atomicfile.cpp ../src/folderwatcher.cpp
     ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
     ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
-    ../src/treesnapshot.cpp)
+    ../src/treesnapshot.cpp ../src/diskusage.cpp)
 target_include_directories(test_listingedge PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_listingedge PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 add_test(NAME ListingEdge COMMAND test_listingedge -o -,txt -o test_listingedge.log,txt)
+
+# Recursive folder sizes in the main listing: the Size column, the size sort,
+# cancellation on navigation and on a worker token change.
+add_executable(test_foldersizes test_foldersizes.cpp ../src/dirmodel.cpp
+    ../src/dirworker.cpp ../src/diskusage.cpp ../src/flatscan.cpp ../src/thumbnails.cpp
+    ../src/vfs.cpp ../src/vfs_local.cpp ../src/clipboardtofile.cpp ../src/folderviews.cpp
+    ../src/sortstate.cpp ../src/atomicfile.cpp ../src/folderwatcher.cpp
+    ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
+    ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
+    ../src/treesnapshot.cpp)
+target_include_directories(test_foldersizes PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_foldersizes PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+add_test(NAME FolderSizes COMMAND test_foldersizes -o -,txt -o test_foldersizes.log,txt)
 
 # The listing benchmark. It is deliberately not a ctest test: it is a
 # measurement, and each CI job runs the binary so the numbers for that platform
@@ -366,7 +379,7 @@ add_executable(bench_listing bench_listing.cpp ../src/dirmodel.cpp
     ../src/sortstate.cpp ../src/atomicfile.cpp ../src/folderwatcher.cpp
     ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
     ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
-    ../src/treesnapshot.cpp)
+    ../src/treesnapshot.cpp ../src/diskusage.cpp)
 target_include_directories(bench_listing PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_listing PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 
@@ -379,7 +392,7 @@ add_executable(bench_paths bench_paths.cpp ../src/dirmodel.cpp
     ../src/sortstate.cpp ../src/atomicfile.cpp ../src/folderwatcher.cpp
     ../src/fileops.cpp ../src/filehash.cpp ../src/moverecheck.cpp
     ../src/pathsafety.cpp ../src/destinationrules.cpp ../src/transferplan.cpp
-    ../src/treesnapshot.cpp)
+    ../src/treesnapshot.cpp ../src/diskusage.cpp)
 target_include_directories(bench_paths PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(bench_paths PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 
@@ -1449,7 +1462,7 @@ add_executable(test_modelfailure test_modelfailure.cpp
     ../src/dirmodel.cpp ../src/dirworker.cpp ../src/vfs.cpp ../src/vfs_local.cpp
     ../src/vfs_archive.cpp ../src/archivepaths.cpp ../src/atomicfile.cpp
     ../src/flatscan.cpp ../src/thumbnails.cpp ../src/sortstate.cpp
-    ../src/clipboardtofile.cpp)
+    ../src/clipboardtofile.cpp ../src/diskusage.cpp)
 target_include_directories(test_modelfailure PRIVATE ${CMAKE_SOURCE_DIR}/src
     "${ARCHIVE_INCLUDE_DIR}")
 target_link_libraries(test_modelfailure PRIVATE Qt6::Core Qt6::Gui Qt6::Concurrent

@@ -20,6 +20,11 @@ struct Entry
     // told apart from "this server did not report one" before a move deletes
     // the source.
     bool hasSize = false;
+    // Recursive byte total for a folder, filled in after a background scan.
+    // It is kept apart from `size` because that field is the backend's own
+    // size and is used to check a move before the source is deleted.
+    qint64 folderSize = 0;
+    bool hasFolderSize = false;
     // SHA-256 of the member, when the backend can list it cheaply. Empty means
     // the copy has to be read back to be verified.
     QString digest;

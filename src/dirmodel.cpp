@@ -29,12 +29,14 @@ DirModel::DirModel(QObject *parent)
     : QAbstractListModel(parent)
 {
     qRegisterMetaType<QVector<Entry>>("QVector<Entry>");
+    qRegisterMetaType<QVector<FolderSizeUpdate>>("QVector<FolderSizeUpdate>");
 
     m_worker = new DirWorker;
     m_worker->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &DirWorker::provisional, this, &DirModel::applyProvisional);
     connect(m_worker, &DirWorker::scanned, this, &DirModel::applyScan);
+    connect(m_worker, &DirWorker::folderSizes, this, &DirModel::applyFolderSizes);
     connect(m_worker, &DirWorker::failed, this, &DirModel::applyFailure);
 
     // A background thumbnail for a remote or archived file arrived: repaint
@@ -56,6 +58,9 @@ DirModel::DirModel(QObject *parent)
 
 DirModel::~DirModel()
 {
+    // Stop a folder-size scan before the thread waits: closing the window or
+    // leaving the folder must not wait for a huge tree to be measured.
+    m_worker->setCurrentToken(++m_token);
     m_thread.quit();
     m_thread.wait();
     delete m_scanClock;
@@ -238,6 +243,53 @@ void DirModel::applyScan(const QString &uri, quint64 token, const QVector<Entry>
     emit loaded(m_entries.size());
 }
 
+void DirModel::applyFolderSizes(const QString &uri, quint64 token,
+                                const QVector<FolderSizeUpdate> &sizes, bool done)
+{
+    if (token != m_token || uri != m_uri)
+        return;
+
+    QHash<QString, int> updateIndex;
+    updateIndex.reserve(sizes.size());
+    for (int i = 0; i < sizes.size(); ++i)
+        updateIndex.insert(sizes.at(i).name, i);
+
+    QStringList changed;
+    for (Entry &entry : m_entries) {
+        if (!entry.isDir || entry.isSymLink || entry.unreadable || !entry.rawName.isEmpty())
+            continue;
+        const auto it = updateIndex.constFind(entry.name);
+        if (it == updateIndex.constEnd())
+            continue;
+        const FolderSizeUpdate &update = sizes.at(*it);
+        if (entry.hasFolderSize == update.hasSize
+            && (!update.hasSize || entry.folderSize == update.bytes))
+            continue;
+        entry.hasFolderSize = update.hasSize;
+        entry.folderSize = update.hasSize ? update.bytes : 0;
+        changed.append(entry.name);
+    }
+
+    for (const QString &name : changed) {
+        const int row = indexOf(name);
+        if (row < 0)
+            continue;
+        const QModelIndex first = index(row, 0);
+        emit dataChanged(first, first, {SizeBytesRole, SizeTextRole});
+    }
+
+    // Sizes can change the order of a Size sort. Sort once when the last batch
+    // arrives and keep the selection and current row through the reset.
+    if (done && m_sortColumn == DirModel::SizeColumn && !m_entries.isEmpty()) {
+        emit aboutToReload();
+        beginResetModel();
+        sortEntries();
+        rebuildVisible();
+        endResetModel();
+        emit loaded(m_visible.size());
+    }
+}
+
 void DirModel::applyFailure(const QString &uri, quint64 token, const QString &error)
 {
     if (token != m_token || uri != m_uri)
@@ -277,10 +329,14 @@ void DirModel::sortEntries()
     // a sort command.
     const auto compareKeys = [column](const Entry &a, const Entry &b) -> int {
         switch (column) {
-        case DirModel::SizeColumn:
-            if (a.size != b.size)
-                return a.size < b.size ? -1 : 1;
+        case DirModel::SizeColumn: {
+            // A folder sorts by its recursive size once it is known.
+            const qint64 sizeA = a.isDir ? (a.hasFolderSize ? a.folderSize : 0) : a.size;
+            const qint64 sizeB = b.isDir ? (b.hasFolderSize ? b.folderSize : 0) : b.size;
+            if (sizeA != sizeB)
+                return sizeA < sizeB ? -1 : 1;
             return 0;
+        }
         case DirModel::DateColumn:
             if (a.modified != b.modified)
                 return a.modified < b.modified ? -1 : 1;
@@ -353,10 +409,15 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
     case Qt::DisplayRole:
         return entry.name;
     case SizeBytesRole:
+        if (entry.isDir)
+            return entry.hasFolderSize ? entry.folderSize : qint64(0);
         return entry.size;
     case SizeTextRole:
         // A provisional row has a name and no metadata yet. Say nothing rather
-        // than claim the entry is zero bytes.
+        // than claim the entry is zero bytes. A folder shows its recursive size
+        // when it is known, and stays blank while the scan runs.
+        if (entry.isDir)
+            return entry.hasFolderSize ? humanSize(entry.folderSize) : QString();
         return entry.hasSize ? humanSize(entry.size) : QString();
     case ModifiedRole:
         return entry.modified;

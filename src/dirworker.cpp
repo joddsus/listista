@@ -1,7 +1,10 @@
 #include "dirworker.h"
+#include "diskusage.h"
 #include "flatscan.h"
 #include "vfs.h"
 #include "vfs_local.h"
+
+#include <QDir>
 
 // Below this many names a normal folder lists almost instantly, and a
 // provisional paint would only cause a visible flash and a second reset.
@@ -71,6 +74,7 @@ void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool fl
                 return;
             }
             emit scanned(uri, token, entries);
+            measureFolderSizes(uri, token, entries);
             return;
         }
     }
@@ -85,4 +89,45 @@ void DirWorker::scan(const QString &uri, quint64 token, bool showHidden, bool fl
         return;
 
     emit scanned(uri, token, entries);
+}
+
+void DirWorker::measureFolderSizes(const QString &uri, quint64 token,
+                                   const QVector<Entry> &entries)
+{
+    QStringList folders;
+    for (const Entry &entry : entries) {
+        // A link is not followed. A name without a lossless QString form
+        // cannot be passed to the scanner, so it keeps no size.
+        if (!entry.isDir || entry.isSymLink || entry.unreadable || !entry.rawName.isEmpty())
+            continue;
+        folders.append(entry.name);
+    }
+    if (folders.isEmpty())
+        return;
+
+    const auto cancelled = [this, token]() {
+        return m_currentToken.loadRelaxed() != token;
+    };
+    const QDir root(Vfs::localPathOf(uri));
+    QVector<FolderSizeUpdate> batch;
+    batch.reserve(16);
+    for (const QString &name : folders) {
+        if (cancelled())
+            return;
+        DiskUsage::Callbacks callbacks;
+        callbacks.cancelled = cancelled;
+        const DiskUsage::Result result = DiskUsage::scan(root.filePath(name), true, 0, callbacks);
+        if (cancelled())
+            return;
+        FolderSizeUpdate update;
+        update.name = name;
+        update.bytes = result.totalBytes;
+        update.hasSize = result.error.isEmpty() && !result.cancelled;
+        batch.append(update);
+        if (batch.size() >= 16) {
+            emit folderSizes(uri, token, batch, false);
+            batch.clear();
+        }
+    }
+    emit folderSizes(uri, token, batch, true);
 }

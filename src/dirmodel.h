@@ -5,10 +5,9 @@
 #include <QThread>
 #include <QVector>
 
+#include "dirworker.h"
 #include "entry.h"
 #include "fileops.h"
-
-class DirWorker;
 
 // Holds one listing and the sort state for it. Scanning happens in a worker
 // thread; the model only ever mutates on the UI thread.
@@ -125,6 +124,8 @@ signals:
 private slots:
     void applyProvisional(const QString &uri, quint64 token, const QVector<Entry> &entries);
     void applyScan(const QString &uri, quint64 token, const QVector<Entry> &entries);
+    void applyFolderSizes(const QString &uri, quint64 token,
+                          const QVector<FolderSizeUpdate> &sizes, bool done);
     void applyFailure(const QString &uri, quint64 token, const QString &error);
 
 private:

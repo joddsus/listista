@@ -50,3 +50,17 @@ No other code defects were found by inspection or by the sanitizer run.
 - Release: 76/76 passed.
 - Sanitizer (ASan/UBSan, with `tools/lsan.supp`): 76/76 passed.
 - No ASan/UBSan errors in Listista code.
+
+## Update (31 December 2026)
+
+- The suite now has 78 test programs; CI run `52824399198` on `6f580a59`
+  passed on Linux, macOS, Windows and FreeBSD. Native macOS and Windows runs
+  are no longer unverified.
+- Added `tests/test_foldersizes.cpp` and `tests/test_diskusage.cpp` cases for
+  recursive folder sizes in the Size column, the Preferences setting, the
+  work limit (1000 folders and 200000 entries per listing) and entry-budget
+  truncation. The folder-size scan stops on navigation or window close.
+- Fixed Miller columns being squeezed to 200-260 px, which elided names to
+  about two letters because the details layout reserves 226 px for the icon
+  gutter, size and date. Columns are now 320-400 px wide.
+- Docs now carry off-screen screenshots in `docs/screenshots/`.

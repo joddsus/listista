@@ -31,6 +31,34 @@ the platform is a qualifier, not a different application.
 See [docs/PORTING.md](docs/PORTING.md) for the pinned Listi reference, the
 development principles and the parity matrix.
 
+## Screenshots
+
+![Two panels with recursive folder sizes in the Size column](docs/screenshots/main-window.png)
+
+Two panels. Folder rows show their recursive size in the Size column.
+
+![Icon view](docs/screenshots/icons.png)
+
+Icon view, one of the five listing modes.
+
+![Miller columns view](docs/screenshots/miller-columns.png)
+
+Miller columns. Each column is one folder level.
+
+![Preferences with the Commander keyset and folder sizes](docs/screenshots/preferences.png)
+
+Preferences: the Commander keyset and the automatic recursive folder sizes.
+
+![Disk usage dialog](docs/screenshots/disk-usage.png)
+
+Tools > Disk usage…: recursive size of each subfolder and the largest items.
+
+These are real captures of the built binary on a sample folder, rendered
+off-screen. The main window, icon view and Miller columns use `--screenshot`;
+the two dialogs are captured by `test_windowui` when
+`LISTISTA_SCREENSHOT_DIR` is set. See [Configuration](#configuration) for the
+commands.
+
 ## Platform support
 
 Listista is developed and verified on Linux: the package is built and checked
@@ -49,13 +77,13 @@ launcher that desktop reads, so no payload path points at a missing file.
 | Platform | Package payload | Status |
 | --- | --- | --- |
 | Linux | `.deb` and `.tar.gz`: `bin/listista`, `applications/listista.desktop`, every hicolor PNG (16–256) and the scalable SVG plus `pixmaps` the entry names | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
-| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 70 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
+| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 78 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
 | OpenBSD, NetBSD | `.tar.gz`: the same Unix install tree as Linux | Portable Qt source; no build has been run on either |
-| macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | All sources and tests compile for arm64-apple-macos; no macOS build or CTest run has been verified |
-| Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; the CI job now also configures, builds, tests and packages on a real Windows runner |
+| macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | Verified in CI on macOS with Qt 6.9.0: configure, build, all 78 test programs and the package |
+| Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; verified in CI on a real Windows runner (MSYS2/MinGW-w64): configure, build, all 78 test programs and the package |
 | Haiku | none | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 70 passing off-screen test programs covering
+The current development build has 78 passing off-screen test programs covering
 the pure modules (RecentFiles (the bounded recently-modified walk), PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
@@ -65,23 +93,24 @@ PropertiesBatch, FolderWatcher, TransferPlan, TreeSnapshot, AtomicFile,
 SearchScan (local and VFS search), SearchTask, UploadUndo, MoveOut,
 RemoteMove, TemporaryCopy, FileOps, NameSort (the numeric-aware name order),
 DragPayload (the newline-safe drag payload), ModelFailure (a listing that
-fails to reload empties itself) and ListingEdge (a 20,000-row folder, Unicode
-and awkward names, a missing folder, an unreadable one and links to a file, a
-folder and nothing), and others, plus real-window suites
-such as NavigationHistory, StatusCounts, SameFolder, SelectionSummary, TypeSelection,
-GoLocations and ArchiveExtract).
+fails to reload empties itself), DiskUsage (recursive folder sizes, the
+largest-items list and the entry budget), FolderSizes (recursive sizes in the
+Size column, sorting, cancellation, the setting and the work limit) and
+ListingEdge (a 20,000-row folder, Unicode and awkward names, a missing folder,
+an unreadable one and links to a file, a folder and nothing), and others, plus
+real-window suites such as NavigationHistory, StatusCounts, SameFolder,
+SelectionSummary, TypeSelection, GoLocations and ArchiveExtract).
 No widget is clicked in the tests: the newest suite (`test_windowui`)
 builds the real window and drives its keyboard, generated menus, settings
 round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
-On 5 December 2026 the tree was rebuilt from source against Qt 6.4.2 on
-Ubuntu 24.04 amd64 with GCC 13, and on 7 December 2026 against Qt 6.12.1 in a
-container: all 68 test programs (682 passing checks, counting each program's
-setup and cleanup) pass, and the binary starts off-screen, creates
-`~/.config/Listista/Listista.conf` on a first launch and renders a window
-(`--screenshot`). Every test that needs a window runs on the offscreen
-platform, so the suite no longer aborts on a headless Linux machine.
+On 31 December 2026 the CI workflow built the tree from source and ran all 78
+test programs on Linux, macOS, Windows and FreeBSD; every job passed. The
+binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a first
+launch and renders a window (`--screenshot`). Every test that needs a window
+runs on the offscreen platform, so the suite never aborts on a headless
+machine.
 
 ## Building
 
@@ -193,26 +222,51 @@ old prefix for the same compatibility reason.
 
 There you can change which buttons appear in the toolbar (`ui/buttons`), rebind
 any command (`keymap/<command id>`), or restore the defaults by deleting the
-file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand
-and turns the Commander function keys on:
+file. `Ctrl+,` opens a Preferences dialog that edits the same keymap by hand,
+turns the Commander function keys on, and turns the automatic recursive folder
+sizes on or off:
 
-![Preferences with the Commander keyset on](docs/preferences-commander.png)
+![Preferences with the Commander keyset and folder sizes](docs/screenshots/preferences.png)
 
-The screenshot is written by
-`TestWindowUi::preferencesDialogShowsAndPersistsTheCommanderKeyset`, which also
-presses the checkbox, checks the saved `keys/commander` and relaunches to see
-the F3–F8 bindings arrive and then leave again. A machine with no fonts at all
-draws empty boxes; point `FONTCONFIG_FILE` at a config that names a sans TTF
-before running that test to produce the readable capture.
+The folder-size checkbox writes `view/folderSizes`; it is on by default. When
+it is off, no size pass runs and folder rows keep an empty Size cell. When it
+is on, the size pass walks each folder on the background worker and stops
+after 1000 folders or 200000 entries; rows past the limit keep an empty Size
+cell and the listing itself is complete. The size scan stops when the folder
+is left or the window closes.
+
+The README screenshots are reproducible. A machine with no fonts draws empty
+boxes, so point `FONTCONFIG_FILE` at a config that names a sans TTF (for
+example DejaVu Sans) first. Then run:
+
+    LISTER_SCREENSHOT_DELAY=3000 ./build/listista --path /tmp/demo \
+        --screenshot docs/screenshots/main-window.png
+    LISTER_SCREENSHOT_DELAY=3000 LISTER_SCREENSHOT_COMMAND=view.icons \
+        ./build/listista --path /tmp/demo --screenshot docs/screenshots/icons.png
+    LISTER_SCREENSHOT_DELAY=3000 LISTER_SCREENSHOT_COMMAND=view.millerColumns \
+        ./build/listista --path /tmp/demo \
+        --screenshot docs/screenshots/miller-columns.png
+    LISTISTA_SCREENSHOT_DIR=docs/screenshots ./build/tests/test_windowui \
+        preferencesDialogShowsAndPersistsTheCommanderKeyset \
+        diskUsageDialogShowsRecursiveFolderSizesAndLargestItems
+
+The last command also presses the Commander checkbox, checks the saved
+`keys/commander` and relaunches to see the F3–F8 bindings arrive and then
+leave again.
 
 ## What works today
 
 - A local folder with 2,000 or more entries shows its names as soon as the
   folder is read, and fills in sizes, dates and kinds when they are ready: on
   this machine the first row of a 100,000-entry folder appears in about 110 ms
-  instead of about 2 s, and of a 500,000-entry folder in about 360 ms instead
-  of about 8 s. The settled listing is the same as before, and smaller folders
+  instead of about 2 s, and of a 500,000-entry folder in about 360 ms   instead of about 8 s. The settled listing is the same as before, and smaller folders
   are unchanged.
+- Folder rows show their recursive size in the Size column. The count runs on
+  the background worker, arrives in small batches and follows navigation
+  cancellation. It stops after 1000 folders or 200000 entries so a huge folder
+  stays quick to browse. Turn it off in Preferences (`view/folderSizes=false`).
+  **Tools > Disk usage…** shows the recursive size of each subfolder and the
+  largest files and folders in a tree, also on a worker thread, with cancel.
 - Two panels sorted by Name, Size, Modified or Type in either direction. Type
   groups files by their last suffix, case-insensitively, with folders first
   and names without a suffix before the rest; the View menu and palette sort
@@ -345,10 +399,14 @@ before running that test to produce the readable capture.
   `Ctrl+Y`) replaces both with the single key typed there, and nothing warns
   when a key is given to a second command in the same pass, where the later
   command wins.
-- The GUI has still not been clicked through: there is no display in the
-  verification environment, and the off-screen capture has no fonts (every
-  glyph renders as a box). Menus, tooltips and layout are checked by the
-  WindowUi suite and by reading the code, not by eye.
+- The GUI has still not been clicked through by hand: there is no display in
+  the verification environment. Screenshots are rendered off-screen with a
+  bundled DejaVu font (see [Screenshots](#screenshots)). Menus, tooltips and
+  layout are checked by the WindowUi suite and by reading the code, not by a
+  person clicking.
+- Recursive folder sizes stop after 1000 folders or 200000 entries per
+  listing; rows past the limit show no recursive size. A sparse file is
+  counted by its apparent size, not by the blocks it uses on disk.
 - Extended attributes are only copied on Linux, where the portable `user.*`
   namespace exists. macOS keeps its attributes in the system namespace and
   Windows has none, so a copy there preserves modes and timestamps only.
@@ -421,8 +479,8 @@ What is still missing, platform by platform, is recorded honestly in
 [docs/ROADMAP.md](docs/ROADMAP.md): it separates what has been built and
 verified, what is built but only cross-compiled, and what is not implemented
 yet (ARJ/CAB/LHA/RAR5 writers, SMB against a real server, macOS/Windows
-extended attributes, macOS and Windows native builds and tests, and a few
-Haiku-specific features that are out of scope). The dated work log is in
+extended attributes, and a few Haiku-specific features that are out of
+scope). The dated work log is in
 [docs/TODO.md](docs/TODO.md) and the parity matrix against Listi is in
 [docs/PORTING.md](docs/PORTING.md).
 

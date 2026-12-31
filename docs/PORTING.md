@@ -321,6 +321,14 @@ already present.
    the folder just left. Each panel keeps its own history state, and Miller
    columns rebuild their open column path and focus the rightmost column.
    Covered by `tests/test_navigationhistory.cpp`.
+0c. **Recursive folder sizes and disk usage.** (implemented) Folder rows in the
+   main Size column show their recursive size, counted on the directory worker
+   after the listing, sent in batches, cancelled by navigation and sorted by
+   Size. Preferences has a `view/folderSizes` checkbox (on by default) and the
+   pass stops after 1000 folders or 200000 entries per listing. **Tools >
+   Disk usage…** shows a subfolder tree with recursive sizes and the largest
+   items. Covered by `tests/test_foldersizes.cpp`, `tests/test_diskusage.cpp`
+   and `TestWindowUi::preferencesDialogTurnsFolderSizesOffAndOn`.
 1. **Select files of the same type.** (implemented) Context-menu action
    `selection.sameType` selects every file sharing the current file's extension.
 1a. **Select by pattern.** (implemented) Context-menu/command-palette action

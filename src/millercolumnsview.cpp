@@ -291,8 +291,11 @@ void MillerColumnsView::addColumn(const QString &uri)
     column.view->setModel(column.model);
     connect(column.view->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &MillerColumnsView::selectionChanged);
-    column.view->setMinimumWidth(200);
-    column.view->setMaximumWidth(260);
+    // The details delegate reserves a fixed size and date column plus the icon
+    // gutter (226 px), so a 200 px column left the name room zero and elided
+    // every name to two letters. Leave the name at least ~100 px.
+    column.view->setMinimumWidth(320);
+    column.view->setMaximumWidth(400);
 
     // A rescan of this column resets its model and drops its selection and
     // current row. Capture them here and put them back on the load, the same

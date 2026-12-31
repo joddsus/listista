@@ -1,6 +1,44 @@
 # Listista TODO
 
-Last updated: 2026-12-29.
+Last updated: 2026-12-31.
+
+## Folder sizes, disk usage and docs screenshots (30-31 December 2026)
+
+- Product: folder rows in the main Size column show their recursive size.
+  `DirWorker::measureFolderSizes` runs `DiskUsage::scan` on the directory
+  worker after the listing, sends sizes in batches keyed by URI and token,
+  stops on a token change, skips symlinks, unreadable and raw-named entries,
+  includes hidden files, and re-sorts once at the end when the panel is sorted
+  by Size. `Entry::folderSize`/`hasFolderSize` are separate from the backend
+  size so move/delete checks and selection summary are unchanged.
+- Setting and cap: Preferences has a folder-sizes checkbox
+  (`view/folderSizes`, on by default). Turning it off skips the size pass and
+  clears shown sizes. The pass stops after 1000 folders or 200000 entries per
+  listing (`DirWorker::kDefaultMaxFolders`, `kDefaultMaxEntries`); rows past
+  the limit keep an empty Size cell and the listing stays complete. The
+  scanner now takes `Callbacks::maxEntries` and reports `Result::truncated`
+  and `entriesVisited`.
+- Disk usage dialog: **Tools > Disk usage…** measures a tree on a worker task
+  with cancel and shows the recursive size of each subfolder plus the largest
+  files and folders.
+- Bug fix: Miller columns were 200-260 px wide while the details layout
+  reserves 226 px for the icon gutter, size and date, so names elided to two
+  letters. Columns are now 320-400 px wide.
+- Docs and screenshots: `README.md`, `docs/ROADMAP.md`, `docs/COMPETITION.md`,
+  `docs/BENCHMARKS.md` and `docs/PORTING.md` describe the feature, the setting
+  and the cap. New off-screen captures live in `docs/screenshots/`
+  (`main-window.png`, `icons.png`, `miller-columns.png`, `preferences.png`,
+  `disk-usage.png`) and are reproducible with `--screenshot` and
+  `LISTISTA_SCREENSHOT_DIR` as described in the README.
+- Tests: `tests/test_foldersizes.cpp` (recursive sizes, Size sort and
+  re-sort, navigation cancellation, event-loop responsiveness, worker token
+  stop, setting off/on, folder and entry caps), `tests/test_diskusage.cpp`
+  (`entryBudgetStopsTheWalkAndMarksTruncation`),
+  `tests/test_listingedge.cpp` and
+  `tests/test_windowui.cpp` (`preferencesDialogTurnsFolderSizesOffAndOn`).
+- Verification: local focused suites passed; CI run `52824399198` on
+  `6f580a59` completed successfully on Linux, macOS, Windows and FreeBSD
+  with all 78 test programs.
 
 ## Competitive re-survey and hard links (29 December 2026)
 
@@ -1680,7 +1718,8 @@ and the 100,000-entry tree is not created in CI.
   `TestWindowUi::preferencesDialogShowsAndPersistsTheCommanderKeyset` opens
   the real modal dialog on a single-shot timer, checks that the wrapped label
   names F3–F8 and says they are added to the normal shortcuts and off by
-  default, grabs the dialog as `docs/preferences-commander.png`, presses the
+  default, grabs the dialog (now saved as `docs/screenshots/preferences.png`
+  with `LISTISTA_SCREENSHOT_DIR`), presses the
   checkbox and OK, then relaunches twice to see F3–F8 arrive and leave while
   `Alt+C` and `Ctrl+Shift+N` stay. The Key column no longer cuts off “Press
   shortcut”. It fails on the old one-line checkbox (no explanation to find).

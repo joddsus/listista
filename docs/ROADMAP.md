@@ -1,6 +1,6 @@
 # Listista Roadmap
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-31.
 
 Listista is an alpha adaptation of an alpha application. This roadmap is
 deliberately honest: it records what has actually been built and verified,
@@ -20,16 +20,18 @@ See also:
 
 ## Snapshot
 
-- Off-screen test suite: 60+ test programs, 600+ checks, all passing on
-  Ubuntu 24.04 amd64 with Qt 6.4.2 (GCC 13).
+- Off-screen test suite: 78 test programs, all passing on Ubuntu 24.04
+  amd64, macOS, Windows and FreeBSD in the CI workflow.
 - Linux `.deb` and `.tar.gz`: built, packaged, installed into a temporary
   prefix, and run under Xvfb; the installed window opens and is viewable.
-- Windows x86_64: cross-built with MinGW-w64, started under Wine; a real
-  top-level `Listista` window is created and stays alive.
-- macOS arm64 and the BSDs: source and tests compile for the macOS target
-  on a Linux machine; no native build or CTest run has been performed.
+- Windows x86_64: cross-built with MinGW-w64, started under Wine; verified in
+  CI on a real Windows runner (configure, build, all 78 tests and package).
+- macOS arm64: verified in CI on macOS with Qt 6.9.0 (configure, build, all
+  78 tests and package).
 - SMB: code present (mkdir, rename, delete, upload), never run against a
   real server.
+- Screenshots: `docs/screenshots/` holds off-screen captures of the built
+  binary with readable text; see the README.
 
 ## Verified in this environment
 
@@ -37,8 +39,8 @@ See also:
   amd64, Qt 6.4.2).
 - Windows cross-build and Wine run (x86_64-windows-gnu, MinGW-w64).
 - Off-screen GUI tests on the `offscreen` platform: keyboard, generated
-  menus, settings round-trip and drop paths. No dialog, menu popup or drag
-  is actually shown.
+  menus, settings round-trip and drop paths. Dialogs are built and driven in
+  tests; screenshots are captured off-screen with a bundled DejaVu font.
 - Remote write verification for SFTP, explicit-TLS FTPS and implicit-TLS
   FTPS against local test servers.
 - Archive read/write for ZIP, 7z, tar (gzip/bzip2/xz/zstd/compress), ISO,
@@ -46,28 +48,16 @@ See also:
 
 ## Not verified (builds that need another machine)
 
-- **macOS native build and CTest.** The `.github/workflows/build.yml`
-  `macos` job builds with Qt 6.9.0 on `macos-latest`, but it has never been
-  run from this workspace, and the local macOS cross-configure fails because
-  there is no macOS compiler or SDK. The `Listista.app` bundle, its
-  `Info.plist` and `Listista.icns` are defined in CMake but untested on a
-  real Mac.
-- **Windows native build and CTest.** The cross-build proves the code
-  compiles and the binary runs under Wine, but the test suite has not run on
-  Windows. The CI `windows` job (MSYS2/MinGW-w64) contains a diagnostic
-  step for `test_atomicfile`, which suggests that test is known to be
-  fragile there. The vcpkg/MSVC path is written in the README but has never
-  been built.
+- **vcpkg/MSVC Windows build.** The CI Windows job uses MSYS2/MinGW-w64 and
+  passes; the vcpkg/MSVC path is written in the README but has never been
+  built.
 - **OpenBSD and NetBSD.** The Unix install rules are portable and the source
-  compiles for the macOS target, but no build has run on either. A
-  FreeBSD configure on a Linux machine fails because no FreeBSD Qt is
-  installed.
-- **Interactive GUI.** There is no display in the verification environment
-  and the off-screen capture has no fonts, so menus, tooltips and layout are
-  checked by the `WindowUi` suite and by reading code, not by eye. Several
-  items in `docs/TODO.md` are explicitly marked "still open" because they
-  need a modal dialog that cannot be driven headless (conflict dialog,
-  multi-tab session restore scroll/selection/filter).
+  compiles for the macOS target, but no build has run on either.
+- **Interactive GUI.** There is no display in the verification environment,
+  so no person has clicked through the window. Menus, tooltips and layout
+  are checked by the `WindowUi` suite, by reading code and by off-screen
+  screenshots (`docs/screenshots/`). Some items in `docs/TODO.md` are marked
+  "still open" because they need a modal dialog driven headless.
 
 ## Not implemented (parity and feature gaps)
 
@@ -105,6 +95,20 @@ See also:
 
 ## Closed since the last roadmap update
 
+- **Recursive folder sizes and disk usage** (2026-12-30): folder rows in the
+  main Size column show their recursive total, counted on the background
+  worker with token cancellation and hidden files included. The Size sort
+  uses the recursive total and re-sorts once the sizes arrive. Preferences
+  has a folder-sizes checkbox (`view/folderSizes`, on by default), and the
+  pass stops after 1000 folders or 200000 entries per listing so a huge
+  folder stays quick. **Tools > Disk usage…** shows the recursive size of
+  each subfolder and the largest items in a tree. Covered by
+  `tests/test_foldersizes.cpp`, `tests/test_diskusage.cpp` and
+  `TestWindowUi::preferencesDialogTurnsFolderSizesOffAndOn`.
+- **Miller columns are readable** (2026-12-31): a Miller column was 200-260
+  px wide while the details layout reserves 226 px for the icon gutter, size
+  and date, so the name had almost no room and elided to `A...e`. Columns are
+  now 320-400 px wide and names show in full.
 - **Name sorting matches the field** (2026-12-07): the name column compares a
   run of digits as a number, so `file2` sorts before `file10`. The comparison
   is a total order with a fast path for names without digits; sorting 20,000

@@ -1,6 +1,6 @@
 # Listista among the file managers
 
-Last updated: 2026-12-29.
+Last updated: 2026-12-31.
 
 This is the competitive survey behind the capability work: what the file
 managers people actually use in 2026 offer, what Listista already does, and
@@ -95,6 +95,13 @@ Have (in the tree, covered by the off-screen suite):
 - Duplicate finder (size, then partial, then full hash), folder compare with
   a diff view, text diff.
 - Batch rename with a preview, all-or-nothing.
+- Recursive folder sizes in the main Size column, counted on the background
+  worker and sent in batches. The pass stops after 1000 folders or 200000
+  entries, and Preferences (`view/folderSizes`) can turn it off, so a huge
+  folder stays quick to browse. **Tools > Disk usage…** shows the recursive
+  size of each subfolder and the largest files and folders in a tree on a
+  worker thread with cancel. Covered by `tests/test_foldersizes.cpp` and
+  `tests/test_diskusage.cpp`.
 - Properties for a selection, permissions, folder properties, tree snapshot
   for size calculations.
 - Command palette, configurable keys, Preferences, shortcut sheet.
@@ -107,6 +114,14 @@ Closed in the 29 December pass: hard-link creation (`file.hardlink`,
 entries for duplicate and both link commands. The queue/pause item from the
 10 December survey was a documentation error, not a product gap; the code and
 tests above are the correction.
+
+Closed in the 30-31 December pass: recursive folder sizes in the main Size
+column (background worker, token cancellation, Size sort uses the recursive
+total, hidden files included, symlinks not followed), the `view/folderSizes`
+setting with a work limit of 1000 folders and 200000 entries per listing, the
+**Tools > Disk usage…** dialog with a subfolder tree and largest-items list,
+and a fix to the Miller column width so the name column is no longer squeezed
+to a few letters.
 
 Not there yet, in the order that matters for a general audience, with the
 reason each was skipped in this pass:

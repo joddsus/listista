@@ -1,6 +1,6 @@
 # Measured against the field: capability and speed
 
-Last updated: 2026-12-29.
+Last updated: 2026-12-31.
 
 This is the answer to one question: how does Listista compare with the file
 managers people actually use, on capability and on speed? The numbers below
@@ -611,7 +611,7 @@ documented there, `part` means only part of the operation.
 | Directory synchronisation | — | — | — | — | — | ✓ | **lacks** | compare exists, sync does not |
 | Preview pane (text, image, folder contents) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `Panel` preview, `PreviewWindow` test |
 | Thumbnails | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ images only, no video/documents | `Thumbnails` |
-| Folder sizes / disk usage | ✓ | part | part | part | ✓ | part | ✓ | `TreeSnapshot`, `PropertiesBatch` |
+| Folder sizes / disk usage | ✓ | part | part | part | ✓ | part | ✓ | `DirWorker::measureFolderSizes`, `DiskUsage`, `TreeSnapshot`, `PropertiesBatch`; `tests/test_foldersizes.cpp`, `tests/test_diskusage.cpp` |
 | Symbolic links | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `FileOps::createSymbolicLink`, `file.symlink`; refuses an occupied name (including a dangling link) and reports failure; tested in `tests/test_core_regressions.cpp` |
 | Hard-link creation | ✓ | — | — | ✓ | — | ✓ | ✓ | `FileOps::createHardLink`, `file.hardlink`; same-folder link to a regular local file, refuses directories, symlinks, occupied names and cross-filesystem links; `tests/test_core_regressions.cpp` and `tests/test_windowui.cpp` |
 | Terminal integration | ✓ | ✓ | part | part | part | ✓ | ✓ | `TerminalLauncher`, `ShellSession` |
@@ -630,6 +630,10 @@ for the reason recorded there.
 
 ## What the measurement does not cover
 
+- The automatic folder-size pass is not timed here. It runs on the directory
+  worker after the listing, and it stops after 1000 folders or 200000 entries
+  (`DirWorker::kDefaultMaxFolders` and `kDefaultMaxEntries`) so a huge folder
+  stays quick to browse; the listing itself is never shortened.
 - Only tmpfs. This container has no block device: `/` and `/workspace` are 9p
   mounts, so a real SSD's seek behaviour and a network share are untested.
 - Only 20,000 entries and 64 MiB. A million-entry folder and a folder over a

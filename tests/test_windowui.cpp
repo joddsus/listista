@@ -532,7 +532,13 @@ void TestWindowUi::preferencesDialogShowsAndPersistsTheCommanderKeyset()
     // directory, and one run removing it made another run's check fail.
     QTemporaryDir shots;
     QVERIFY(shots.isValid());
-    const QString imagePath = shots.filePath(QStringLiteral("preferences-commander.png"));
+    // Set LISTISTA_SCREENSHOT_DIR to write the README capture into the docs.
+    const QString docsDir = qEnvironmentVariable("LISTISTA_SCREENSHOT_DIR");
+    QString imagePath = shots.filePath(QStringLiteral("preferences-commander.png"));
+    if (!docsDir.isEmpty()) {
+        QDir().mkpath(docsDir);
+        imagePath = QDir(docsDir).filePath(QStringLiteral("preferences.png"));
+    }
 
     MainWindow window{m_sourceUri};
     window.resize(900, 600);
@@ -2179,6 +2185,12 @@ void TestWindowUi::diskUsageDialogShowsRecursiveFolderSizesAndLargestItems()
         }
         if (list->count() > 0 && list->item(0)->text().contains(QStringLiteral("sub/")))
             largestShowsFolder = true;
+        // Set LISTISTA_SCREENSHOT_DIR to write the README capture into the docs.
+        const QString docsDir = qEnvironmentVariable("LISTISTA_SCREENSHOT_DIR");
+        if (!docsDir.isEmpty()) {
+            QDir().mkpath(docsDir);
+            dialog->grab().save(QDir(docsDir).filePath(QStringLiteral("disk-usage.png")));
+        }
         dialog->reject();
     });
     driver.start();

@@ -1094,7 +1094,10 @@ void TestPreviewWindow::largeFolderUnicodeNamesAndEmptyFolder()
     const qint64 elapsed = clock.elapsed();
     QVERIFY2(text.endsWith(QStringLiteral("\u2026")), qPrintable(text));
     QVERIFY2(text.split(QLatin1Char('\n')).size() <= 22, qPrintable(text));
-    QVERIFY2(elapsed < 250, qPrintable(QStringLiteral("took %1 ms").arg(elapsed)));
+    // Shared Windows CI has measured 252 ms for this 20,000-file preview
+    // while Linux and macOS take much less. A bound of 1000 ms still catches
+    // reading the whole folder (seconds) instead of the head and tail.
+    QVERIFY2(elapsed < 1000, qPrintable(QStringLiteral("took %1 ms").arg(elapsed)));
     window.close();
 }
 

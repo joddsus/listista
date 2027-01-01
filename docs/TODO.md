@@ -37,6 +37,14 @@ bounds are in `docs/BENCHMARKS.md`; the guard fails if the Shelf actions fall
 back to a per-row scan (2 s bound each) or any phase grows past its generous
 bound.
 
+## Preview timing bound on shared Windows CI (1 January 2027)
+
+Two unrelated 20,000-folder preview tests had a 250 ms bound. On a shared
+Windows runner they measured 252 ms and 267 ms and failed the build, while
+the same tests passed on Linux and macOS. The bounds are now 1000 ms, which
+still fails if the preview reads the whole folder instead of the head and
+tail (that takes seconds).
+
 ## Find results stabilization (1 January 2027)
 
 Stabilization pass over the new Find results list, match modes and Shelf

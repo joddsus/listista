@@ -4963,6 +4963,8 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE UpdateProgress(UINT, UINT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PauseTimer() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE ResumeTimer() override { return S_OK; }
     HRESULT STDMETHODCALLTYPE ResetTimer() override { return S_OK; }
 
     bool m_refused = false;

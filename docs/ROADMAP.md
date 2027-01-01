@@ -20,14 +20,14 @@ See also:
 
 ## Snapshot
 
-- Off-screen test suite: 78 test programs, all passing on Ubuntu 24.04
+- Off-screen test suite: 79 test programs, all passing on Ubuntu 24.04
   amd64, macOS, Windows and FreeBSD in the CI workflow.
 - Linux `.deb` and `.tar.gz`: built, packaged, installed into a temporary
   prefix, and run under Xvfb; the installed window opens and is viewable.
 - Windows x86_64: cross-built with MinGW-w64, started under Wine; verified in
-  CI on a real Windows runner (configure, build, all 78 tests and package).
+  CI on a real Windows runner (configure, build, all 79 tests and package).
 - macOS arm64: verified in CI on macOS with Qt 6.9.0 (configure, build, all
-  78 tests and package).
+  79 tests and package).
 - SMB: code present (mkdir, rename, delete, upload), never run against a
   real server.
 - Screenshots: `docs/screenshots/` holds off-screen captures of the built
@@ -41,8 +41,9 @@ See also:
 - Off-screen GUI tests on the `offscreen` platform: keyboard, generated
   menus, settings round-trip and drop paths. Dialogs are built and driven in
   tests; screenshots are captured off-screen with a bundled DejaVu font.
-- Remote write verification for SFTP, explicit-TLS FTPS and implicit-TLS
-  FTPS against local test servers.
+- Remote write verification for SFTP, explicit-TLS FTPS, implicit-TLS FTPS
+  and WebDAV against local test servers (WebDAV over plain HTTP with Basic
+  auth; WebDAVS uses the same code over TLS but has no local TLS server).
 - Archive read/write for ZIP, 7z, tar (gzip/bzip2/xz/zstd/compress), ISO,
   ar and cpio, including password retention across rebuilds.
 
@@ -93,6 +94,22 @@ See also:
   the freedesktop home trash and is not offered in Places on Windows.
 
 ## Closed since the last roadmap update
+
+- **Empty trash covers per-volume trashes (1 January 2027).** On Linux and
+  FreeBSD `file.emptyTrash` and `FileOps::emptyTrash` visited only the home
+  trash, so items in `/dev/shm/.Trash-<uid>` or another volume's trash stayed
+  behind while the command reported the trash empty. They now visit every
+  trash base for the user, remove each entry's record from the right base,
+  and resolve a raw name's volume-relative record before the recovery bin so
+  Undo restores it to the volume folder. Covered by
+  `TestFileOps::emptyTrashEmptiesVolumeTrashBases` and
+  `TestPreviewWindow::emptyingTheTrashEmptiesVolumeTrash`.
+- **WebDAV and WebDAVS (1 January 2027).** `webdav://` and `webdavs://` are
+  accepted by the Connect dialog and `RemoteUri`, backed by `CurlBackend`:
+  PROPFIND listing with metadata and hidden filtering, GET/head, PUT without
+  overwrite unless requested, MKCOL, MOVE without overwrite, DELETE and
+  recursive delete. Covered by `tests/test_webdav.cpp` against the new local
+  `tests/webdav_test_server.py` (HTTP + Basic auth).
 
 - **Native trash and per-volume trash** (2027-01-01): Delete uses
   `IFileOperation` with the Recycle Bin on Windows and

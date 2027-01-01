@@ -103,6 +103,8 @@ int main(int argc, char *argv[])
     Vfs::instance().addBackend(std::make_shared<CurlBackend>(QStringLiteral("ftps")));
     Vfs::instance().addBackend(std::make_shared<CurlBackend>(QStringLiteral("ftpes")));
     Vfs::instance().addBackend(std::make_shared<CurlBackend>(QStringLiteral("sftp")));
+    Vfs::instance().addBackend(std::make_shared<CurlBackend>(QStringLiteral("webdav")));
+    Vfs::instance().addBackend(std::make_shared<CurlBackend>(QStringLiteral("webdavs")));
     Vfs::instance().addBackend(std::make_shared<SmbBackend>());
 
     QString startPath;

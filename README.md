@@ -77,13 +77,13 @@ launcher that desktop reads, so no payload path points at a missing file.
 | Platform | Package payload | Status |
 | --- | --- | --- |
 | Linux | `.deb` and `.tar.gz`: `bin/listista`, `applications/listista.desktop`, every hicolor PNG (16–256) and the scalable SVG plus `pixmaps` the entry names | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
-| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 78 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
+| FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 79 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
 | OpenBSD, NetBSD | `.tar.gz`: the same Unix install tree as Linux | Portable Qt source; no build has been run on either |
-| macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | Verified in CI on macOS with Qt 6.9.0: configure, build, all 78 test programs and the package |
-| Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; verified in CI on a real Windows runner (MSYS2/MinGW-w64): configure, build, all 78 test programs and the package |
+| macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | Verified in CI on macOS with Qt 6.9.0: configure, build, all 79 test programs and the package |
+| Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; verified in CI on a real Windows runner (MSYS2/MinGW-w64): configure, build, all 79 test programs and the package |
 | Haiku | none | Not a Listista target; Listi is the native Haiku application |
 
-The current development build has 78 passing off-screen test programs covering
+The current development build has 79 passing off-screen test programs covering
 the pure modules (RecentFiles (the bounded recently-modified walk), PathSafety, RemoteUri, SettingsSafety, ArchivePaths,
 MoveRecheck, FileHash, FileShred, FileListExport, TerminalLauncher, FlatScan,
 RecentFolders, RenameBatch, TextDiff, JobReport, Shelf, LayoutStore,
@@ -105,8 +105,8 @@ builds the real window and drives its keyboard, generated menus, settings
 round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
-On 31 December 2026 the CI workflow built the tree from source and ran all 78
-test programs on Linux, macOS, Windows and FreeBSD; every job passed. The
+On 1 January 2027 the CI workflow built the tree from source and ran all 79
+test programs on Linux, macOS, Windows and FreeBSD. The
 binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a first
 launch and renders a window (`--screenshot`). Every test that needs a window
 runs on the offscreen platform, so the suite never aborts on a headless
@@ -277,8 +277,10 @@ leave again.
 - Copy, move, new folder, rename, trash and permanent delete, with a progress
   dialog and cancel for big operations. Delete uses the native Recycle Bin on
   Windows and Trash on macOS; Linux and FreeBSD use the freedesktop trash,
-  with a per-volume trash folder for items on another volume. Restore puts an
-  entry back with its exact bytes and never replaces an existing name.
+  with a per-volume trash folder for items on another volume. Empty trash
+  visits the home trash and every per-volume trash that exists, moving each
+  entry through the recovery bin so Undo still works. Restore puts an entry
+  back with its exact bytes and never replaces an existing name.
   Further operations queue behind the current one instead of being refused.
   A move onto itself is a no-op, a folder cannot be moved into itself, and a
   cross-volume move keeps the source until the destination has been proved to
@@ -287,7 +289,8 @@ leave again.
   extended attributes survive. Symlinks and hard links are never followed by
   Delete, Empty trash or Secure delete.
 - Archives (zip, tar, 7z, rar, iso, …), FTP, FTPS (implicit and explicit),
-  SFTP and SMB browsed as folders; files are fetched out on demand. SFTP can
+  SFTP, SMB, WebDAV and WebDAVS browsed as folders; files are fetched out on
+  demand. SFTP can
   authenticate with a private key (with an optional passphrase, kept only in
   memory) and verify host keys against a known_hosts file. Split sets
   (`.z01`…`.zip`, `.001`…) are joined for reading; editing them in place is
@@ -429,10 +432,14 @@ leave again.
 - ARJ, CAB, LHA and RAR5 archives can be browsed and extracted, but not
   created: libarchive has readers for them but no writers, and Listista only
   writes archives through libarchive.
-- Archives and remote locations (FTP, FTPS, SFTP) can now be written to:
-  new folders, rename, delete and copy/move in. SMB has the same write code
-  (mkdir, rename, delete, upload) but `libsmbclient` is optional, so whether it
-  is available depends on the system.
+- Archives and remote locations (FTP, FTPS, SFTP, WebDAV) can now be written
+  to: new folders, rename, delete and copy/move in. SMB has the same write
+  code (mkdir, rename, delete, upload) but `libsmbclient` is optional, so
+  whether it is available depends on the system. WebDAV was verified
+  end-to-end against the local HTTP test server (`tests/webdav_test_server.py`):
+  PROPFIND listing with metadata, Basic auth, fetch/head, upload, mkdir,
+  rename, delete and recursive delete. WebDAVS uses the same code over HTTPS
+  through libcurl; no TLS test server is present in this environment.
 - SMB has never been run against a real server (`libsmbclient` is not in
   conda-forge and no root was available to install it). Explicit FTPS
   (`ftpes://`, AUTH TLS) and implicit FTPS (`ftps://`, TLS from the first

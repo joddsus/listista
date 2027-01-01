@@ -9,10 +9,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLocale>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QObject>
 #include <QStringList>
+#include <QUrl>
+#include <QXmlStreamReader>
 
 #include <curl/curl.h>
 
@@ -335,6 +338,268 @@ Entry parseListingLine(const QString &line)
     return entry;
 }
 
+bool isWebdavScheme(const QString &scheme)
+{
+    return scheme == QLatin1String("webdav") || scheme == QLatin1String("webdavs");
+}
+
+QString webdavUrlFor(const QString &scheme, const QString &authority, const QString &path,
+                     const QString &extraName = QString(), bool directory = false)
+{
+    QString host = authority;
+    const int at = host.lastIndexOf(QLatin1Char('@'));
+    if (at >= 0)
+        host = host.mid(at + 1);
+
+    QString clean = path;
+    if (clean.isEmpty())
+        clean = QStringLiteral("/");
+    if (!clean.startsWith(QLatin1Char('/')))
+        clean.prepend(QLatin1Char('/'));
+    QStringList segments = clean.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+    for (QString &segment : segments)
+        segment = QString::fromLatin1(QUrl::toPercentEncoding(segment));
+
+    const QString httpScheme = scheme == QLatin1String("webdavs") ? QStringLiteral("https")
+                                                                  : QStringLiteral("http");
+    QString url = httpScheme + QStringLiteral("://") + host + segments.join(QLatin1Char('/'));
+    if (!extraName.isEmpty()) {
+        if (!url.endsWith(QLatin1Char('/')))
+            url += QLatin1Char('/');
+        url += QString::fromLatin1(QUrl::toPercentEncoding(extraName));
+    }
+    if (directory && !url.endsWith(QLatin1Char('/')))
+        url += QLatin1Char('/');
+    return url;
+}
+
+void applyWebdavAuth(CURL *handle, const QString &authority)
+{
+    const int at = authority.lastIndexOf(QLatin1Char('@'));
+    if (at <= 0)
+        return;
+    const QString userinfo = authority.left(at);
+    const int colon = userinfo.indexOf(QLatin1Char(':'));
+    const QString user = colon >= 0 ? userinfo.left(colon) : userinfo;
+    const QString pass = colon >= 0 ? userinfo.mid(colon + 1) : QString();
+    const QByteArray credentials = (user + QLatin1Char(':') + pass).toUtf8();
+    curl_easy_setopt(handle, CURLOPT_USERPWD, credentials.constData());
+    curl_easy_setopt(handle, CURLOPT_HTTPAUTH, static_cast<long>(CURLAUTH_ANY));
+}
+
+QString webdavErrorMessage(long status, CURLcode result, const SshHostKeyState &state)
+{
+    if (status == 401)
+        return QStringLiteral("Authentication failed (HTTP 401).");
+    if (status == 403)
+        return QStringLiteral("The server refused the request (HTTP 403).");
+    if (status == 404)
+        return QStringLiteral("The item was not found on the server (HTTP 404).");
+    if (status == 412)
+        return QStringLiteral("The destination already exists on the server (HTTP 412).");
+    if (result == CURLE_OK || status == 0)
+        return state.error.isEmpty() ? describeCurlError(result) : state.error;
+    return describeCurlError(result) + QStringLiteral(" (HTTP %1)").arg(status);
+}
+
+struct WebdavReply
+{
+    QByteArray body;
+    long status = 0;
+    bool ok = false;
+    QString error;
+};
+
+WebdavReply webdavRequest(const QString &scheme, const QString &authority, const QByteArray &url,
+                          const QByteArray &method, const QByteArray &body,
+                          const QStringList &headers = QStringList(), bool follow = false)
+{
+    ensureCurl();
+    WebdavReply reply;
+    CURL *handle = curl_easy_init();
+    if (!handle) {
+        reply.error = QStringLiteral("Could not start the network client");
+        return reply;
+    }
+
+    curl_easy_setopt(handle, CURLOPT_URL, url.constData());
+    applyWebdavAuth(handle, authority);
+    curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, collect);
+    curl_easy_setopt(handle, CURLOPT_WRITEDATA, &reply.body);
+    curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
+    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(handle, CURLOPT_TIMEOUT, 120L);
+    curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
+    curl_easy_setopt(handle, CURLOPT_FAILONERROR, 1L);
+    // libcurl keeps the pointer for CURLOPT_CUSTOMREQUEST, so the bytes must
+    // outlive the perform call even if the caller passed a temporary.
+    const QByteArray methodBytes = method;
+    if (!methodBytes.isEmpty())
+        curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, methodBytes.constData());
+    if (!body.isEmpty()) {
+        curl_easy_setopt(handle, CURLOPT_POSTFIELDS, body.constData());
+        curl_easy_setopt(handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
+    }
+    struct curl_slist *list = nullptr;
+    for (const QString &header : headers)
+        list = curl_slist_append(list, header.toUtf8().constData());
+    if (list)
+        curl_easy_setopt(handle, CURLOPT_HTTPHEADER, list);
+    SshHostKeyState state;
+    const CURLcode result = curl_easy_perform(handle);
+    curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &reply.status);
+    if (list)
+        curl_slist_free_all(list);
+    curl_easy_cleanup(handle);
+    if (result == CURLE_OK && reply.status < 400) {
+        reply.ok = true;
+        reply.error.clear();
+    } else {
+        reply.error = webdavErrorMessage(reply.status, result, state);
+    }
+    return reply;
+}
+
+bool parseWebdavListing(const VfsUri &uri, bool includeHidden, const QByteArray &listing,
+                        QVector<Entry> *entries, QString *error)
+{
+    entries->clear();
+    QString requestPath = uri.path;
+    if (requestPath.isEmpty())
+        requestPath = QStringLiteral("/");
+    if (!requestPath.startsWith(QLatin1Char('/')))
+        requestPath.prepend(QLatin1Char('/'));
+    while (requestPath.size() > 1 && requestPath.endsWith(QLatin1Char('/')))
+        requestPath.chop(1);
+    const QString childPrefix = requestPath == QLatin1String("/") ? QStringLiteral("/")
+                                                                       : requestPath + QLatin1Char('/');
+
+    QXmlStreamReader xml(listing);
+    QString href;
+    bool inResponse = false;
+    bool inPropstat = false;
+    bool propstatOk = true;
+    bool propstatCollection = false;
+    bool propstatHasSize = false;
+    qint64 propstatSize = 0;
+    QDateTime propstatModified;
+    bool responseCollection = false;
+    bool responseHasSize = false;
+    qint64 responseSize = 0;
+    QDateTime responseModified;
+
+    const auto resetResponse = [&]() {
+        href.clear();
+        responseCollection = false;
+        responseHasSize = false;
+        responseSize = 0;
+        responseModified = QDateTime();
+    };
+    const auto finishResponse = [&]() {
+        if (!href.trimmed().isEmpty()) {
+            const QUrl url = QUrl::fromEncoded(href.trimmed().toUtf8());
+            QString path = url.path(QUrl::FullyDecoded);
+            if (!path.startsWith(QLatin1Char('/')))
+                path.prepend(QLatin1Char('/'));
+            while (path.size() > 1 && path.endsWith(QLatin1Char('/')))
+                path.chop(1);
+            if (path != requestPath && path.startsWith(childPrefix)) {
+                const QString name = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+                if (!name.isEmpty() && name != QLatin1String(".") && name != QLatin1String("..")
+                    && PathSafety::isSafePathComponent(name)
+                    && (includeHidden || !name.startsWith(QLatin1Char('.')))) {
+                    Entry entry;
+                    entry.name = name;
+                    entry.isDir = responseCollection;
+                    if (!entry.isDir && responseHasSize) {
+                        entry.size = responseSize;
+                        entry.hasSize = true;
+                    }
+                    entry.modified = responseModified;
+                    entries->append(entry);
+                }
+            }
+        }
+        resetResponse();
+    };
+
+    while (!xml.atEnd()) {
+        const QXmlStreamReader::TokenType token = xml.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            const QString name = xml.name().toString();
+            if (name == QLatin1String("response")) {
+                inResponse = true;
+                inPropstat = false;
+                resetResponse();
+            } else if (inResponse && name == QLatin1String("propstat")) {
+                inPropstat = true;
+                propstatOk = true;
+                propstatCollection = false;
+                propstatHasSize = false;
+                propstatSize = 0;
+                propstatModified = QDateTime();
+            } else if (inResponse && name == QLatin1String("href")) {
+                href = xml.readElementText();
+            } else if (inPropstat && name == QLatin1String("collection")) {
+                propstatCollection = true;
+            } else if (inPropstat && name == QLatin1String("getcontentlength")) {
+                bool ok = false;
+                const qint64 value = xml.readElementText().trimmed().toLongLong(&ok);
+                if (ok) {
+                    propstatSize = value;
+                    propstatHasSize = true;
+                }
+            } else if (inPropstat && name == QLatin1String("getlastmodified")) {
+                const QString text = xml.readElementText().trimmed();
+                QDateTime parsed = QDateTime::fromString(text, Qt::RFC2822Date);
+                if (!parsed.isValid())
+                    parsed = QDateTime::fromString(text, Qt::ISODate);
+                if (!parsed.isValid()) {
+                    // HTTP dates always end in GMT, which some Qt versions do
+                    // not accept in the RFC 2822 parser.
+                    const QDateTime gmt = QLocale::c().toDateTime(
+                        text, QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"));
+                    if (gmt.isValid())
+                        parsed = QDateTime(gmt.date(), gmt.time(), Qt::UTC);
+                }
+                if (parsed.isValid())
+                    propstatModified = parsed.toLocalTime();
+            } else if (inPropstat && name == QLatin1String("status")) {
+                const QString text = xml.readElementText();
+                if (!text.isEmpty() && !text.contains(QStringLiteral(" 200")))
+                    propstatOk = false;
+            }
+        } else if (token == QXmlStreamReader::EndElement) {
+            const QString name = xml.name().toString();
+            if (name == QLatin1String("propstat") && inPropstat) {
+                if (propstatOk) {
+                    responseCollection = responseCollection || propstatCollection;
+                    if (propstatHasSize) {
+                        responseHasSize = true;
+                        responseSize = propstatSize;
+                    }
+                    if (propstatModified.isValid())
+                        responseModified = propstatModified;
+                }
+                inPropstat = false;
+            } else if (name == QLatin1String("response") && inResponse) {
+                finishResponse();
+                inResponse = false;
+            }
+        }
+    }
+
+    if (xml.hasError()) {
+        if (error)
+            *error = QStringLiteral("The server's folder listing could not be read.");
+        entries->clear();
+        return false;
+    }
+    if (error)
+        error->clear();
+    return true;
+}
+
 } // namespace
 
 void setSshOptions(const SshAuth::Options &options)
@@ -357,6 +622,24 @@ CurlBackend::CurlBackend(QString scheme)
 bool CurlBackend::list(const VfsUri &uri, bool includeHidden, QVector<Entry> *entries,
                        QString *error)
 {
+    if (isWebdavScheme(m_scheme)) {
+        const QByteArray body = QByteArrayLiteral(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+            "<D:propfind xmlns:D=\"DAV:\"><D:prop><D:resourcetype/>"
+            "<D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>");
+        const QStringList headers = {QStringLiteral("Depth: 1"),
+                                     QStringLiteral("Content-Type: application/xml; charset=utf-8")};
+        const QByteArray url
+            = webdavUrlFor(m_scheme, uri.authority, uri.path, QString(), true).toUtf8();
+        const WebdavReply reply = webdavRequest(m_scheme, uri.authority, url,
+                                                QByteArrayLiteral("PROPFIND"), body, headers);
+        if (!reply.ok) {
+            if (error)
+                *error = reply.error;
+            return false;
+        }
+        return parseWebdavListing(uri, includeHidden, reply.body, entries, error);
+    }
     Q_UNUSED(includeHidden)
     ensureCurl();
 
@@ -489,8 +772,9 @@ bool CurlBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data
         return false;
     }
 
-    const QString remote = transportScheme(uri.scheme) + QStringLiteral("://") + uri.authority
-                           + uri.path;
+    const QString remote = isWebdavScheme(m_scheme)
+        ? webdavUrlFor(m_scheme, uri.authority, uri.path)
+        : transportScheme(uri.scheme) + QStringLiteral("://") + uri.authority + uri.path;
     const QByteArray url = remote.toUtf8();
 
     HeadSink sink{data, maxBytes, false};
@@ -498,6 +782,10 @@ bool CurlBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data
     applyTls(handle, m_scheme);
     SshHostKeyState sshState;
     applySsh(handle, m_scheme, uri.authority, &sshState);
+    if (isWebdavScheme(m_scheme)) {
+        applyWebdavAuth(handle, uri.authority);
+        curl_easy_setopt(handle, CURLOPT_FAILONERROR, 1L);
+    }
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, writeHead);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
@@ -519,6 +807,9 @@ bool CurlBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data
     }
 
     const CURLcode result = curl_easy_perform(handle);
+    long httpStatus = 0;
+    if (isWebdavScheme(m_scheme))
+        curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &httpStatus);
     curl_easy_cleanup(handle);
 
     // A write callback that took only what it wanted ends the transfer with
@@ -533,7 +824,9 @@ bool CurlBackend::fetchHead(const VfsUri &uri, qint64 maxBytes, QByteArray *data
             && cancelled())
             *error = QStringLiteral("Cancelled");
         else
-            *error = sshError(result, sshState);
+            *error = isWebdavScheme(m_scheme)
+                ? webdavErrorMessage(httpStatus, result, sshState)
+                : sshError(result, sshState);
     }
     return false;
 }
@@ -571,14 +864,19 @@ bool CurlBackend::fetchCancellableWithReplace(
         return false;
     }
 
-    const QString remote = transportScheme(uri.scheme) + QStringLiteral("://") + uri.authority
-                           + uri.path;
+    const QString remote = isWebdavScheme(m_scheme)
+        ? webdavUrlFor(m_scheme, uri.authority, uri.path)
+        : transportScheme(uri.scheme) + QStringLiteral("://") + uri.authority + uri.path;
     const QByteArray url = remote.toUtf8();
 
     curl_easy_setopt(handle, CURLOPT_URL, url.constData());
     applyTls(handle, m_scheme);
     SshHostKeyState sshState;
     applySsh(handle, m_scheme, uri.authority, &sshState);
+    if (isWebdavScheme(m_scheme)) {
+        applyWebdavAuth(handle, uri.authority);
+        curl_easy_setopt(handle, CURLOPT_FAILONERROR, 1L);
+    }
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, writeToFile);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &out);
     curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
@@ -592,6 +890,9 @@ bool CurlBackend::fetchCancellableWithReplace(
     }
 
     const CURLcode result = curl_easy_perform(handle);
+    long httpStatus = 0;
+    if (isWebdavScheme(m_scheme))
+        curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &httpStatus);
     const bool flushed = out.flush();
     out.close();
     curl_easy_cleanup(handle);
@@ -600,10 +901,12 @@ bool CurlBackend::fetchCancellableWithReplace(
         if (error) {
             if (result == CURLE_ABORTED_BY_CALLBACK && cancelled && cancelled())
                 *error = QStringLiteral("Cancelled");
+            else if (result != CURLE_OK)
+                *error = isWebdavScheme(m_scheme)
+                    ? webdavErrorMessage(httpStatus, result, sshState)
+                    : sshError(result, sshState);
             else
-                *error = result != CURLE_OK
-                    ? sshError(result, sshState)
-                    : QStringLiteral("Could not finish writing %1").arg(targetFile);
+                *error = QStringLiteral("Could not finish writing %1").arg(targetFile);
         }
         QFile::remove(staged);
         return false;
@@ -625,6 +928,25 @@ bool CurlBackend::mkdir(const VfsUri &parent, const QString &name, QString *erro
         if (error)
             *error = QStringLiteral("Invalid characters in the path.");
         return false;
+    }
+    if (isWebdavScheme(m_scheme)) {
+        if (!PathSafety::isSafePathComponent(name)) {
+            if (error)
+                *error = QStringLiteral("Invalid folder name.");
+            return false;
+        }
+        const WebdavReply reply = webdavRequest(
+            m_scheme, parent.authority,
+            webdavUrlFor(m_scheme, parent.authority, parent.path, name).toUtf8(),
+            QByteArrayLiteral("MKCOL"), QByteArray());
+        if (!reply.ok) {
+            if (error)
+                *error = reply.error;
+            return false;
+        }
+        if (error)
+            error->clear();
+        return true;
     }
     ensureCurl();
     const QString url = urlFor(parent);
@@ -679,6 +1001,31 @@ bool CurlBackend::remove(const VfsUri &uri, bool recursive, QString *error)
         if (error)
             *error = QStringLiteral("Invalid characters in the path.");
         return false;
+    }
+    if (isWebdavScheme(m_scheme)) {
+        if (recursive) {
+            QVector<Entry> entries;
+            QString listError;
+            if (Vfs::instance().listNames(uri.toString(), true, &entries, &listError)) {
+                for (const Entry &entry : entries) {
+                    const QString childUri = VfsUri::childUri(uri.toString(), entry.name);
+                    if (!remove(VfsUri::parse(childUri), true, error))
+                        return false;
+                }
+            }
+        }
+        const WebdavReply reply = webdavRequest(
+            m_scheme, uri.authority,
+            webdavUrlFor(m_scheme, uri.authority, uri.path).toUtf8(),
+            QByteArrayLiteral("DELETE"), QByteArray());
+        if (!reply.ok) {
+            if (error)
+                *error = reply.error;
+            return false;
+        }
+        if (error)
+            error->clear();
+        return true;
     }
     const QString parentUrl = urlFor(VfsUri::parse(VfsUri::parentUri(uri.toString())));
 
@@ -755,6 +1102,39 @@ bool CurlBackend::rename(const VfsUri &uri, const QString &newName, QString *new
             *error = QStringLiteral("Invalid characters in the path.");
         return false;
     }
+    if (isWebdavScheme(m_scheme)) {
+        if (!PathSafety::isSafePathComponent(newName)) {
+            if (error)
+                *error = QStringLiteral("Invalid file name.");
+            return false;
+        }
+        const int lastSlash = uri.path.lastIndexOf(QLatin1Char('/'));
+        const QString parentPath = lastSlash >= 0 ? uri.path.left(lastSlash) : QString();
+        const QString destination
+            = webdavUrlFor(m_scheme, uri.authority, parentPath, newName);
+        const QStringList headers = {QStringLiteral("Destination: ") + destination,
+                                     QStringLiteral("Overwrite: F")};
+        const WebdavReply reply = webdavRequest(
+            m_scheme, uri.authority,
+            webdavUrlFor(m_scheme, uri.authority, uri.path).toUtf8(),
+            QByteArrayLiteral("MOVE"), QByteArray(), headers);
+        if (!reply.ok) {
+            if (error)
+                *error = reply.error;
+            return false;
+        }
+        if (newUri) {
+            VfsUri u = uri;
+            if (lastSlash >= 0)
+                u.path = u.path.left(lastSlash + 1) + newName;
+            else
+                u.path = QLatin1Char('/') + newName;
+            *newUri = u.toString();
+        }
+        if (error)
+            error->clear();
+        return true;
+    }
     ensureCurl();
     const QString parentUrl = urlFor(VfsUri::parse(VfsUri::parentUri(uri.toString())));
     const QString leaf = vfsLeafName(uri.toString());
@@ -828,7 +1208,13 @@ bool CurlBackend::put(const VfsUri &targetDir, const QString &name, const QStrin
 bool CurlBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
                                  const QString &localFile, QString *error, bool replaceExisting)
 {
-    Q_UNUSED(replaceExisting)
+    if (isWebdavScheme(m_scheme)
+        && (hasControlChars(targetDir.path) || hasControlChars(name)
+            || !PathSafety::isSafePathComponent(name))) {
+        if (error)
+            *error = QStringLiteral("Invalid characters in the path.");
+        return false;
+    }
     ensureCurl();
     FILE *fp = nullptr;
 #ifdef _WIN32
@@ -854,11 +1240,24 @@ bool CurlBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
         return false;
     }
 
-    const QString url = urlFor(targetDir) + name;
+    const bool webdav = isWebdavScheme(m_scheme);
+    const QString url = webdav ? webdavUrlFor(m_scheme, targetDir.authority, targetDir.path, name)
+                               : urlFor(targetDir) + name;
     curl_easy_setopt(handle, CURLOPT_URL, url.toUtf8().constData());
     applyTls(handle, m_scheme);
     SshHostKeyState sshState;
     applySsh(handle, m_scheme, targetDir.authority, &sshState);
+    struct curl_slist *headers = nullptr;
+    if (webdav) {
+        applyWebdavAuth(handle, targetDir.authority);
+        curl_easy_setopt(handle, CURLOPT_FAILONERROR, 1L);
+        // PUT overwrites by default. Refuse to replace an existing file unless
+        // the caller already asked for that, and let the server enforce it.
+        if (!replaceExisting)
+            headers = curl_slist_append(headers, "If-None-Match: *");
+        if (headers)
+            curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers);
+    }
     curl_easy_setopt(handle, CURLOPT_UPLOAD, 1L);
     curl_easy_setopt(handle, CURLOPT_READDATA, fp);
     if (size >= 0)
@@ -868,12 +1267,18 @@ bool CurlBackend::putWithReplace(const VfsUri &targetDir, const QString &name,
     curl_easy_setopt(handle, CURLOPT_USERAGENT, "Listista/0.1");
 
     const CURLcode result = curl_easy_perform(handle);
+    long httpStatus = 0;
+    if (webdav)
+        curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &httpStatus);
+    if (headers)
+        curl_slist_free_all(headers);
     curl_easy_cleanup(handle);
     fclose(fp);
 
     if (result != CURLE_OK) {
         if (error)
-            *error = sshError(result, sshState);
+            *error = webdav ? webdavErrorMessage(httpStatus, result, sshState)
+                            : sshError(result, sshState);
         return false;
     }
     if (error)

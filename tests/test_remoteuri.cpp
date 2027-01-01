@@ -17,6 +17,8 @@ void TestRemoteUri::schemes()
 {
     QVERIFY(RemoteUri::isSupportedScheme(QStringLiteral("ftp")));
     QVERIFY(RemoteUri::isSupportedScheme(QStringLiteral("SFTP")));
+    QVERIFY(RemoteUri::isSupportedScheme(QStringLiteral("webdav")));
+    QVERIFY(RemoteUri::isSupportedScheme(QStringLiteral("WebDAVS")));
     QVERIFY(!RemoteUri::isSupportedScheme(QStringLiteral("http")));
 }
 

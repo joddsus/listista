@@ -5605,16 +5605,64 @@ void addVolumeBasesUnderTopDir(const QString &topDir, QStringList *bases)
                          bases);
 }
 
-QStringList existingTrashBases(const QStringList &paths)
+QStringList trashVolumeRoots()
 {
-    QStringList bases;
-    addTrashBaseIfExists(trashBaseDir(), &bases);
+    QStringList roots;
     const QList<QStorageInfo> volumes = QStorageInfo::mountedVolumes();
     for (const QStorageInfo &volume : volumes) {
         if (!volume.isValid() || !volume.isReady())
             continue;
-        addVolumeBasesUnderTopDir(QDir::cleanPath(volume.rootPath()), &bases);
+        const QString root = QDir::cleanPath(volume.rootPath());
+        if (!root.isEmpty())
+            roots.append(root);
     }
+#if defined(Q_OS_LINUX)
+    // In containers QStorageInfo can miss a mount that is listed in
+    // /proc/mounts (for example /dev/shm), and a missing root would leave
+    // that volume's trash out of Empty trash. Read the mount table directly.
+    QFile mounts(QStringLiteral("/proc/mounts"));
+    if (mounts.open(QIODevice::ReadOnly)) {
+        // readAll instead of readLine: /proc files report size 0, and atEnd()
+        // on some Qt builds treats such a file as already finished.
+        const QList<QByteArray> lines = mounts.readAll().split('\n');
+        for (const QByteArray &rawLine : lines) {
+            const QByteArray line = rawLine.trimmed();
+            const QList<QByteArray> fields = line.split(' ');
+            if (fields.size() < 2)
+                continue;
+            QByteArray raw = fields.at(1);
+            QByteArray decoded;
+            for (int i = 0; i < raw.size(); ++i) {
+                if (raw.at(i) == '\\' && i + 3 < raw.size()
+                    && raw.at(i + 1) >= '0' && raw.at(i + 1) <= '7'
+                    && raw.at(i + 2) >= '0' && raw.at(i + 2) <= '7'
+                    && raw.at(i + 3) >= '0' && raw.at(i + 3) <= '7') {
+                    decoded.append(static_cast<char>((raw.at(i + 1) - '0') * 64
+                                                     + (raw.at(i + 2) - '0') * 8
+                                                     + (raw.at(i + 3) - '0')));
+                    i += 3;
+                } else {
+                    decoded.append(raw.at(i));
+                }
+            }
+            if (!decoded.isEmpty()) {
+                const QString root = QDir::cleanPath(QFile::decodeName(decoded));
+                if (!root.isEmpty())
+                    roots.append(root);
+            }
+        }
+    }
+#endif
+    roots.removeDuplicates();
+    return roots;
+}
+
+QStringList existingTrashBases(const QStringList &paths)
+{
+    QStringList bases;
+    addTrashBaseIfExists(trashBaseDir(), &bases);
+    for (const QString &root : trashVolumeRoots())
+        addVolumeBasesUnderTopDir(root, &bases);
     for (const QString &path : paths) {
         const QString parent = QFileInfo(path).absolutePath();
         if (!parent.isEmpty())
@@ -5626,6 +5674,17 @@ QStringList existingTrashBases(const QStringList &paths)
 #endif
 
 } // namespace
+
+QStringList trashBases()
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    return existingTrashBases(QStringList());
+#elif defined(Q_OS_WIN)
+    return {QFileInfo(trashFolderPath()).absolutePath()};
+#else
+    return {};
+#endif
+}
 
 QString trashBaseForPath(const QString &path, QString *topDir)
 {
@@ -6142,29 +6201,47 @@ bool restoreLocalPaths(const QStringList &paths, QStringList *restored, QString 
 
 bool emptyTrash(QString *error)
 {
-    const QString base = trashBaseDir();
-    const QString filesDir = base + QStringLiteral("/files");
-    const QString infoDir = base + QStringLiteral("/info");
-
     const Progress noProgress;
-    QDir files(filesDir);
-    // System includes entries whose target does not stat, so a dangling symlink
-    // is emptied too instead of hiding in the trash forever.
-    for (const QString &name : files.entryList(QDir::AllEntries | QDir::System
-                                              | QDir::NoDotAndDotDot)) {
-        // A folder symlink in the trash is a link, not the folder it points at.
-        if (!removeTreeLocal(filesDir + QLatin1Char('/') + name, error, noProgress))
-            return false;
-    }
+    const auto emptyBase = [&](const QString &base) -> bool {
+        const QString filesDir = base + QStringLiteral("/files");
+        const QString infoDir = base + QStringLiteral("/info");
 
-    QDir info(infoDir);
-    for (const QString &name : info.entryList(QDir::Files)) {
-        if (!QFile::remove(infoDir + QLatin1Char('/') + name)) {
-            if (error)
-                *error = QObject::tr("Could not remove %1 from the trash").arg(name);
-            return false;
+        QDir files(filesDir);
+        // System includes entries whose target does not stat, so a dangling
+        // symlink is emptied too instead of hiding in the trash forever.
+        for (const QString &name : files.entryList(QDir::AllEntries | QDir::System
+                                                  | QDir::NoDotAndDotDot)) {
+            // A folder symlink in the trash is a link, not the folder it points at.
+            if (!removeTreeLocal(filesDir + QLatin1Char('/') + name, error, noProgress))
+                return false;
         }
+
+        QDir info(infoDir);
+        for (const QString &name : info.entryList(QDir::Files)) {
+            if (!QFile::remove(infoDir + QLatin1Char('/') + name)) {
+                if (error)
+                    *error = QObject::tr("Could not remove %1 from the trash").arg(name);
+                return false;
+            }
+        }
+        return true;
+    };
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    // A file on another volume goes to that volume's trash, not to the home
+    // trash. Emptying the trash has to visit every trash base or those files
+    // stay behind while the command reports success.
+    QStringList bases = existingTrashBases(QStringList());
+    if (!bases.contains(trashBaseDir()))
+        bases.prepend(trashBaseDir());
+    for (const QString &base : bases) {
+        if (!emptyBase(base))
+            return false;
     }
+#else
+    if (!emptyBase(trashBaseDir()))
+        return false;
+#endif
 
     return true;
 }
@@ -6174,9 +6251,19 @@ QByteArray trashRecordedPath(const QString &infoPath)
     return trashOriginalPathBytes(infoPath);
 }
 
-bool removeTrashInfo(const QStringList &fileNames, QString *error)
+QString resolveTrashRecordedPath(const QString &base, const QByteArray &recorded)
 {
-    const QString infoDir = trashBaseDir() + QStringLiteral("/info");
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    return resolveFreedesktopOriginal(base, recorded);
+#else
+    Q_UNUSED(base)
+    return QString::fromUtf8(recorded);
+#endif
+}
+
+bool removeTrashInfoInBase(const QString &base, const QStringList &fileNames, QString *error)
+{
+    const QString infoDir = base + QStringLiteral("/info");
     for (const QString &name : fileNames) {
         const QString infoPath = infoDir + QLatin1Char('/') + name + QStringLiteral(".trashinfo");
         if (!QFileInfo::exists(infoPath))
@@ -6188,6 +6275,11 @@ bool removeTrashInfo(const QStringList &fileNames, QString *error)
         }
     }
     return true;
+}
+
+bool removeTrashInfo(const QStringList &fileNames, QString *error)
+{
+    return removeTrashInfoInBase(QFileInfo(trashFolderPath()).absolutePath(), fileNames, error);
 }
 
 FileOps::CopyStatus copyRecursively(const QString &source, const QString &target, QString *error,

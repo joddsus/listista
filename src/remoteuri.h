@@ -3,7 +3,7 @@
 #include <QString>
 #include <QStringList>
 
-// Helpers for validating and building remote (FTP/FTPS/SFTP/SMB) URIs. Kept
+// Helpers for validating and building remote (FTP/FTPS/SFTP/SMB/WebDAV) URIs. Kept
 // free of widgets so the rules can be tested without a GUI.
 namespace RemoteUri {
 

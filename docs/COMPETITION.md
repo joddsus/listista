@@ -101,8 +101,14 @@ Have (in the tree, covered by the off-screen suite):
   fresh `<archive name> extracted` folder (`file.extract`) or next to the
   archive itself (`file.extractHere`), which is the plain action Dolphin,
   Thunar, Nautilus, Explorer and Files all offer under that name.
-- SFTP, FTP, explicit and implicit FTPS over libcurl, SMB through
-  libsmbclient when it is present; credentials redacted in the UI.
+- SFTP, FTP, explicit and implicit FTPS and WebDAV/WebDAVS over libcurl, SMB
+  through libsmbclient when it is present; credentials redacted in the UI.
+  WebDAV supports PROPFIND listing with metadata and hidden-file filtering,
+  GET/head, PUT (no overwrite unless replace is chosen), MKCOL, MOVE (refuses
+  an existing destination), DELETE and recursive deletion. Covered by
+  `tests/test_webdav.cpp` against `tests/webdav_test_server.py` (plain HTTP
+  with Basic auth; WebDAVS uses the same code over TLS and is not exercised
+  against a TLS server here).
 - Checksums: SHA-256/SHA-1/MD5, plus interoperable SFV and GNU SHA-256
   manifests (create and verify).
 - Duplicate finder (size, then partial, then full hash), folder compare with
@@ -144,7 +150,14 @@ globs and regex were covered is now true. A stabilization pass on the same
 day fixed invalid glob validation, inconsistent sorting of unknown sizes and
 dates, missing folder and remote metadata, a server-password leak in the
 Folder column, tooltip and Copy path, duplicate-Shelf messages and the
-per-search task leak; each fix has an automated test.
+per-search task leak; each fix has an automated test. The same day's trash
+pass fixed Empty trash ignoring per-volume trashes on Linux and FreeBSD (the
+home trash and every per-volume trash now go through the recovery bin, and a
+raw name's relative volume record is resolved before Undo), and added the
+WebDAV/WebDAVS backend above with a local test server; covered by
+`TestFileOps::emptyTrashEmptiesVolumeTrashBases`,
+`TestPreviewWindow::emptyingTheTrashEmptiesVolumeTrash` and
+`tests/test_webdav.cpp`.
 
 Not there yet, in the order that matters for a general audience, with the
 reason each was skipped in this pass:
@@ -160,20 +173,20 @@ reason each was skipped in this pass:
    entries that exist on only one side is a destructive policy decision (which
    direction, what to delete, what to keep) that needs the user's choice; only
    the non-destructive compare is shipped.
-3. **WebDAV** (SFTP/SMB/FTP/FTPS are there; libcurl speaks WebDAV but the
-   address parser and backend do not). Skipped: it needs a new backend plus
-   URL/credential parsing and a real WebDAV test server; too large for this
-   pass and not verifiable offline.
-4. **Permission/ACL editing beyond the POSIX mode bits** (Linux ACLs, macOS
+3. **Permission/ACL editing beyond the POSIX mode bits** (Linux ACLs, macOS
    ACLs, Windows security descriptors). Skipped: no libacl/polkit or platform
    ACL test environment is available here, and the dialog is platform-specific.
-5. **Thumbnails for video and documents**, and a thumbnail cache on disk.
+4. **Thumbnails for video and documents**, and a thumbnail cache on disk.
    Skipped: video and document previews need ffmpeg/PDF/office tools that are
    not project dependencies or present in this build environment.
-6. **A plugin/extension surface** for custom filesystems and columns. Skipped:
+5. **A plugin/extension surface** for custom filesystems and columns. Skipped:
    it is an architecture-level API and sandbox decision, not a single gap.
-7. **Native macOS/Windows packaging polish** (dmg, bundled Qt runtime).
+6. **Native macOS/Windows packaging polish** (dmg, bundled Qt runtime).
    Skipped: release/packaging work, not application behaviour.
+7. **Native Windows Recycle Bin Empty trash and macOS per-volume trashes.**
+   Empty trash on Windows still visits only the freedesktop-layout trash and
+   is not offered in Places; on macOS it still visits `~/.Trash` only. The
+   Linux/FreeBSD path now covers the home trash and every per-volume trash.
 
 ## Performance: what is measured
 

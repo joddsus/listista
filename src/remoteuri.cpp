@@ -23,7 +23,8 @@ bool isSupportedScheme(const QString &scheme)
     const QString lower = scheme.toLower();
     return lower == QStringLiteral("ftp") || lower == QStringLiteral("ftpes")
         || lower == QStringLiteral("ftps") || lower == QStringLiteral("sftp")
-        || lower == QStringLiteral("smb");
+        || lower == QStringLiteral("smb") || lower == QStringLiteral("webdav")
+        || lower == QStringLiteral("webdavs");
 }
 
 bool isValidHost(const QString &host)

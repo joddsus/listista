@@ -51,6 +51,7 @@ private slots:
     void moveSymlinkKeepsTargetContents();
     void emptyTrashKeepsSymlinkTarget();
     void emptyTrashRemovesDanglingSymlink();
+    void emptyTrashEmptiesVolumeTrashBases();
     void trashKeepsDanglingEntryWithSameName();
     void movePreservesModeAndLinks();
     void moveKeepsSourceWhenItChangesDuringCopy();
@@ -719,6 +720,66 @@ void TestFileOps::emptyTrashRemovesDanglingSymlink()
     QVERIFY(error.isEmpty());
     // A dangling symlink is an entry too: the trash must end up empty.
     QVERIFY(!QFileInfo(entry).isSymLink());
+}
+
+void TestFileOps::emptyTrashEmptiesVolumeTrashBases()
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    QTemporaryDir other(QStringLiteral("/dev/shm/listista-emptyvolume-XXXXXX"));
+    if (!other.isValid())
+        QSKIP("this machine has no second filesystem to trash on");
+    struct stat here = {};
+    struct stat there = {};
+    if (::stat(QFile::encodeName(home.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0
+        || here.st_dev == there.st_dev) {
+        QSKIP("the second folder is on the same filesystem as the home trash");
+    }
+    DataHomeGuard guard(home.path());
+
+    const QString homeSource = QDir(home.path()).filePath(QStringLiteral("home.bin"));
+    writeFile(homeSource, QByteArray("home trash"));
+    const QString volumeSource = QDir(other.path()).filePath(QStringLiteral("volume.bin"));
+    writeFile(volumeSource, QByteArray("volume trash"));
+
+    const FileOps::TrashResult homeMoved = FileOps::moveToTrashDetailed({homeSource});
+    QVERIFY2(homeMoved.failed.isEmpty(), qPrintable(homeMoved.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(homeMoved.trashed.size(), 1);
+    const FileOps::TrashResult volumeMoved = FileOps::moveToTrashDetailed({volumeSource});
+    TestPlatform::VolumeTrashCleanup cleanup;
+    cleanup.add(volumeMoved.bases.value(0));
+    QVERIFY2(volumeMoved.failed.isEmpty(), qPrintable(volumeMoved.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(volumeMoved.trashed.size(), 1);
+
+    const QString homeBase = homeMoved.bases.value(0);
+    const QString volumeBase = volumeMoved.bases.value(0);
+    QVERIFY(!volumeBase.isEmpty());
+    QVERIFY(volumeBase != homeBase);
+    // Empty trash has to find the volume trash beside the home trash.
+    QVERIFY2(FileOps::trashBases().contains(volumeBase), qPrintable(volumeBase));
+
+    const QString homeStored = homeBase + QStringLiteral("/files/") + homeMoved.names.first();
+    const QString homeInfo
+        = homeBase + QStringLiteral("/info/") + homeMoved.names.first() + QStringLiteral(".trashinfo");
+    const QString volumeStored = volumeBase + QStringLiteral("/files/") + volumeMoved.names.first();
+    const QString volumeInfo = volumeBase + QStringLiteral("/info/") + volumeMoved.names.first()
+        + QStringLiteral(".trashinfo");
+    QVERIFY2(QFileInfo::exists(homeStored), qPrintable(homeStored));
+    QVERIFY2(QFileInfo::exists(volumeStored), qPrintable(volumeStored));
+    QVERIFY2(QFileInfo::exists(volumeInfo), qPrintable(volumeInfo));
+
+    QString error;
+    QVERIFY2(FileOps::emptyTrash(&error), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(homeStored));
+    QVERIFY(!QFileInfo::exists(homeInfo));
+    // The volume entry and its record must go too, not just the home trash.
+    QVERIFY2(!QFileInfo::exists(volumeStored), qPrintable(volumeStored));
+    QVERIFY2(!QFileInfo::exists(volumeInfo), qPrintable(volumeInfo));
+#else
+    QSKIP("per-volume freedesktop trash exists only on Linux and FreeBSD");
+#endif
 }
 
 void TestFileOps::trashKeepsDanglingEntryWithSameName()

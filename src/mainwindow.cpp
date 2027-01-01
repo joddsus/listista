@@ -4135,10 +4135,12 @@ void MainWindow::registerCommands()
                       auto *scheme = new QComboBox(&dialog);
                       scheme->addItems({QStringLiteral("ftp"), QStringLiteral("ftpes"),
                                        QStringLiteral("ftps"), QStringLiteral("sftp"),
-                                       QStringLiteral("smb")});
+                                       QStringLiteral("smb"), QStringLiteral("webdav"),
+                                       QStringLiteral("webdavs")});
                       scheme->setToolTip(tr("ftpes upgrades a plain FTP connection with TLS "
                                             "(explicit FTPS), ftps uses TLS from the first byte "
-                                            "(implicit FTPS)."));
+                                            "(implicit FTPS). webdav is plain HTTP WebDAV and "
+                                            "webdavs is WebDAV over TLS."));
                       auto *host = new QLineEdit(&dialog);
                       auto *port = new QLineEdit(&dialog);
                       auto *user = new QLineEdit(&dialog);
@@ -4773,20 +4775,40 @@ void MainWindow::registerCommands()
 
     registry.add({QStringLiteral("file.emptyTrash"), tr("Empty trash"), tr("Files"),
                   [this](CommandContext &) {
+                      // Linux and FreeBSD keep one trash per volume beside the
+                      // home trash, so Empty trash visits every trash folder
+                      // that exists for this user. The native macOS Trash has
+                      // no .trashinfo records; each entry still moves to the
+                      // recovery bin, where Undo puts it back into the Trash.
+                      struct TrashLocation
+                      {
+                          QString base; // empty when there is no record folder
+                          QString filesDir;
+                          QString infoDir;
+                      };
+                      struct TrashEntry
+                      {
+                          TrashLocation location;
+                          QString name;
+                      };
+                      QVector<TrashLocation> locations;
 #if defined(Q_OS_MACOS)
-                      // The native Trash has no .trashinfo records; each entry
-                      // still moves to the recovery bin, where Undo puts it
-                      // back into the Trash.
-                      const QString filesDir = QDir::homePath() + QStringLiteral("/.Trash");
-                      const QString infoDir;
+                      locations.append({QString(),
+                                        QDir::homePath() + QStringLiteral("/.Trash"), QString()});
 #else
-                      const QString filesDir = FileOps::trashFolderPath();
-                      const QString infoDir
-                          = QFileInfo(filesDir).absolutePath() + QStringLiteral("/info");
+                      for (const QString &base : FileOps::trashBases())
+                          locations.append({base, base + QStringLiteral("/files"),
+                                            base + QStringLiteral("/info")});
 #endif
-                      const QStringList names = QDir(filesDir).entryList(
-                          QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
-                      if (names.isEmpty()) {
+                      QVector<TrashEntry> entries;
+                      for (const TrashLocation &location : locations) {
+                          const QStringList names = QDir(location.filesDir).entryList(
+                              QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                              | QDir::System);
+                          for (const QString &name : names)
+                              entries.append({location, name});
+                      }
+                      if (entries.isEmpty()) {
                           statusBar()->showMessage(tr("The trash is already empty."), 3000);
                           return;
                       }
@@ -4796,7 +4818,7 @@ void MainWindow::registerCommands()
                           tr("Remove %1 item(s) from the trash? They go to Listista's recovery "
                              "bin, where Undo can bring them back until it is emptied with "
                              "\"Empty deleted files\".")
-                              .arg(itemCount(int(names.size()))),
+                              .arg(itemCount(int(entries.size()))),
                           QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
                       if (answer != QMessageBox::Yes)
                           return;
@@ -4809,39 +4831,52 @@ void MainWindow::registerCommands()
                       // keep the path the trash shows, as before.
                       struct RawTrashItem
                       {
+                          QString base;
                           QString storedPath;
                           QString storedName;
                           QString folder;
                           QByteArray leaf;
                       };
                       QStringList paths;
+                      QHash<QString, QString> baseForStoredPath;
                       QVector<RawTrashItem> rawItems;
-                      for (const QString &name : names) {
-                          const QString storedPath = QDir(filesDir).filePath(name);
+                      for (const TrashEntry &entry : entries) {
+                          const QString storedPath
+                              = QDir(entry.location.filesDir).filePath(entry.name);
                           const QByteArray recorded
-                              = infoDir.isEmpty()
+                              = entry.location.infoDir.isEmpty()
                               ? QByteArray()
-                              : FileOps::trashRecordedPath(
-                                    QDir(infoDir).filePath(name + QStringLiteral(".trashinfo")));
+                              : FileOps::trashRecordedPath(QDir(entry.location.infoDir)
+                                                               .filePath(entry.name
+                                                                        + QStringLiteral(".trashinfo")));
                           const int slash = recorded.lastIndexOf('/');
                           const QByteArray leaf = slash >= 0 ? recorded.mid(slash + 1) : recorded;
-                          if (slash > 0 && RawName::isLossy(leaf)
-                              && RawName::isPlainName(leaf)) {
+                          if (RawName::isLossy(leaf) && RawName::isPlainName(leaf)) {
+                              // A per-volume record is relative to its volume
+                              // root, so resolve it before handing the folder
+                              // to the recovery bin. The lossy conversion here
+                              // only affects the leaf, which is kept separately
+                              // as bytes.
+                              const QString resolved
+                                  = FileOps::resolveTrashRecordedPath(entry.location.base, recorded);
                               RawTrashItem item;
+                              item.base = entry.location.base;
                               item.storedPath = storedPath;
-                              item.storedName = name;
-                              item.folder = QFile::decodeName(recorded.left(slash));
+                              item.storedName = entry.name;
+                              item.folder = QFileInfo(resolved).absolutePath();
                               item.leaf = leaf;
                               rawItems.append(item);
                           } else {
                               paths.append(storedPath);
+                              if (!entry.location.base.isEmpty())
+                                  baseForStoredPath.insert(storedPath, entry.location.base);
                           }
                       }
 
                       auto stored = std::make_shared<QVector<RecoveryBin::Item>>();
                       startTask(tr("Emptying the trash"),
-                                [paths, rawItems, infoDir, stored](FileOps::Progress &progress,
-                                                                   QString *error) {
+                                [paths, rawItems, baseForStoredPath, stored](
+                                    FileOps::Progress &progress, QString *error) {
                             RecoveryBin::TakeResult taken;
                             if (!paths.isEmpty()) {
                                 taken = RecoveryBin::take(paths, RecoveryBin::sessionRoot(),
@@ -4869,18 +4904,30 @@ void MainWindow::registerCommands()
                             // there, so their .trashinfo records go too. The bin
                             // names a raw entry by its original folder, so those
                             // are matched through the trash's own stored name.
-                            QStringList removed;
+                            QHash<QString, QStringList> removedByBase;
                             for (const RecoveryBin::Item &item : taken.stored) {
-                                if (item.rawName.isEmpty())
-                                    removed.append(QFileInfo(item.originalPath).fileName());
+                                if (item.rawName.isEmpty()) {
+                                    const QString base = baseForStoredPath.value(item.originalPath);
+                                    if (!base.isEmpty())
+                                        removedByBase[base].append(
+                                            QFileInfo(item.originalPath).fileName());
+                                }
                             }
                             for (const RawTrashItem &item : rawItems) {
-                                if (!QFile::exists(item.storedPath))
-                                    removed.append(item.storedName);
+                                if (!QFile::exists(item.storedPath) && !item.base.isEmpty())
+                                    removedByBase[item.base].append(item.storedName);
                             }
                             QString infoError;
-                            if (!infoDir.isEmpty() && !removed.isEmpty()
-                                && !FileOps::removeTrashInfo(removed, &infoError)) {
+                            bool infoFailed = false;
+                            for (auto it = removedByBase.constBegin();
+                                 it != removedByBase.constEnd(); ++it) {
+                                if (!FileOps::removeTrashInfoInBase(it.key(), it.value(),
+                                                                    &infoError)) {
+                                    infoFailed = true;
+                                    break;
+                                }
+                            }
+                            if (infoFailed) {
                                 if (error)
                                     *error = infoError;
                             } else if (!taken.error.isEmpty() && error) {

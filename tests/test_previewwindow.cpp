@@ -747,6 +747,7 @@ private slots:
     void renamingAnOrdinaryNameIsUndoneToo();
     void emptyingTheTrashKeepsARawName();
     void emptyingTheTrashKeepsAnOrdinaryEntry();
+    void emptyingTheTrashEmptiesVolumeTrash();
     void damagedRawPayloadPastesNothing();
     void pastingIntoTheSourceFolderLeavesItAlone();
     void rawConflictReplaceSwapsTheBytes();
@@ -1608,6 +1609,98 @@ void TestPreviewWindow::emptyingTheTrashKeepsAnOrdinaryEntry()
     QVERIFY(!QFile::exists(source));
     QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 5000);
     window.close();
+}
+
+// Emptying the trash has to visit the per-volume trash folder as well as the
+// home trash. A raw name there is recorded relative to the volume root, so the
+// recovery bin must get the resolved folder or Undo cannot put it back.
+void TestPreviewWindow::emptyingTheTrashEmptiesVolumeTrash()
+{
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || !defined(Q_OS_UNIX)
+    QSKIP("This case checks the freedesktop per-volume trash.");
+#else
+    QTemporaryDir other(QStringLiteral("/dev/shm/listista-emptyvolume-XXXXXX"));
+    if (!other.isValid())
+        QSKIP("this machine has no second filesystem for a per-volume trash");
+    struct stat here = {};
+    struct stat there = {};
+    if (::stat(QFile::encodeName(m_config.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0
+        || here.st_dev == there.st_dev) {
+        QSKIP("the second folder is on the same filesystem as the home trash");
+    }
+
+    const QByteArray name = QByteArrayLiteral("raw-volume-empty-\xff.txt");
+    const QByteArray source = RawName::path(QFile::encodeName(other.path()), name);
+    if (!makeRawFile(source, QByteArrayLiteral("from the volume trash")))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("startup/source"),
+                      QUrl::fromLocalFile(other.path()).toString());
+    settings.sync();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("raw-volume-empty-\\xFF.txt")));
+
+    runCommand(QStringLiteral("file.trash"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) != 0, 5000);
+
+    QString volumeBase;
+    for (const QString &base : FileOps::trashBases()) {
+        const QDir files(base + QStringLiteral("/files"));
+        if (files.exists()
+            && !files.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                                | QDir::System)
+                    .isEmpty()) {
+            volumeBase = base;
+            break;
+        }
+    }
+    QVERIFY2(!volumeBase.isEmpty(), "the file must go to the volume trash");
+    TestPlatform::VolumeTrashCleanup cleanup;
+    cleanup.add(volumeBase);
+    const QDir volumeFiles(volumeBase + QStringLiteral("/files"));
+    QCOMPARE(volumeFiles.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                                   | QDir::System)
+                 .size(),
+             1);
+    const QDir homeFiles(QDir(m_config.path()).filePath(QStringLiteral("Trash/files")));
+    QVERIFY(homeFiles.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                                | QDir::System)
+                .isEmpty());
+
+    answerNextQuestion();
+    runCommand(QStringLiteral("file.emptyTrash"));
+    // Wait for the sidecar to be written too: the stored file appears in the
+    // bin just before its record does.
+    QTRY_VERIFY_WITH_TIMEOUT(!RecoveryBin::list().isEmpty()
+                                 && RecoveryBin::list().first().restorable,
+                             10000);
+    QCOMPARE(RecoveryBin::list().size(), 1);
+    const RecoveryBin::StoredEntry entry = RecoveryBin::list().first();
+    QVERIFY(entry.restorable);
+    QCOMPARE(entry.item.rawName, name);
+    QCOMPARE(entry.name, RawName::display(name));
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
+                             10000);
+    QTRY_COMPARE_WITH_TIMEOUT(volumeFiles.entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                    | QDir::Hidden | QDir::System)
+                                  .size(),
+                              0, 5000);
+    const QDir volumeInfo(volumeBase + QStringLiteral("/info"));
+    QCOMPARE(volumeInfo.entryList(QDir::Files | QDir::Hidden).size(), 0);
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(::access(source.constData(), F_OK) == 0, 10000);
+    QCOMPARE(readRawBytes(source), QByteArrayLiteral("from the volume trash"));
+    QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 5000);
+    ::unlink(source.constData());
+    QDir(other.path()).removeRecursively();
+    window.close();
+#endif
 }
 
 // A cut paste is a move: the bytes go to the destination, leave the source,

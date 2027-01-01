@@ -315,6 +315,11 @@ struct TrashRef
 // volume and a per-volume trash folder for items on other volumes; macOS and
 // Windows use their own native trash.
 QString trashFolderPath();
+// Every trash directory the Empty trash command should visit. On Linux and
+// FreeBSD this is the home trash plus each per-volume trash that exists now;
+// on Windows it is the folder of the freedesktop-layout trash; on macOS the
+// Trash folder is handled by the command itself.
+QStringList trashBases();
 // Chooses the trash a local path belongs in. On Linux and FreeBSD `topDir` is
 // set for a per-volume trash (the volume root its record is relative to); it
 // is empty for the home trash. The base is ready to use when this returns on a
@@ -361,10 +366,17 @@ bool emptyTrash(QString *error);
 // Removes the .trashinfo records for entries that have left the trash files
 // folder, so an emptied item does not linger as a broken trash entry.
 bool removeTrashInfo(const QStringList &fileNames, QString *error);
+// The same, for an explicit trash base directory rather than the home trash.
+bool removeTrashInfoInBase(const QString &base, const QStringList &fileNames,
+                           QString *error);
 
 // The original path a .trashinfo record holds, as bytes. A name that is not
 // valid UTF-8 is still there, percent-encoded, so a caller that stores the
 // entry somewhere else can keep every byte of it.
 QByteArray trashRecordedPath(const QString &infoPath);
+// Resolves recorded Path= bytes for `base` to an absolute path. A per-volume
+// trash record is relative to the volume root; a home-trash record is already
+// absolute.
+QString resolveTrashRecordedPath(const QString &base, const QByteArray &recorded);
 
 } // namespace FileOps

@@ -288,6 +288,16 @@ target_compile_definitions(test_sftp PRIVATE
 add_test(NAME SftpHostKey COMMAND test_sftp -o -,txt -o test_sftp.log,txt)
 set_tests_properties(SftpHostKey PROPERTIES TIMEOUT 120)
 
+# WebDAV against a local test server (127.0.0.1 only).
+add_executable(test_webdav test_webdav.cpp ../src/vfs_curl.cpp ../src/vfs.cpp
+    ../src/sshauth.cpp ../src/atomicfile.cpp ../src/pathsafety.cpp)
+target_include_directories(test_webdav PRIVATE ${CMAKE_SOURCE_DIR}/src "${CURL_INCLUDE_DIR}")
+target_link_libraries(test_webdav PRIVATE Qt6::Core Qt6::Test "${CURL_LIBRARY}")
+target_compile_definitions(test_webdav PRIVATE
+    TEST_WEBDAV_SERVER_SCRIPT="${CMAKE_SOURCE_DIR}/tests/webdav_test_server.py")
+add_test(NAME WebDav COMMAND test_webdav -o -,txt -o test_webdav.log,txt)
+set_tests_properties(WebDav PROPERTIES TIMEOUT 120)
+
 add_executable(test_propertiesbatch test_propertiesbatch.cpp ../src/propertiesbatch.cpp)
 target_include_directories(test_propertiesbatch PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_propertiesbatch PRIVATE Qt6::Core Qt6::Test)

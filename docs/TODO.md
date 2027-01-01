@@ -2,6 +2,37 @@
 
 Last updated: 2027-01-01.
 
+## Empty trash on every volume and WebDAV (1 January 2027)
+
+- Bug fix: `Empty trash` on Linux and FreeBSD visited only the home trash.
+  Items deleted on another filesystem go to a per-volume trash such as
+  `/dev/shm/.Trash-<uid>`, so they stayed behind while the command reported
+  the trash empty. `file.emptyTrash` and `FileOps::emptyTrash` now visit the
+  home trash and every per-volume trash that exists for the user.
+  `FileOps::trashBases()` discovers them from `QStorageInfo` and, on Linux,
+  `/proc/mounts` (containers can omit `/dev/shm` from `QStorageInfo`), and
+  `FileOps::removeTrashInfoInBase` removes records from the matching base.
+  A raw name in a per-volume trash now has its relative `Path=` resolved
+  before the recovery bin takes it, so Undo puts the exact bytes back into the
+  folder on that volume (`FileOps::resolveTrashRecordedPath`).
+- Tests: `TestFileOps::emptyTrashEmptiesVolumeTrashBases` (home plus a real
+  `/dev/shm` trash) and `TestPreviewWindow::emptyingTheTrashEmptiesVolumeTrash`
+  (drives `file.trash`, `file.emptyTrash` and `edit.undo` for a raw name).
+- Capability: WebDAV and WebDAVS (`webdav://`, `webdavs://`) are now offered
+  in Connect to server and accepted by `RemoteUri`. `CurlBackend` implements
+  PROPFIND listing with size/date/collection metadata and hidden filtering,
+  GET and head reads, PUT with no overwrite unless replace is requested,
+  MKCOL, MOVE with `Overwrite: F`, DELETE and recursive delete, with Basic or
+  Digest authentication through libcurl. Plain `webdav` was verified
+  end-to-end against the new local `tests/webdav_test_server.py` in
+  `tests/test_webdav.cpp` (listing, metadata, hidden filter, exact fetch,
+  head, overwrite refusal, upload, mkdir, rename, delete, recursive delete,
+  auth failure, missing item and unsafe names). `webdavs` uses the same code
+  over HTTPS; no TLS test server exists in this environment.
+- Still open on native platforms: Empty trash on Windows still drives the
+  freedesktop-layout trash instead of the Recycle Bin, and on macOS it still
+  visits `~/.Trash` only, not per-volume `.Trashes` bins.
+
 ## Native trash and per-volume trash (1 January 2027)
 
 - Windows Delete uses `IFileOperation` with `FOFX_RECYCLEONDELETE` and a

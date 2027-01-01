@@ -1,6 +1,6 @@
 # Measured against the field: capability and speed
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
 
 This is the answer to one question: how does Listista compare with the file
 managers people actually use, on capability and on speed? The numbers below
@@ -565,10 +565,11 @@ filesystem that reports `DT_UNKNOWN` falls back to `lstat`. Metadata is read
 only when the query filters on size or date. Windows keeps `entryInfoList`,
 which already returns name and attributes from one directory read.
 
-What did not change, and is covered by `tests/test_searchscan.cpp` (16 cases):
+What did not change, and is covered by `tests/test_searchscan.cpp` (18 cases):
 the matched set, the extension/size/date filters, hidden files, folders,
-content search, the result limit, cancellation per entry, unreadable folders,
-and the rule that a symlinked folder is never followed or listed. A new case,
+content search, glob and regular-expression names (local and VFS), invalid
+pattern reporting, the result limit, cancellation per entry, unreadable
+folders, and the rule that a symlinked folder is never followed or listed. A new case,
 `keepsWalkingPastADanglingLink`, holds the `d_type` branch: a dangling link is
 not a folder and does not stop the walk.
 

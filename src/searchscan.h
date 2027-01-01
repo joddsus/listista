@@ -17,7 +17,11 @@ namespace SearchScan {
 
 struct Query
 {
-    QString nameContains;      // case-insensitive substring of the file name
+    // How `nameContains` is matched against the entry name. All three modes
+    // ignore case; Glob must match the whole name, Regex may match any part.
+    enum class NameMatch { Contains, Glob, Regex };
+    NameMatch nameMatch = NameMatch::Contains;
+    QString nameContains;      // plain text, glob pattern or regular expression
     QString extension;         // without the dot; empty means any
     qint64 minBytes = 0;       // 0 = no lower bound
     qint64 maxBytes = -1;      // < 0 = no upper bound
@@ -39,6 +43,8 @@ struct Result
     // local Unix scan. Empty for a VFS entry. A name that is not valid UTF-8
     // can only be opened through these bytes.
     QVector<QByteArray> rawMatches;
+    // True for each entry in `matches` that is a folder, in the same order.
+    QVector<bool> matchIsDir;
     QStringList unreadableFolders;
     int scannedEntries = 0;
     int contentFilesRead = 0;
@@ -59,6 +65,11 @@ struct Callbacks
     // Called with the new match count whenever an entry is added.
     std::function<void(int)> matched;
 };
+
+// Checks a query before a scan starts, so an invalid regular expression is
+// reported while the criteria dialog is still open. Sets `error` and returns
+// false for a pattern that cannot run; other queries always pass.
+bool validateNamePattern(const Query &query, QString *error = nullptr);
 
 // Runs the scan synchronously. The caller is responsible for putting it on a
 // worker thread when the tree can be large.

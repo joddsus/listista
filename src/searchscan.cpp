@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
+#include <QRegularExpression>
 
 #include <QVector>
 
@@ -139,11 +140,42 @@ bool matchesFilters(const SearchScan::Query &query, const QString &name, qint64 
     return true;
 }
 
-bool matchesName(const SearchScan::Query &query, const QString &name)
+// One compiled name rule, built once per scan so a pattern is not compiled for
+// every entry. All modes ignore case, like the plain substring search did.
+struct NameMatcher
 {
-    return query.nameContains.isEmpty()
-        || name.contains(query.nameContains, Qt::CaseInsensitive);
-}
+    SearchScan::Query::NameMatch mode = SearchScan::Query::NameMatch::Contains;
+    QString needle;
+    QRegularExpression regex;
+
+    explicit NameMatcher(const SearchScan::Query &query)
+        : mode(query.nameMatch), needle(query.nameContains)
+    {
+        if (needle.isEmpty()) {
+            mode = SearchScan::Query::NameMatch::Contains;
+            return;
+        }
+        if (mode == SearchScan::Query::NameMatch::Glob) {
+            // wildcardToRegularExpression keeps `*`, `?` and `[...]`. The
+            // anchors make a glob match the whole file name, not a part of it.
+            const QString pattern
+                = QRegularExpression::wildcardToRegularExpression(needle);
+            regex = QRegularExpression(QStringLiteral("\\A(?:%1)\\z").arg(pattern),
+                                       QRegularExpression::CaseInsensitiveOption);
+        } else if (mode == SearchScan::Query::NameMatch::Regex) {
+            regex = QRegularExpression(needle, QRegularExpression::CaseInsensitiveOption);
+        }
+    }
+
+    bool matches(const QString &name) const
+    {
+        if (needle.isEmpty())
+            return true;
+        if (mode == SearchScan::Query::NameMatch::Contains)
+            return name.contains(needle, Qt::CaseInsensitive);
+        return regex.isValid() && regex.match(name).hasMatch();
+    }
+};
 
 bool contentMatchesImpl(const QString &displayPath, const QByteArray &rawPath,
                         const QString &needle, qint64 maxBytes, QString *error)
@@ -219,9 +251,25 @@ bool contentMatches(const QString &path, const QString &needle, qint64 maxBytes,
     return contentMatchesImpl(path, QFile::encodeName(path), needle, maxBytes, error);
 }
 
+bool validateNamePattern(const Query &query, QString *error)
+{
+    if (query.nameContains.isEmpty() || query.nameMatch != Query::NameMatch::Regex)
+        return true;
+    const QRegularExpression expression(query.nameContains,
+                                        QRegularExpression::CaseInsensitiveOption);
+    if (expression.isValid())
+        return true;
+    if (error) {
+        *error = QObject::tr("The regular expression is not valid: %1")
+                     .arg(expression.errorString());
+    }
+    return false;
+}
+
 Result run(const QString &root, const Query &query, const Callbacks &callbacks)
 {
     Result result;
+    const NameMatcher nameMatcher(query);
     const int maximumResults = query.maximumResults > 0 ? query.maximumResults : 0;
 
     const auto stopped = [&]() {
@@ -267,9 +315,10 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
                     continue;
 
                 if (query.includeFolders && filtersPass(query, child, path)
-                    && matchesName(query, child.name)) {
+                    && nameMatcher.matches(child.name)) {
                     result.matches.append(path);
                     result.rawMatches.append(rawPath);
+                    result.matchIsDir.append(true);
                     if (callbacks.matched)
                         callbacks.matched(int(result.matches.size()));
                     if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -284,12 +333,15 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
             if (!filtersPass(query, child, path))
                 continue;
 
-            bool matched = matchesName(query, child.name);
+            bool matched = nameMatcher.matches(child.name);
 
             // Content search is an extra way to match, never a replacement for
             // a name match: a file whose name matches is listed even when its
-            // content is binary.
-            if (!matched && query.searchContents && !query.nameContains.isEmpty()) {
+            // content is binary. It uses the plain text of the name field, so
+            // it is not mixed with a glob or regular expression.
+            if (!matched && query.searchContents
+                && query.nameMatch == Query::NameMatch::Contains
+                && !query.nameContains.isEmpty()) {
                 // Count a file only when contentMatches will actually read it:
                 // a file that is too large, missing or not a regular file is
                 // rejected before any read, so counting it would overstate how
@@ -310,6 +362,7 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
 
             result.matches.append(path);
             result.rawMatches.append(rawPath);
+            result.matchIsDir.append(false);
             if (callbacks.matched)
                 callbacks.matched(int(result.matches.size()));
             if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -326,6 +379,7 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
 Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callbacks)
 {
     Result result;
+    const NameMatcher nameMatcher(query);
     // Contents live on the other side of the connection and downloading every
     // file to grep it is not a search; say so instead of silently ignoring it.
     result.contentSearchSkipped = query.searchContents;
@@ -374,9 +428,10 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
 
                 if (query.includeFolders
                     && matchesFilters(query, entry.name, entry.size, entry.modified)
-                    && matchesName(query, entry.name)) {
+                    && nameMatcher.matches(entry.name)) {
                     result.matches.append(child);
                     result.rawMatches.append(QByteArray());
+                    result.matchIsDir.append(true);
                     if (callbacks.matched)
                         callbacks.matched(int(result.matches.size()));
                     if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -389,12 +444,13 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
             }
 
             if (!matchesFilters(query, entry.name, entry.size, entry.modified)
-                || !matchesName(query, entry.name)) {
+                || !nameMatcher.matches(entry.name)) {
                 continue;
             }
 
             result.matches.append(child);
             result.rawMatches.append(QByteArray());
+            result.matchIsDir.append(false);
             if (callbacks.matched)
                 callbacks.matched(int(result.matches.size()));
             if (maximumResults > 0 && result.matches.size() >= maximumResults) {

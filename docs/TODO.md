@@ -1,6 +1,33 @@
 # Listista TODO
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
+
+## Find results list, glob and regex (1 January 2027)
+
+- Find results: the Find results dialog is a sortable table with Name, Folder,
+  Size and Modified columns (numeric Size and date Modified sort by value),
+  multi-select rows, and Open, Show in folder, Copy path and Send to Shelf.
+  Rows keep the exact path bytes, so a name that is not valid UTF-8 opens and
+  reveals correctly. Show in folder moves the active panel and selects the
+  first selected result; Send to Shelf adds each selected result to the
+  session Shelf and shows the dock.
+- Search modes: `SearchScan::Query::nameMatch` adds plain text, glob (`*`,
+  `?`, `[..]`, whole-name, case-insensitive) and regular expression (any
+  part, case-insensitive) matching for local and VFS scans. An invalid
+  regular expression is reported in the criteria dialog before the scan
+  starts (`SearchScan::validateNamePattern`). Saved searches store the mode.
+  Content search stays tied to the plain-text mode and is locked off in the
+  glob and regex modes. `Result::matchIsDir` records the kind of each match.
+- Tests: `tests/test_searchscan.cpp` (`globAndRegexMatchNames`,
+  `invalidRegexIsReportedBeforeAScan`, VFS glob and folder kind) and
+  `tests/test_windowui.cpp`
+  (`findResultsListIsSortableMultiSelectAndSendsToShelf`, which drives the
+  real Find dialogs, sorts the table, multi-selects, copies paths and sends
+  to the Shelf).
+- Docs: `README.md`, `docs/COMPETITION.md`, `docs/PORTING.md`,
+  `docs/CAPABILITY_GAP.md` and `docs/BENCHMARKS.md` now describe the modes and
+  the results actions; the earlier glob/regex claim was corrected by making
+  it real.
 
 ## Folder sizes, disk usage and docs screenshots (30-31 December 2026)
 

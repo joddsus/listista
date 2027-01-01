@@ -22,6 +22,8 @@
 #include <QStatusBar>
 #include <QAbstractButton>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
 #include <QDialog>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
@@ -42,6 +44,7 @@
 #include <unistd.h>
 #endif
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -290,6 +293,7 @@ private slots:
     void remoteDeleteKeepsNewEntryAndShowsPerPathReceipt();
     void remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles();
     void diskUsageDialogShowsRecursiveFolderSizesAndLargestItems();
+    void findResultsListIsSortableMultiSelectAndSendsToShelf();
     void preferencesDialogTurnsFolderSizesOffAndOn();
 
 private:
@@ -2204,6 +2208,120 @@ void TestWindowUi::diskUsageDialogShowsRecursiveFolderSizesAndLargestItems()
     QVERIFY2(summaryText.contains(QStringLiteral("8.8 K")), qPrintable(summaryText));
     QVERIFY2(folderRowHasSize, "the folder table did not show the recursive size of sub");
     QVERIFY2(largestShowsFolder, "the largest-items list did not show the folder first");
+}
+
+void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
+{
+    QTemporaryDir searchFolder;
+    QVERIFY(searchFolder.isValid());
+    QDir dir(searchFolder.path());
+    QVERIFY(dir.mkpath(QStringLiteral("sub")));
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("a.txt")), QByteArray(5, 'a')));
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("b.txt")), QByteArray(50, 'b')));
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("c.txt")), QByteArray(500, 'c')));
+    QVERIFY(writeFile(dir.filePath(QStringLiteral("sub/d.txt")), QByteArray(5000, 'd')));
+
+    MainWindow window{QUrl::fromLocalFile(searchFolder.path()).toString()};
+    QTRY_VERIFY_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount() >= 4, 10000);
+
+    bool sawCriteria = false;
+    bool globChosen = false;
+    bool contentLockedOff = false;
+    bool sawResults = false;
+    bool sortable = false;
+    bool multiSelect = false;
+    bool namesSorted = false;
+    bool sizesSorted = false;
+    QStringList copiedPaths;
+    int shelfCount = 0;
+
+    const auto clickButton = [](QWidget *dialog, const QString &text) {
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        if (!buttons)
+            return false;
+        for (QAbstractButton *button : buttons->buttons()) {
+            if (button->text() == text) {
+                button->click();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    QTimer driver;
+    driver.setInterval(20);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!modal || qobject_cast<QMessageBox *>(modal))
+            return;
+        if (!sawCriteria) {
+            auto *nameEdit = modal->findChild<QLineEdit *>(QStringLiteral("findName"));
+            auto *mode = modal->findChild<QComboBox *>(QStringLiteral("findMode"));
+            if (!nameEdit || !mode)
+                return;
+            sawCriteria = true;
+            nameEdit->setText(QStringLiteral("*.txt"));
+            const int globIndex = mode->findText(QStringLiteral("Glob (* and ?)"));
+            if (globIndex >= 0) {
+                mode->setCurrentIndex(globIndex);
+                globChosen = true;
+            }
+            if (auto *content = modal->findChild<QCheckBox *>(QStringLiteral("findContent")))
+                contentLockedOff = !content->isEnabled() && !content->isChecked();
+            auto *buttons = modal->findChild<QDialogButtonBox *>();
+            if (buttons && buttons->button(QDialogButtonBox::Ok))
+                buttons->button(QDialogButtonBox::Ok)->click();
+            return;
+        }
+        auto *table = modal->findChild<QTableWidget *>(QStringLiteral("findResults"));
+        if (!table || sawResults)
+            return;
+        sawResults = true;
+        sortable = table->isSortingEnabled();
+        multiSelect = table->selectionMode() == QAbstractItemView::ExtendedSelection;
+        namesSorted = table->rowCount() == 4
+            && table->item(0, 0)->text() == QStringLiteral("a.txt")
+            && table->item(1, 0)->text() == QStringLiteral("b.txt")
+            && table->item(2, 0)->text() == QStringLiteral("c.txt")
+            && table->item(3, 0)->text() == QStringLiteral("d.txt");
+        table->sortItems(2, Qt::AscendingOrder);
+        sizesSorted = table->item(0, 0)->text() == QStringLiteral("a.txt")
+            && table->item(3, 0)->text() == QStringLiteral("d.txt");
+        table->sortItems(0, Qt::AscendingOrder);
+        table->clearSelection();
+        table->selectionModel()->select(table->model()->index(0, 0),
+                                        QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        table->selectionModel()->select(table->model()->index(1, 0),
+                                        QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        clickButton(modal, QStringLiteral("Copy path"));
+        copiedPaths = QApplication::clipboard()->text().split(QLatin1Char('\n'));
+        clickButton(modal, QStringLiteral("Send to Shelf"));
+        if (auto *shelf = window.findChild<QListWidget *>(QStringLiteral("shelfList")))
+            shelfCount = shelf->count();
+        modal->reject();
+    });
+    QTimer::singleShot(15000, [&]() {
+        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+            modal->reject();
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("tools.find"), context));
+    driver.stop();
+    window.close();
+
+    QVERIFY2(sawCriteria, "the Find criteria dialog did not open");
+    QVERIFY2(globChosen, "the Match list did not offer Glob");
+    QVERIFY2(contentLockedOff, "content search stayed on for a glob search");
+    QVERIFY2(sawResults, "the Find results list did not open");
+    QVERIFY2(sortable, "the Find results list is not sortable");
+    QVERIFY2(multiSelect, "the Find results list does not allow multi-select");
+    QVERIFY2(namesSorted, "the Find results list is not sorted by name at first");
+    QVERIFY2(sizesSorted, "sorting the Find results list by Size put the wrong file first");
+    QCOMPARE(copiedPaths.size(), 2);
+    QVERIFY(copiedPaths.contains(QDir::toNativeSeparators(dir.filePath(QStringLiteral("a.txt")))));
+    QVERIFY(copiedPaths.contains(QDir::toNativeSeparators(dir.filePath(QStringLiteral("b.txt")))));
+    QCOMPARE(shelfCount, 2);
 }
 
 void TestWindowUi::preferencesDialogTurnsFolderSizesOffAndOn()

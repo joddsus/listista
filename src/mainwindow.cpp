@@ -1394,6 +1394,38 @@ void MainWindow::viewFiles(bool edit)
     }
 }
 
+namespace {
+// A table cell in the Find results list that sorts by the value stored under
+// UserRole + 3: a number for Size, a date for Modified, text for Name/Folder.
+class FindResultItem : public QTableWidgetItem
+{
+public:
+    using QTableWidgetItem::QTableWidgetItem;
+
+    bool operator<(const QTableWidgetItem &other) const override
+    {
+        const QVariant left = data(Qt::UserRole + 3);
+        const QVariant right = other.data(Qt::UserRole + 3);
+        if (left.typeId() == QMetaType::QDateTime
+            && right.typeId() == QMetaType::QDateTime) {
+            const QDateTime a = left.toDateTime();
+            const QDateTime b = right.toDateTime();
+            if (a.isValid() != b.isValid())
+                return a.isValid();
+            return a < b;
+        }
+        if (left.typeId() == QMetaType::LongLong && right.typeId() == QMetaType::LongLong)
+            return left.toLongLong() < right.toLongLong();
+        const QString a = left.toString();
+        const QString b = right.toString();
+        const int folded = QString::compare(a, b, Qt::CaseInsensitive);
+        if (folded != 0)
+            return folded < 0;
+        return QString::compare(a, b, Qt::CaseSensitive) < 0;
+    }
+};
+} // namespace
+
 void MainWindow::findFiles()
 {
     Panel *panel = activePanel();
@@ -1403,6 +1435,12 @@ void MainWindow::findFiles()
     criteria.setWindowTitle(tr("Find files"));
     auto *form = new QFormLayout(&criteria);
     auto *nameEdit = new QLineEdit(&criteria);
+    nameEdit->setObjectName(QStringLiteral("findName"));
+    auto *modeCombo = new QComboBox(&criteria);
+    modeCombo->setObjectName(QStringLiteral("findMode"));
+    modeCombo->addItem(tr("Contains text"), int(SearchScan::Query::NameMatch::Contains));
+    modeCombo->addItem(tr("Glob (* and ?)"), int(SearchScan::Query::NameMatch::Glob));
+    modeCombo->addItem(tr("Regular expression"), int(SearchScan::Query::NameMatch::Regex));
     auto *extEdit = new QLineEdit(&criteria);
     auto *minSize = new QLineEdit(&criteria);
     auto *maxSize = new QLineEdit(&criteria);
@@ -1410,13 +1448,27 @@ void MainWindow::findFiles()
     auto *dirsCheck = new QCheckBox(tr("Include folders"), &criteria);
     dirsCheck->setChecked(false);
     auto *contentCheck = new QCheckBox(tr("Search inside text files"), &criteria);
+    contentCheck->setObjectName(QStringLiteral("findContent"));
     contentCheck->setChecked(false);
     contentCheck->setEnabled(localRoot);
-    contentCheck->setToolTip(localRoot
-        ? tr("Also match text files whose contents contain the text above. Binary files "
-             "are not read.")
-        : tr("Content search reads local files only. This search matches names, sizes "
-             "and dates in the archive or remote folder."));
+    // Content search reads the plain text in the name field. A glob or a
+    // regular expression only filters names, so the option is off and locked
+    // in those modes instead of quietly doing something else.
+    const auto updateContentOption = [&]() {
+        const bool plain
+            = modeCombo->currentData().toInt() == int(SearchScan::Query::NameMatch::Contains);
+        if (!plain)
+            contentCheck->setChecked(false);
+        contentCheck->setEnabled(localRoot && plain);
+        contentCheck->setToolTip(!localRoot
+            ? tr("Content search reads local files only. This search matches names, sizes "
+                 "and dates in the archive or remote folder.")
+            : plain
+                ? tr("Also match text files whose contents contain the text above. Binary "
+                     "files are not read.")
+                : tr("Content search uses plain text only. Choose Contains text to search "
+                     "inside files."));
+    };
 
     // Saved search criteria: store the current set of filters under a name and
     // recall it later, so a search that is run often does not have to be
@@ -1447,14 +1499,24 @@ void MainWindow::findFiles()
         if (map.isEmpty())
             return;
         nameEdit->setText(map.value(QStringLiteral("nameContains")).toString());
+        const int mode = map.value(QStringLiteral("nameMatch"),
+                                   int(SearchScan::Query::NameMatch::Contains)).toInt();
+        const int modeIndex = modeCombo->findData(mode);
+        if (modeIndex >= 0)
+            modeCombo->setCurrentIndex(modeIndex);
         extEdit->setText(map.value(QStringLiteral("extension")).toString());
         minSize->setText(map.value(QStringLiteral("minSize")).toString());
         maxSize->setText(map.value(QStringLiteral("maxSize")).toString());
         daysEdit->setText(map.value(QStringLiteral("days")).toString());
         dirsCheck->setChecked(map.value(QStringLiteral("includeDirs")).toBool());
-        contentCheck->setChecked(map.value(QStringLiteral("searchContents")).toBool());
+        const bool plain
+            = modeCombo->currentData().toInt() == int(SearchScan::Query::NameMatch::Contains);
+        contentCheck->setChecked(plain && map.value(QStringLiteral("searchContents")).toBool());
+        updateContentOption();
     };
     loadSavedList();
+    connect(modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &criteria,
+            [&](int) { updateContentOption(); });
     connect(savedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &criteria,
             [&, applySaved](int index) {
                 if (index <= 0)
@@ -1472,6 +1534,7 @@ void MainWindow::findFiles()
         QVariantMap map;
         map.insert(QStringLiteral("name"), name.trimmed());
         map.insert(QStringLiteral("nameContains"), nameEdit->text().trimmed());
+        map.insert(QStringLiteral("nameMatch"), modeCombo->currentData().toInt());
         map.insert(QStringLiteral("extension"), extEdit->text().trimmed());
         map.insert(QStringLiteral("minSize"), minSize->text().trimmed());
         map.insert(QStringLiteral("maxSize"), maxSize->text().trimmed());
@@ -1521,7 +1584,8 @@ void MainWindow::findFiles()
     });
 
     form->addRow(tr("Saved"), savedRow);
-    form->addRow(tr("Name contains"), nameEdit);
+    form->addRow(tr("Name"), nameEdit);
+    form->addRow(tr("Match"), modeCombo);
     form->addRow(tr("Extension"), extEdit);
     form->addRow(tr("Min size (KB)"), minSize);
     form->addRow(tr("Max size (KB)"), maxSize);
@@ -1530,12 +1594,28 @@ void MainWindow::findFiles()
     form->addRow(contentCheck);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &criteria);
     form->addRow(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &criteria, &QDialog::accept);
+    // Check the pattern before the dialog closes, so a mistyped regular
+    // expression keeps the criteria on screen for a fix.
+    connect(buttons, &QDialogButtonBox::accepted, &criteria, [&]() {
+        SearchScan::Query probe;
+        probe.nameContains = nameEdit->text().trimmed();
+        probe.nameMatch
+            = static_cast<SearchScan::Query::NameMatch>(modeCombo->currentData().toInt());
+        QString error;
+        if (!SearchScan::validateNamePattern(probe, &error)) {
+            QMessageBox::warning(&criteria, tr("Find files"), error);
+            return;
+        }
+        criteria.accept();
+    });
     connect(buttons, &QDialogButtonBox::rejected, &criteria, &QDialog::reject);
+    updateContentOption();
     if (criteria.exec() != QDialog::Accepted)
         return;
 
     const QString needle = nameEdit->text().trimmed();
+    const auto nameMode
+        = static_cast<SearchScan::Query::NameMatch>(modeCombo->currentData().toInt());
     const QString ext = extEdit->text().trimmed();
 
     // A size that is not a number used to become a bound of zero, so "max size
@@ -1564,13 +1644,15 @@ void MainWindow::findFiles()
     const QString root = localRoot ? Vfs::localPathOf(panel->uri()) : panel->uri();
 
     SearchScan::Query query;
+    query.nameMatch = nameMode;
     query.nameContains = needle;
     query.extension = ext;
     query.minBytes = minBytes;
     query.maxBytes = maxBytes;
     query.modifiedAfter = cutoff;
     query.includeFolders = dirsCheck->isChecked();
-    query.searchContents = localRoot && contentCheck->isChecked();
+    query.searchContents = localRoot && contentCheck->isChecked()
+        && nameMode == SearchScan::Query::NameMatch::Contains;
     query.maximumResults = 5000;
 
     QProgressDialog progress(tr("Searching…"), tr("Cancel"), 0, 0, this);
@@ -1617,38 +1699,276 @@ void MainWindow::findFiles()
 
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Find results"));
-    dialog.resize(680, 440);
+    dialog.resize(820, 500);
     auto *layout = new QVBoxLayout(&dialog);
-    auto *list = new QListWidget(&dialog);
-    for (const QString &match : matches) {
-        auto *item = new QListWidgetItem(describe(match), list);
-        item->setData(Qt::UserRole, match);
-    }
     auto *summary = new QLabel(resultText, &dialog);
     summary->setWordWrap(true);
     layout->addWidget(summary);
-    layout->addWidget(list, 1);
-    auto *btns = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+
+    auto *table = new QTableWidget(0, 4, &dialog);
+    table->setObjectName(QStringLiteral("findResults"));
+    table->setHorizontalHeaderLabels({tr("Name"), tr("Folder"), tr("Size"), tr("Modified")});
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    table->setSortingEnabled(false);
+
+    // The exact bytes travel with each row so a name that is not valid UTF-8
+    // can still be opened and revealed.
+    for (int i = 0; i < matches.size(); ++i) {
+        const QString uri = matches.at(i);
+        const QByteArray raw = i < result.rawMatches.size() ? result.rawMatches.at(i)
+                                                          : QByteArray();
+        const bool isDir = i < result.matchIsDir.size() && result.matchIsDir.at(i);
+        const QString name = vfsLeafName(uri);
+
+        QString folder;
+        if (localRoot) {
+            const QString parent = VfsUri::parentUri(uri);
+            const QString relative = QDir(root).relativeFilePath(parent);
+            folder = relative == QLatin1String(".") ? QString() : QDir::toNativeSeparators(relative);
+        } else {
+            folder = VfsUri::parentUri(uri);
+        }
+
+        qint64 size = -1;
+        QDateTime modified;
+        if (localRoot && !isDir) {
+            const QFileInfo info = raw.isEmpty() ? QFileInfo(uri) : QFileInfo(QFile::decodeName(raw));
+            if (info.exists()) {
+                size = info.size();
+                modified = info.lastModified();
+            }
+        }
+
+        const int row = table->rowCount();
+        table->insertRow(row);
+        auto *nameItem = new FindResultItem(name);
+        nameItem->setData(Qt::UserRole, uri);
+        nameItem->setData(Qt::UserRole + 1, raw);
+        nameItem->setData(Qt::UserRole + 2, isDir);
+        nameItem->setData(Qt::UserRole + 3, name);
+        nameItem->setToolTip(localRoot ? QDir::toNativeSeparators(Vfs::localPathOf(uri)) : uri);
+        auto *folderItem = new FindResultItem(folder);
+        folderItem->setData(Qt::UserRole + 3, folder);
+        folderItem->setToolTip(folder);
+        auto *sizeItem = new FindResultItem(isDir || size < 0 ? QString() : humanSize(size));
+        sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        sizeItem->setData(Qt::UserRole + 3, size);
+        auto *modifiedItem = new FindResultItem(modified.isValid()
+            ? QLocale().toString(modified, QLocale::ShortFormat) : QString());
+        modifiedItem->setData(Qt::UserRole + 3, modified);
+        table->setItem(row, 0, nameItem);
+        table->setItem(row, 1, folderItem);
+        table->setItem(row, 2, sizeItem);
+        table->setItem(row, 3, modifiedItem);
+    }
+    table->setSortingEnabled(true);
+    table->sortByColumn(0, Qt::AscendingOrder);
+    layout->addWidget(table, 1);
+
+    auto *note = new QLabel(&dialog);
+    note->setObjectName(QStringLiteral("findNote"));
+    note->setWordWrap(true);
+    note->setVisible(false);
+    layout->addWidget(note);
+
+    auto *btns = new QDialogButtonBox(&dialog);
+    auto *openButton = btns->addButton(tr("Open"), QDialogButtonBox::ActionRole);
+    auto *revealButton = btns->addButton(tr("Show in folder"), QDialogButtonBox::ActionRole);
+    auto *copyButton = btns->addButton(tr("Copy path"), QDialogButtonBox::ActionRole);
+    auto *shelfButton = btns->addButton(tr("Send to Shelf"), QDialogButtonBox::ActionRole);
+    btns->addButton(QDialogButtonBox::Close);
     layout->addWidget(btns);
     connect(btns, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(list, &QListWidget::itemActivated, &dialog, [&dialog](QListWidgetItem *item) {
-        if (item)
-            dialog.setProperty("selected", item->data(Qt::UserRole).toString());
+
+    const auto selectedRows = [&]() {
+        QList<int> rows;
+        if (!table->selectionModel())
+            return rows;
+        for (const QModelIndex &index : table->selectionModel()->selectedRows())
+            rows.append(index.row());
+        std::sort(rows.begin(), rows.end());
+        rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+        return rows;
+    };
+    const auto rowData = [&](int row, QString *uri, QByteArray *raw, bool *isDir) {
+        const QTableWidgetItem *item = table->item(row, 0);
+        if (!item)
+            return false;
+        *uri = item->data(Qt::UserRole).toString();
+        *raw = item->data(Qt::UserRole + 1).toByteArray();
+        *isDir = item->data(Qt::UserRole + 2).toBool();
+        return !uri->isEmpty();
+    };
+    const auto updateButtons = [&]() {
+        const bool any = !selectedRows().isEmpty();
+        openButton->setEnabled(any);
+        revealButton->setEnabled(any);
+        copyButton->setEnabled(any);
+        shelfButton->setEnabled(any);
+    };
+    connect(table, &QTableWidget::itemSelectionChanged, &dialog,
+            [&]() { updateButtons(); });
+
+    // Open uses the same rules as the lister: folders and archives open in the
+    // active panel, local files go to the desktop, and a remote or archive
+    // file is copied out first. Several selected files open together; the
+    // first folder or archive opens in the panel.
+    const auto openSelected = [&]() {
+        bool navigated = false;
+        for (int row : selectedRows()) {
+            QString uri;
+            QByteArray raw;
+            bool isDir = false;
+            if (!rowData(row, &uri, &raw, &isDir))
+                continue;
+            if (Vfs::isLocal(uri)) {
+                const QString path = Vfs::localPathOf(uri);
+                if (!raw.isEmpty()) {
+                    QDesktopServices::openUrl(RawName::fileUrl(raw));
+                    continue;
+                }
+                if (QFileInfo(path).isDir()) {
+                    panel->setUri(uri);
+                    panel->focusLister();
+                    navigated = true;
+                    break;
+                }
+                if (VfsUri::looksLikeArchive(uri)) {
+                    panel->setUri(VfsUri::archiveUriFor(uri));
+                    panel->focusLister();
+                    navigated = true;
+                    break;
+                }
+                QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+                continue;
+            }
+            if (isDir) {
+                panel->setUri(uri);
+                panel->focusLister();
+                navigated = true;
+                break;
+            }
+            if (VfsUri::looksLikeArchive(uri)) {
+                panel->setUri(VfsUri::archiveUriFor(uri));
+                panel->focusLister();
+                navigated = true;
+                break;
+            }
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            QString error;
+            const QString local = TemporaryCopy::ofUri(uri, &error);
+            QApplication::restoreOverrideCursor();
+            if (local.isEmpty()) {
+                QMessageBox::warning(&dialog, tr("Open"), error);
+                continue;
+            }
+            QDesktopServices::openUrl(QUrl::fromLocalFile(local));
+        }
+        if (navigated)
+            dialog.accept();
+    };
+
+    // Show in folder moves the active panel to the first selected result and
+    // selects it, the same way a Recently modified row does.
+    const auto revealSelected = [&]() {
+        const QList<int> rows = selectedRows();
+        if (rows.isEmpty())
+            return;
+        QString uri;
+        QByteArray raw;
+        bool isDir = false;
+        if (!rowData(rows.first(), &uri, &raw, &isDir))
+            return;
+        if (Vfs::isLocal(uri) && !raw.isEmpty()) {
+            QByteArray ancestor = RawName::detail::parentPath(raw);
+            QByteArray child = raw;
+            while (RawName::isLossy(ancestor) && ancestor != QByteArrayLiteral("/")) {
+                child = ancestor;
+                ancestor = RawName::detail::parentPath(ancestor);
+            }
+            panel->setUri(VfsUri::parse(QFile::decodeName(ancestor)).toString());
+            panel->selectName(RawName::detail::leafDisplay(child));
+            panel->focusLister();
+            dialog.accept();
+            return;
+        }
+        if (Vfs::isLocal(uri)) {
+            const QFileInfo info(Vfs::localPathOf(uri));
+            panel->setUri(VfsUri::parse(info.absolutePath()).toString());
+            panel->selectName(info.fileName());
+            panel->focusLister();
+            dialog.accept();
+            return;
+        }
+        panel->setUri(VfsUri::parentUri(uri));
+        panel->selectName(vfsLeafName(uri));
+        panel->focusLister();
         dialog.accept();
-    });
+    };
 
-    if (dialog.exec() != QDialog::Accepted)
-        return;
+    const auto copyPaths = [&]() {
+        QStringList paths;
+        for (int row : selectedRows()) {
+            QString uri;
+            QByteArray raw;
+            bool isDir = false;
+            if (!rowData(row, &uri, &raw, &isDir))
+                continue;
+            paths.append(Vfs::isLocal(uri) ? QDir::toNativeSeparators(Vfs::localPathOf(uri))
+                                           : uri);
+        }
+        if (paths.isEmpty())
+            return;
+        QApplication::clipboard()->setText(paths.join(QLatin1Char('\n')));
+        note->setText(tr("Copied %1 path(s).").arg(paths.size()));
+        note->setVisible(true);
+        statusBar()->showMessage(tr("Copied %1 path(s).").arg(paths.size()), 3000);
+    };
 
-    const QString selected = dialog.property("selected").toString();
-    if (selected.isEmpty())
-        return;
+    const auto sendToShelf = [&]() {
+        int added = 0;
+        for (int row : selectedRows()) {
+            QString uri;
+            QByteArray raw;
+            bool isDir = false;
+            if (!rowData(row, &uri, &raw, &isDir))
+                continue;
+            if (!m_shelf.contains(uri))
+                ++added;
+            Shelf::Entry entry;
+            entry.uri = uri;
+            entry.name = vfsLeafName(uri);
+            entry.isDir = isDir;
+            m_shelf.addUnique(entry);
+        }
+        refreshShelfView();
+        if (m_shelfDock && !m_shelfDock->isVisible())
+            m_shelfDock->show();
+        note->setText(tr("Added %1 entries to the Shelf. The Shelf holds %2 entries.")
+                          .arg(added)
+                          .arg(m_shelf.count()));
+        note->setVisible(true);
+        statusBar()->showMessage(tr("Shelf holds %1 entries.").arg(m_shelf.count()), 3000);
+    };
 
-    // parentUri and leaf names work for local paths, archive members and remote
-    // entries alike, so a result can be opened wherever the search ran.
-    panel->setUri(VfsUri::parentUri(selected));
-    panel->selectName(vfsLeafName(selected));
-    panel->focusLister();
+    connect(openButton, &QPushButton::clicked, &dialog, [&]() { openSelected(); });
+    connect(revealButton, &QPushButton::clicked, &dialog, [&]() { revealSelected(); });
+    connect(copyButton, &QPushButton::clicked, &dialog, [&]() { copyPaths(); });
+    connect(shelfButton, &QPushButton::clicked, &dialog, [&]() { sendToShelf(); });
+    connect(table, &QTableWidget::itemActivated, &dialog,
+            [&](QTableWidgetItem *) { openSelected(); });
+
+    if (table->rowCount() > 0)
+        table->selectRow(0);
+    updateButtons();
+    dialog.exec();
 }
 
 void MainWindow::recentlyModified()

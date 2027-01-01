@@ -319,6 +319,14 @@ leave again.
   file and “Show in folder” selects it in the active panel. The walk is bounded
   by a time limit, a row limit and cancel, and every bound it hits is stated
   above the list, so a shortened list is never presented as the whole folder.
+- “Find files…” (`Ctrl+Shift+F`, Tools menu) searches the active folder
+  recursively by name, extension, size and age, in local folders and inside
+  archives and remote folders. The name field takes plain text, a glob (`*`
+  and `?`) or a regular expression, all case-insensitive; a bad regular
+  expression is reported before the search starts. Content search reads local
+  text files and works with plain text only. The results table shows name,
+  folder, size and date, sorts by any column, and supports multi-select with
+  **Open**, **Show in folder**, **Copy path** and **Send to Shelf**.
 - Command palette, shortcut sheet, menus and toolbar all generated from one
   registry, so adding a command makes it discoverable everywhere.
 - Right-click menus split into file commands and folder commands, with a

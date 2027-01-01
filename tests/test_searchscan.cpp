@@ -44,6 +44,8 @@ private slots:
     void vfsSaysContentSearchWasSkipped();
     void vfsDoesNotFollowSymlinkedFolders();
     void findsNamesThatAreNotUtf8AndKeepsTheirBytes();
+    void globAndRegexMatchNames();
+    void invalidRegexIsReportedBeforeAScan();
     void initTestCase();
 };
 
@@ -417,6 +419,14 @@ void TestSearchScan::vfsFindsMembersByNameAndFilters()
     QCOMPARE(result.matches.first(), VfsUri::childUri(subUri, QStringLiteral("nested.txt")));
     QVERIFY(result.unreadableFolders.isEmpty());
 
+    SearchScan::Query byGlob;
+    byGlob.nameMatch = SearchScan::Query::NameMatch::Glob;
+    byGlob.nameContains = QStringLiteral("*.txt");
+    result = SearchScan::runVfs(root, byGlob);
+    QCOMPARE(result.matches.size(), 3);
+    QCOMPARE(result.matchIsDir.size(), 3);
+    QVERIFY(!result.matchIsDir.contains(true));
+
     SearchScan::Query byFilter;
     byFilter.extension = QStringLiteral(".txt");
     byFilter.minBytes = 1000;
@@ -449,6 +459,8 @@ void TestSearchScan::vfsIncludesFoldersAndStopsAtTheLimit()
     SearchScan::Result result = SearchScan::runVfs(root, folders);
     QCOMPARE(result.matches.size(), 1);
     QCOMPARE(result.matches.first(), VfsUri::childUri(root, QStringLiteral("keep-folder")));
+    QCOMPARE(result.matchIsDir.size(), 1);
+    QVERIFY(result.matchIsDir.first());
 
     SearchScan::Query many;
     many.nameContains = QStringLiteral("match");
@@ -594,6 +606,85 @@ void TestSearchScan::findsNamesThatAreNotUtf8AndKeepsTheirBytes()
 
     ::unlink(raw.constData());
 #endif
+}
+
+// Glob and regular expressions filter names with the same case-insensitive
+// rule as the plain substring search. A glob covers the whole name; a regular
+// expression may match any part.
+void TestSearchScan::globAndRegexMatchNames()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    write(tmp.path() + QStringLiteral("/alpha.txt"), "a");
+    write(tmp.path() + QStringLiteral("/beta.log"), "b");
+    write(tmp.path() + QStringLiteral("/Gamma.TXT"), "c");
+    write(tmp.path() + QStringLiteral("/report-2025.pdf"), "d");
+    QVERIFY(QDir().mkpath(tmp.path() + QStringLiteral("/sub")));
+    write(tmp.path() + QStringLiteral("/sub/alpha.txt"), "e");
+
+    SearchScan::Query glob;
+    glob.nameMatch = SearchScan::Query::NameMatch::Glob;
+    glob.nameContains = QStringLiteral("*.txt");
+    SearchScan::Result result = SearchScan::run(tmp.path(), glob);
+    QCOMPARE(result.matches.size(), 3);
+    QVERIFY(result.matches.contains(tmp.path() + QStringLiteral("/alpha.txt")));
+    QVERIFY(result.matches.contains(tmp.path() + QStringLiteral("/Gamma.TXT")));
+    QVERIFY(result.matches.contains(tmp.path() + QStringLiteral("/sub/alpha.txt")));
+    QCOMPARE(result.matchIsDir.size(), result.matches.size());
+    QVERIFY(!result.matchIsDir.contains(true));
+
+    glob.nameContains = QStringLiteral("report-????.pdf");
+    result = SearchScan::run(tmp.path(), glob);
+    QCOMPARE(result.matches.size(), 1);
+    QCOMPARE(result.matches.first(), tmp.path() + QStringLiteral("/report-2025.pdf"));
+
+    glob.nameContains = QStringLiteral("alpha");
+    result = SearchScan::run(tmp.path(), glob);
+    QVERIFY2(result.matches.isEmpty(), "a glob must cover the whole name, not a part of it");
+
+    SearchScan::Query expression;
+    expression.nameMatch = SearchScan::Query::NameMatch::Regex;
+    expression.nameContains = QStringLiteral("^gamma\\.(txt|log)$");
+    result = SearchScan::run(tmp.path(), expression);
+    QCOMPARE(result.matches.size(), 1);
+    QCOMPARE(result.matches.first(), tmp.path() + QStringLiteral("/Gamma.TXT"));
+
+    expression.nameContains = QStringLiteral("202[0-9]");
+    result = SearchScan::run(tmp.path(), expression);
+    QCOMPARE(result.matches.size(), 1);
+    QCOMPARE(result.matches.first(), tmp.path() + QStringLiteral("/report-2025.pdf"));
+
+    // A glob is a name filter only. Content search stays tied to plain text.
+    SearchScan::Query mixed;
+    mixed.nameMatch = SearchScan::Query::NameMatch::Glob;
+    mixed.nameContains = QStringLiteral("*.nomatch");
+    mixed.searchContents = true;
+    result = SearchScan::run(tmp.path(), mixed);
+    QVERIFY(result.matches.isEmpty());
+    QCOMPARE(result.contentFilesRead, 0);
+}
+
+void TestSearchScan::invalidRegexIsReportedBeforeAScan()
+{
+    SearchScan::Query plain;
+    plain.nameContains = QStringLiteral("[");
+    QString error;
+    QVERIFY(SearchScan::validateNamePattern(plain, &error));
+    QVERIFY(error.isEmpty());
+
+    SearchScan::Query expression;
+    expression.nameMatch = SearchScan::Query::NameMatch::Regex;
+    expression.nameContains = QStringLiteral("[");
+    QVERIFY(!SearchScan::validateNamePattern(expression, &error));
+    QVERIFY(!error.isEmpty());
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    write(tmp.path() + QStringLiteral("/[weird].txt"), "x");
+    expression.nameContains = QStringLiteral("[weird]");
+    QVERIFY(SearchScan::validateNamePattern(expression, &error));
+    const SearchScan::Result result = SearchScan::run(tmp.path(), expression);
+    QCOMPARE(result.matches.size(), 1);
 }
 
 QTEST_MAIN(TestSearchScan)

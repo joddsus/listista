@@ -1,6 +1,6 @@
 # Listista Roadmap
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
 
 Listista is an alpha adaptation of an alpha application. This roadmap is
 deliberately honest: it records what has actually been built and verified,
@@ -95,6 +95,13 @@ See also:
 
 ## Closed since the last roadmap update
 
+- **Find results list and name patterns** (2027-01-01): the Find results dialog
+  is a sortable, multi-select table (Name, Folder, Size, Modified) with Open,
+  Show in folder, Copy path and Send to Shelf. The name field supports plain
+  text, glob and regular-expression matching on local and VFS searches, with
+  an invalid expression reported before the scan. Covered by
+  `tests/test_searchscan.cpp` and
+  `TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf`.
 - **Recursive folder sizes and disk usage** (2026-12-30): folder rows in the
   main Size column show their recursive total, counted on the background
   worker with token cancellation and hidden files included. The Size sort

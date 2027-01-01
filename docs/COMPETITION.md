@@ -1,6 +1,6 @@
 # Listista among the file managers
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
 
 This is the competitive survey behind the capability work: what the file
 managers people actually use in 2026 offer, what Listista already does, and
@@ -66,6 +66,15 @@ Have (in the tree, covered by the off-screen suite):
 - Recently modified: the regular files changed in the last days under Home,
   newest first with folder, size and age, open or reveal from the list, with
   every scan bound (time, rows, cancel) reported instead of hidden.
+- Find files: recursive name, extension, size and age filters in local folders
+  and through the VFS (archives and remote folders). The name field takes
+  plain text, a glob (`*` and `?`) or a regular expression, all
+  case-insensitive; an invalid regular expression is reported in the dialog
+  before the scan starts. Results are a sortable, multi-select table with
+  Open, Show in folder, Copy path and Send to Shelf. Content search is
+  optional, local-only and plain-text only. Covered by
+  `tests/test_searchscan.cpp` and
+  `TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf`.
 - Numeric-aware name sort (`file2` before `file10`), size and modified sorts
   that keep folders first, per-folder view memory.
 - Copy/move/delete/rename/mkdir/symlink/hard link with conflict policies, a
@@ -122,6 +131,12 @@ setting with a work limit of 1000 folders and 200000 entries per listing, the
 **Tools > Disk usage…** dialog with a subfolder tree and largest-items list,
 and a fix to the Miller column width so the name column is no longer squeezed
 to a few letters.
+
+Closed in the 1 January pass: the Find results list is now a sortable table
+(Name, Folder, Size, Modified) with multi-select and Open, Show in folder,
+Copy path and Send to Shelf, and the name field supports glob and regular
+-expression matching on both local and VFS searches. The earlier claim that
+globs and regex were covered is now true.
 
 Not there yet, in the order that matters for a general audience, with the
 reason each was skipped in this pass:

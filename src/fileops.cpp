@@ -32,7 +32,7 @@
 #define FOFX_EARLYFAILURE 0x00100000
 #endif
 #ifndef TSF_DELETE_RECYCLE_IF_POSSIBLE
-#define TSF_DELETE_RECYCLE_IF_POSSIBLE 0x00000040
+#define TSF_DELETE_RECYCLE_IF_POSSIBLE 0x00000080
 #endif
 #endif
 
@@ -4869,12 +4869,12 @@ const CLSID kClsidFileOperation = {0x3ad05575,
 const IID kIidFileOperation = {0x947aab5f,
                                0x0a5c,
                                0x4c13,
-                               {0xb4, 0xa6, 0x4b, 0xf9, 0x69, 0x77, 0xb8, 0x43}};
+                               {0xb4, 0xd6, 0x4b, 0xf7, 0x83, 0x6f, 0xc9, 0xf8}};
 const IID kIidFileOperationProgressSink
     = {0x04b0f1a7,
        0x9490,
        0x44bc,
-       {0x99, 0xe0, 0x8e, 0xe3, 0x3a, 0x9b, 0x9f, 0x9b}};
+       {0x96, 0xe1, 0x42, 0x96, 0xa3, 0x12, 0x52, 0xe2}};
 const IID kIidShellItem = {0x43826d1e,
                            0xe718,
                            0x42ee,

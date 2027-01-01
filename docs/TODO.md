@@ -2,6 +2,44 @@
 
 Last updated: 2027-01-01.
 
+## Native Windows and macOS trash (1 January 2027)
+
+- Windows: `FileOps::trashBases()` now returns every existing
+  `$Recycle.Bin/<sid>` for the current user across all logical drives, using
+  `GetLogicalDrives` plus `QStorageInfo`. `FileOps::emptyTrash()`, Places
+  Trash and `file.emptyTrash` visit those real Recycle Bin bases instead of a
+  freedesktop-layout folder, and remove each `$R…` payload with its `$I…`
+  record. `file.restore` and `restoreLocalPaths` scan the same bases; a
+  selection with both `$R…` and `$I…` restores the pair once. The Trash view
+  skips `$I…` records and shows hidden `$R…` payloads even with hidden files
+  off.
+- macOS: `FileOps::trashBases()` now returns `~/.Trash` plus every mounted
+  volume's `.Trashes/<uid>` (from `QStorageInfo` and `/Volumes`).
+  `FileOps::emptyTrash()`, `file.emptyTrash` and restore cover all of them,
+  removing each entry's `native-trash` sidecar record as the entry leaves the
+  trash. Restore still puts the item at its recorded original path and never
+  overwrites.
+- Shared code: `TrashFormat` and `trashEntryNamesFor`, `trashEntryPathFor`,
+  `trashRecordPathFor`, `removeTrashEntryRecordFor`, `emptyTrashBasesFor`,
+  `macTrashBasesForVolumes` and `recycleBinBasesForVolumes` expose the
+  multi-bin rules on every platform. `GoLocations::trash()` and Places use
+  `FileOps::trashFolderPath()`, so Windows offers Trash in Places.
+- Tests: Linux fake layouts in
+  `TestFileOps::macTrashBasesCoverHomeAndMountedVolumes`,
+  `TestFileOps::emptyTrashEmptiesFakeMacVolumeBins`,
+  `TestFileOps::recycleBinBasesCoverEveryDrive` and
+  `TestFileOps::emptyTrashEmptiesFakeRecycleBins` exercise home plus multiple
+  volume bins, sidecar cleanup, per-drive `$I`/`$R` pairs and orphan records.
+  Platform-guarded Windows/macOS cases:
+  `TestFileOps::nativeTrashListingAndRestoreUseRealLocations`,
+  `TestFileOps::emptyTrashEmptiesNativeTrash` and
+  `TestPreviewWindow::emptyingTheNativeTrashThroughTheCommand`.
+- Remaining platform limits: Windows reads the current user's disk layout
+  directly rather than the shell virtual Recycle Bin (other users' SIDs are
+  not enumerated, items keep `$R…` stored names), and macOS Places Trash opens
+  `~/.Trash` while per-volume bins are covered by listing helpers, Empty trash
+  and Restore.
+
 ## Empty trash on every volume and WebDAV (1 January 2027)
 
 - Bug fix: `Empty trash` on Linux and FreeBSD visited only the home trash.
@@ -29,9 +67,9 @@ Last updated: 2027-01-01.
   head, overwrite refusal, upload, mkdir, rename, delete, recursive delete,
   auth failure, missing item and unsafe names). `webdavs` uses the same code
   over HTTPS; no TLS test server exists in this environment.
-- Still open on native platforms: Empty trash on Windows still drives the
-  freedesktop-layout trash instead of the Recycle Bin, and on macOS it still
-  visits `~/.Trash` only, not per-volume `.Trashes` bins.
+- Closed by the next pass above: Windows now drives the real Recycle Bin on
+  every drive and offers Trash in Places, and macOS covers every mounted
+  volume's `.Trashes/<uid>` as well as `~/.Trash`.
 
 ## Native trash and per-volume trash (1 January 2027)
 
@@ -56,8 +94,9 @@ Last updated: 2027-01-01.
   as a wrapper. `RawName::trash` and `RawName::restoreFromTrash` take an
   optional volume root and read/write relative records.
 - Restore uses one helper that never replaces an existing entry: rename first,
-  then a verified copy and remove across filesystems. macOS Empty trash and
-  Places Trash use `~/.Trash`; Windows still has no native Empty trash.
+  then a verified copy and remove across filesystems. At this point macOS
+  Empty trash and Places Trash used `~/.Trash` only and Windows still had no
+  native Empty trash; the first section above replaces that.
 - Tests: `test_fileops` covers exact bytes, no overwrite and a real
   `/dev/shm` per-volume trash with relative records and restore; `test_rawname`
   covers relative raw-name records; `test_redo` checks `trashBases`; freedesktop

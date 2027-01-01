@@ -52,6 +52,12 @@ private slots:
     void emptyTrashKeepsSymlinkTarget();
     void emptyTrashRemovesDanglingSymlink();
     void emptyTrashEmptiesVolumeTrashBases();
+    void macTrashBasesCoverHomeAndMountedVolumes();
+    void emptyTrashEmptiesFakeMacVolumeBins();
+    void recycleBinBasesCoverEveryDrive();
+    void emptyTrashEmptiesFakeRecycleBins();
+    void nativeTrashListingAndRestoreUseRealLocations();
+    void emptyTrashEmptiesNativeTrash();
     void trashKeepsDanglingEntryWithSameName();
     void movePreservesModeAndLinks();
     void moveKeepsSourceWhenItChangesDuringCopy();
@@ -779,6 +785,238 @@ void TestFileOps::emptyTrashEmptiesVolumeTrashBases()
     QVERIFY2(!QFileInfo::exists(volumeInfo), qPrintable(volumeInfo));
 #else
     QSKIP("per-volume freedesktop trash exists only on Linux and FreeBSD");
+#endif
+}
+
+void TestFileOps::macTrashBasesCoverHomeAndMountedVolumes()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString homeTrash = root.path() + QStringLiteral("/home/.Trash");
+    const QString volA = root.path() + QStringLiteral("/vol-a");
+    const QString volB = root.path() + QStringLiteral("/vol-b");
+    const QString volC = root.path() + QStringLiteral("/vol-c");
+    const QString binA = volA + QStringLiteral("/.Trashes/501");
+    const QString binB = volB + QStringLiteral("/.Trashes/501");
+    QVERIFY(QDir().mkpath(homeTrash));
+    QVERIFY(QDir().mkpath(binA));
+    QVERIFY(QDir().mkpath(binB));
+    QVERIFY(QDir().mkpath(volC)); // mounted volume without a trash yet
+
+    const QStringList bases
+        = FileOps::macTrashBasesForVolumes({volA, volB, volC}, homeTrash, QStringLiteral("501"));
+    QCOMPARE(bases.size(), 3);
+    QVERIFY(bases.contains(homeTrash));
+    QVERIFY(bases.contains(binA));
+    QVERIFY(bases.contains(binB));
+    QVERIFY(!bases.contains(volC + QStringLiteral("/.Trashes/501")));
+
+    const QStringList none
+        = FileOps::macTrashBasesForVolumes({volC}, root.path() + QStringLiteral("/missing"),
+                                           QStringLiteral("501"));
+    QVERIFY(none.isEmpty());
+}
+
+void TestFileOps::emptyTrashEmptiesFakeMacVolumeBins()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    DataHomeGuard guard(root.path() + QStringLiteral("/data"));
+    const QString homeTrash = root.path() + QStringLiteral("/home/.Trash");
+    const QString volA = root.path() + QStringLiteral("/vol-a");
+    const QString volB = root.path() + QStringLiteral("/vol-b");
+    const QString binA = volA + QStringLiteral("/.Trashes/501");
+    const QString binB = volB + QStringLiteral("/.Trashes/501");
+    QVERIFY(QDir().mkpath(homeTrash));
+    QVERIFY(QDir().mkpath(binA + QStringLiteral("/folder")));
+    QVERIFY(QDir().mkpath(binB));
+    writeFile(homeTrash + QStringLiteral("/home.txt"), QByteArray("home"));
+    writeFile(binA + QStringLiteral("/a.txt"), QByteArray("a"));
+    writeFile(binA + QStringLiteral("/folder/inside.txt"), QByteArray("inside"));
+    writeFile(binB + QStringLiteral("/b.txt"), QByteArray("b"));
+    const QString untouched = root.path() + QStringLiteral("/keep.txt");
+    writeFile(untouched, QByteArray("keep"));
+
+    const QStringList bases
+        = FileOps::macTrashBasesForVolumes({volA, volB}, homeTrash, QStringLiteral("501"));
+    QCOMPARE(bases.size(), 3);
+
+    const auto makeRecord = [](const QString &base, const QString &name) {
+        const QString record = FileOps::trashRecordPathFor(FileOps::TrashFormat::Mac, base, name);
+        if (record.isEmpty() || !QDir().mkpath(QFileInfo(record).absolutePath()))
+            return false;
+        QFile file(record);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        const QByteArray content = "Stored=%" + name.toUtf8() + "\nOriginal=/tmp/%" + name.toUtf8()
+            + "\n";
+        const bool written = file.write(content) == content.size();
+        file.close();
+        return written;
+    };
+    QVERIFY(makeRecord(homeTrash, QStringLiteral("home.txt")));
+    QVERIFY(makeRecord(binA, QStringLiteral("a.txt")));
+    QVERIFY(makeRecord(binA, QStringLiteral("folder")));
+    QVERIFY(makeRecord(binB, QStringLiteral("b.txt")));
+
+    QString error;
+    QVERIFY2(FileOps::emptyTrashBasesFor(FileOps::TrashFormat::Mac, bases, &error),
+             qPrintable(error));
+    QVERIFY(!QFileInfo::exists(homeTrash + QStringLiteral("/home.txt")));
+    QVERIFY(!QFileInfo::exists(binA + QStringLiteral("/a.txt")));
+    QVERIFY(!QFileInfo::exists(binA + QStringLiteral("/folder")));
+    QVERIFY(!QFileInfo::exists(binB + QStringLiteral("/b.txt")));
+    QVERIFY(!QFileInfo::exists(
+        FileOps::trashRecordPathFor(FileOps::TrashFormat::Mac, homeTrash, QStringLiteral("home.txt"))));
+    QVERIFY(!QFileInfo::exists(
+        FileOps::trashRecordPathFor(FileOps::TrashFormat::Mac, binA, QStringLiteral("a.txt"))));
+    QVERIFY(!QFileInfo::exists(
+        FileOps::trashRecordPathFor(FileOps::TrashFormat::Mac, binB, QStringLiteral("b.txt"))));
+    QVERIFY(QFileInfo::exists(untouched));
+}
+
+void TestFileOps::recycleBinBasesCoverEveryDrive()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString sid = QStringLiteral("S-1-5-21-1000");
+    const QString volC = root.path() + QStringLiteral("/drive-c");
+    const QString volD = root.path() + QStringLiteral("/drive-d");
+    const QString volE = root.path() + QStringLiteral("/drive-e");
+    const QString binC = volC + QStringLiteral("/$Recycle.Bin/") + sid;
+    const QString binD = volD + QStringLiteral("/$Recycle.Bin/") + sid;
+    QVERIFY(QDir().mkpath(binC));
+    QVERIFY(QDir().mkpath(binD));
+    QVERIFY(QDir().mkpath(volE)); // drive with no Recycle Bin yet
+
+    const QStringList bases = FileOps::recycleBinBasesForVolumes(
+        {volC, volD, volE, root.path() + QStringLiteral("/missing")}, sid);
+    QCOMPARE(bases.size(), 2);
+    QVERIFY(bases.contains(binC));
+    QVERIFY(bases.contains(binD));
+    QVERIFY(!bases.contains(volE + QStringLiteral("/$Recycle.Bin/") + sid));
+    QVERIFY(FileOps::recycleBinBasesForVolumes({volC}, QString()).isEmpty());
+}
+
+void TestFileOps::emptyTrashEmptiesFakeRecycleBins()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString sid = QStringLiteral("S-1-5-21-1000");
+    const QString volC = root.path() + QStringLiteral("/drive-c");
+    const QString volD = root.path() + QStringLiteral("/drive-d");
+    const QString binC = volC + QStringLiteral("/$Recycle.Bin/") + sid;
+    const QString binD = volD + QStringLiteral("/$Recycle.Bin/") + sid;
+    QVERIFY(QDir().mkpath(binC + QStringLiteral("/$RDIR")));
+    QVERIFY(QDir().mkpath(binD));
+    writeFile(binC + QStringLiteral("/$IABC.txt"), QByteArray("record"));
+    writeFile(binC + QStringLiteral("/$RABC.txt"), QByteArray("payload"));
+    writeFile(binC + QStringLiteral("/$RDIR/inside.txt"), QByteArray("inside"));
+    writeFile(binC + QStringLiteral("/$IDIR"), QByteArray("record"));
+    writeFile(binC + QStringLiteral("/desktop.ini"), QByteArray("system"));
+    writeFile(binD + QStringLiteral("/$RXYZ"), QByteArray("other"));
+    writeFile(binD + QStringLiteral("/$IXYZ"), QByteArray("record"));
+    writeFile(binD + QStringLiteral("/$IORPHAN"), QByteArray("stale"));
+    const QString untouched = root.path() + QStringLiteral("/keep.txt");
+    writeFile(untouched, QByteArray("keep"));
+
+    const QStringList bases
+        = FileOps::recycleBinBasesForVolumes({volC, volD}, sid);
+    QCOMPARE(bases.size(), 2);
+    const QStringList entries = FileOps::trashEntryNamesFor(FileOps::TrashFormat::RecycleBin, binC);
+    QCOMPARE(entries, (QStringList{QStringLiteral("$RABC.txt"), QStringLiteral("$RDIR")}));
+    QCOMPARE(FileOps::trashRecordPathFor(FileOps::TrashFormat::RecycleBin, binC,
+                                         QStringLiteral("$RABC.txt")),
+             binC + QStringLiteral("/$IABC.txt"));
+
+    QString error;
+    QVERIFY2(FileOps::emptyTrashBasesFor(FileOps::TrashFormat::RecycleBin, bases, &error),
+             qPrintable(error));
+    QVERIFY(!QFileInfo::exists(binC + QStringLiteral("/$RABC.txt")));
+    QVERIFY(!QFileInfo::exists(binC + QStringLiteral("/$IABC.txt")));
+    QVERIFY(!QFileInfo::exists(binC + QStringLiteral("/$RDIR")));
+    QVERIFY(!QFileInfo::exists(binC + QStringLiteral("/$IDIR")));
+    QVERIFY(!QFileInfo::exists(binD + QStringLiteral("/$RXYZ")));
+    QVERIFY(!QFileInfo::exists(binD + QStringLiteral("/$IXYZ")));
+    QVERIFY(!QFileInfo::exists(binD + QStringLiteral("/$IORPHAN")));
+    QVERIFY(QFileInfo::exists(binC + QStringLiteral("/desktop.ini")));
+    QVERIFY(QFileInfo::exists(untouched));
+}
+
+void TestFileOps::nativeTrashListingAndRestoreUseRealLocations()
+{
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
+    const QString source = tmp.path() + QStringLiteral("/native-roundtrip.txt");
+    writeFile(source, QByteArray("native trash bytes"));
+
+    const FileOps::TrashResult moved = FileOps::moveToTrashDetailed({source});
+    QVERIFY2(moved.failed.isEmpty(), qPrintable(moved.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(moved.trashed.size(), 1);
+    QCOMPARE(moved.bases.size(), 1);
+    const QString base = moved.bases.first();
+    const QString name = moved.names.first();
+#if defined(Q_OS_WIN)
+    QVERIFY2(base.contains(QStringLiteral("$Recycle.Bin"), Qt::CaseInsensitive), qPrintable(base));
+    QVERIFY(name.startsWith(QStringLiteral("$I"), Qt::CaseInsensitive));
+#else
+    QVERIFY2(base.endsWith(QStringLiteral("/.Trash"))
+                 || base.contains(QStringLiteral("/.Trashes/")),
+             qPrintable(base));
+#endif
+    QVERIFY2(FileOps::trashBases().contains(base, Qt::CaseInsensitive), qPrintable(base));
+    QString foundBase;
+    QVERIFY(FileOps::trashBaseForFolder(base, &foundBase));
+    QCOMPARE(foundBase, base);
+    const QString stored = FileOps::trashEntryPath(base, name);
+    QVERIFY2(QFileInfo::exists(stored), qPrintable(stored));
+    const QStringList listed = FileOps::trashEntryNames(base);
+#if defined(Q_OS_WIN)
+    const QString listedName = QStringLiteral("$R") + name.mid(2);
+    QVERIFY2(listed.contains(listedName), qPrintable(listedName));
+#else
+    QVERIFY2(listed.contains(name), qPrintable(name));
+#endif
+
+    QString error;
+    QVERIFY2(FileOps::restoreLocalPaths({source}, nullptr, &error), qPrintable(error));
+    QVERIFY(QFileInfo::exists(source));
+    QFile back(source);
+    QVERIFY(back.open(QIODevice::ReadOnly));
+    QCOMPARE(back.readAll(), QByteArray("native trash bytes"));
+    QVERIFY(!QFileInfo::exists(stored));
+#else
+    QSKIP("This case checks the native Windows and macOS trash.");
+#endif
+}
+
+void TestFileOps::emptyTrashEmptiesNativeTrash()
+{
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
+    const QString source = tmp.path() + QStringLiteral("/native-empty.txt");
+    writeFile(source, QByteArray("empty me"));
+
+    const FileOps::TrashResult moved = FileOps::moveToTrashDetailed({source});
+    QVERIFY2(moved.failed.isEmpty(), qPrintable(moved.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(moved.trashed.size(), 1);
+    const QString base = moved.bases.first();
+    const QString name = moved.names.first();
+    const QString stored = FileOps::trashEntryPath(base, name);
+    const QString record = FileOps::trashRecordPathFor(FileOps::currentTrashFormat(), base, name);
+    QVERIFY2(QFileInfo::exists(stored), qPrintable(stored));
+    QVERIFY2(QFileInfo::exists(record), qPrintable(record));
+
+    QString error;
+    QVERIFY2(FileOps::emptyTrash(&error), qPrintable(error));
+    QVERIFY2(!QFileInfo::exists(stored), qPrintable(stored));
+    QVERIFY2(!QFileInfo::exists(record), qPrintable(record));
+#else
+    QSKIP("This case checks the native Windows and macOS trash.");
 #endif
 }
 

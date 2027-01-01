@@ -1,5 +1,6 @@
 #include "vfs_local.h"
 #include "atomicfile.h"
+#include "fileops.h"
 #include "noreplace.h"
 #include "rawname.h"
 #include "rawwalk.h"
@@ -335,6 +336,14 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
     QDir::Filters filters = QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot;
     if (includeHidden)
         filters |= QDir::Hidden;
+#if defined(Q_OS_WIN)
+    // Recycle Bin payloads are hidden and system files. Show them in the Trash
+    // view even when hidden files are off, and leave out the $I metadata files
+    // so the listing shows one row per deleted item.
+    const bool inRecycleBin = FileOps::trashBaseForFolder(uri.path, nullptr);
+    if (inRecycleBin)
+        filters |= QDir::Hidden;
+#endif
 
     // Qt gathers the name and the attributes of every entry from the same
     // directory read on Windows (FindFirstFile), so its own listing is already
@@ -357,6 +366,10 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
         const QString name = info.fileName();
         if (name == QLatin1String(".") || name == QLatin1String(".."))
             continue;
+#if defined(Q_OS_WIN)
+        if (inRecycleBin && name.startsWith(QStringLiteral("$I"), Qt::CaseInsensitive))
+            continue;
+#endif
         Entry entry;
         entry.name = name;
         named.append(entry);
@@ -374,6 +387,10 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
         const QString name = info.fileName();
         if (name == QLatin1String(".") || name == QLatin1String(".."))
             continue;
+#if defined(Q_OS_WIN)
+        if (inRecycleBin && name.startsWith(QStringLiteral("$I"), Qt::CaseInsensitive))
+            continue;
+#endif
 
         Entry entry = named.at(namedIndex++);
         entry.isSymLink = info.isSymLink();

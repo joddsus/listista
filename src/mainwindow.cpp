@@ -4792,9 +4792,12 @@ void MainWindow::registerCommands()
                           QString name;
                       };
                       QVector<TrashLocation> locations;
-#if defined(Q_OS_MACOS)
-                      locations.append({QString(),
-                                        QDir::homePath() + QStringLiteral("/.Trash"), QString()});
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+                      // Native trashes keep entries directly in each base:
+                      // ~/.Trash and volume .Trashes/<uid> on macOS, every
+                      // drive's $Recycle.Bin/<sid> on Windows.
+                      for (const QString &base : FileOps::trashBases())
+                          locations.append({base, base, QString()});
 #else
                       for (const QString &base : FileOps::trashBases())
                           locations.append({base, base + QStringLiteral("/files"),
@@ -4802,9 +4805,7 @@ void MainWindow::registerCommands()
 #endif
                       QVector<TrashEntry> entries;
                       for (const TrashLocation &location : locations) {
-                          const QStringList names = QDir(location.filesDir).entryList(
-                              QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
-                              | QDir::System);
+                          const QStringList names = FileOps::trashEntryNames(location.base);
                           for (const QString &name : names)
                               entries.append({location, name});
                       }
@@ -4842,7 +4843,7 @@ void MainWindow::registerCommands()
                       QVector<RawTrashItem> rawItems;
                       for (const TrashEntry &entry : entries) {
                           const QString storedPath
-                              = QDir(entry.location.filesDir).filePath(entry.name);
+                              = FileOps::trashEntryPath(entry.location.base, entry.name);
                           const QByteArray recorded
                               = entry.location.infoDir.isEmpty()
                               ? QByteArray()
@@ -7261,13 +7262,8 @@ void MainWindow::buildPlaces()
                 QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
     addStandard(tr("Videos"), QStringLiteral("folder-videos"), QStyle::SP_DirIcon,
                 QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
-#if defined(Q_OS_MACOS)
-    addStandard(tr("Trash"), QStringLiteral("user-trash"), QStyle::SP_TrashIcon,
-                QDir::homePath() + QStringLiteral("/.Trash"));
-#elif !defined(Q_OS_WIN)
     addStandard(tr("Trash"), QStringLiteral("user-trash"), QStyle::SP_TrashIcon,
                 FileOps::trashFolderPath());
-#endif
 
     // Only volumes a person would recognise as a place. Pseudo filesystems and
     // container mounts are noise in a sidebar.

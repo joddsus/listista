@@ -748,6 +748,7 @@ private slots:
     void emptyingTheTrashKeepsARawName();
     void emptyingTheTrashKeepsAnOrdinaryEntry();
     void emptyingTheTrashEmptiesVolumeTrash();
+    void emptyingTheNativeTrashThroughTheCommand();
     void damagedRawPayloadPastesNothing();
     void pastingIntoTheSourceFolderLeavesItAlone();
     void rawConflictReplaceSwapsTheBytes();
@@ -1699,6 +1700,62 @@ void TestPreviewWindow::emptyingTheTrashEmptiesVolumeTrash()
     QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 5000);
     ::unlink(source.constData());
     QDir(other.path()).removeRecursively();
+    window.close();
+#endif
+}
+
+// Empty trash on the native platforms visits every real trash base and removes
+// each entry's record, and Undo brings the entry back into the trash until the
+// recovery bin is emptied.
+void TestPreviewWindow::emptyingTheNativeTrashThroughTheCommand()
+{
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+    QSKIP("This case drives the native Windows and macOS trash.");
+#else
+    const QString source = QDir(sourcePath()).filePath(QStringLiteral("native-empty.txt"));
+    QVERIFY(writeFile(source, QByteArrayLiteral("native trash")));
+
+    const auto allTrashPaths = []() {
+        QStringList paths;
+        for (const QString &base : FileOps::trashBases()) {
+            for (const QString &name : FileOps::trashEntryNames(base))
+                paths.append(FileOps::trashEntryPath(base, name));
+        }
+        return paths;
+    };
+    const QStringList before = allTrashPaths();
+
+    MainWindow window{QString()};
+    Panel *panel = window.sourcePanel();
+    QTRY_COMPARE_WITH_TIMEOUT(panel->model()->rowCount(), 1, 5000);
+    selectRow(panel, rowOf(panel, QStringLiteral("native-empty.txt")));
+
+    runCommand(QStringLiteral("file.trash"));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(source), 10000);
+    QStringList added;
+    for (const QString &path : allTrashPaths()) {
+        if (!before.contains(path))
+            added.append(path);
+    }
+    QCOMPARE(added.size(), 1);
+    const QString stored = added.first();
+
+    answerNextQuestion();
+    runCommand(QStringLiteral("file.emptyTrash"));
+    QTRY_VERIFY_WITH_TIMEOUT(!RecoveryBin::list().isEmpty()
+                                 && RecoveryBin::list().first().restorable,
+                             15000);
+    QCOMPARE(RecoveryBin::list().size(), 1);
+    QVERIFY2(!QFileInfo::exists(stored), qPrintable(stored));
+
+    runCommand(QStringLiteral("edit.undo"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(stored), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 10000);
+
+    // Leave the runner's trash as clean as the test found it.
+    QString cleanError;
+    QVERIFY2(FileOps::emptyTrash(&cleanError), qPrintable(cleanError));
+    QVERIFY(!QFileInfo::exists(stored));
     window.close();
 #endif
 }

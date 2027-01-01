@@ -278,9 +278,12 @@ leave again.
   dialog and cancel for big operations. Delete uses the native Recycle Bin on
   Windows and Trash on macOS; Linux and FreeBSD use the freedesktop trash,
   with a per-volume trash folder for items on another volume. Empty trash
-  visits the home trash and every per-volume trash that exists, moving each
-  entry through the recovery bin so Undo still works. Restore puts an entry
-  back with its exact bytes and never replaces an existing name.
+  visits every trash that exists for the user: the home trash and per-volume
+  trashes on Linux and FreeBSD, every drive's `$Recycle.Bin/<sid>` on Windows,
+  and `~/.Trash` plus every mounted volume's `.Trashes/<uid>` on macOS. Each
+  entry moves through the recovery bin so Undo still works, and its trash
+  record is removed with it. Restore puts an entry back with its exact bytes
+  and never replaces an existing name.
   Further operations queue behind the current one instead of being refused.
   A move onto itself is a no-op, a folder cannot be moved into itself, and a
   cross-volume move keeps the source until the destination has been proved to
@@ -432,6 +435,12 @@ leave again.
 - ARJ, CAB, LHA and RAR5 archives can be browsed and extracted, but not
   created: libarchive has readers for them but no writers, and Listista only
   writes archives through libarchive.
+- Windows Trash reads the current user's `$Recycle.Bin/<sid>` folders on every
+  drive directly, not the localized shell virtual folder: other users' bins are
+  not enumerated and items keep their stored `$R…` names while the `$I…`
+  records stay hidden. On macOS the Places Trash row opens `~/.Trash`;
+  per-volume `.Trashes/<uid>` bins are covered by `FileOps::trashBases()`,
+  Empty trash and Restore, but are not merged into one virtual folder.
 - Archives and remote locations (FTP, FTPS, SFTP, WebDAV) can now be written
   to: new folders, rename, delete and copy/move in. SMB has the same write
   code (mkdir, rename, delete, upload) but `libsmbclient` is optional, so

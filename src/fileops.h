@@ -309,17 +309,53 @@ struct TrashRef
     QString name;
 };
 
-// The folder the freedesktop home trash stores deleted items in, so the window
-// can tell a trash view from an ordinary folder and legacy entries stay
-// reachable. On Linux and FreeBSD Delete uses this trash for items on the home
-// volume and a per-volume trash folder for items on other volumes; macOS and
-// Windows use their own native trash.
+// How a trash base stores its entries. Freedesktop bases keep payload files in
+// <base>/files with <base>/info/<name>.trashinfo records. macOS bases hold the
+// entries directly and use Listista sidecar records under the data home.
+// Windows Recycle Bin bases hold $R<id> payloads and $I<id> records directly.
+enum class TrashFormat
+{
+    Freedesktop,
+    Mac,
+    RecycleBin,
+};
+
+// The layout used by the running platform.
+TrashFormat currentTrashFormat();
+
+// The folder the window opens for Trash and the one Delete sends an item on the
+// home volume to. On Linux and FreeBSD this is the freedesktop home trash; on
+// macOS it is ~/.Trash; on Windows it is the current user's Recycle Bin folder
+// on the system drive.
 QString trashFolderPath();
-// Every trash directory the Empty trash command should visit. On Linux and
-// FreeBSD this is the home trash plus each per-volume trash that exists now;
-// on Windows it is the folder of the freedesktop-layout trash; on macOS the
-// Trash folder is handled by the command itself.
+// Every trash directory the Empty trash command, Restore and listing cover. On
+// Linux and FreeBSD this is the home trash plus each per-volume trash that
+// exists now; on macOS it is ~/.Trash plus every mounted volume's
+// .Trashes/<uid>; on Windows it is every drive's $Recycle.Bin/<sid> that
+// exists.
 QStringList trashBases();
+// Pure layout discovery, so tests can exercise the multi-volume rules with fake
+// roots on any platform. macTrashBasesForVolumes adds homeTrash and each
+// existing <volume>/.Trashes/<uid>; recycleBinBasesForVolumes adds each
+// existing <volume>/$Recycle.Bin/<sid>.
+QStringList macTrashBasesForVolumes(const QStringList &volumeRoots, const QString &homeTrash,
+                                    const QString &uid);
+QStringList recycleBinBasesForVolumes(const QStringList &volumeRoots, const QString &sid);
+
+// Entries stored in one base for a layout. The names are the ones restoreTrash()
+// accepts; a Windows base lists its $R payload entries, not the $I records.
+QStringList trashEntryNamesFor(TrashFormat format, const QString &base);
+QStringList trashEntryNames(const QString &base);
+// The full path of a stored entry and the path of its index record.
+QString trashEntryPathFor(TrashFormat format, const QString &base, const QString &entryName);
+QString trashEntryPath(const QString &base, const QString &entryName);
+QString trashRecordPathFor(TrashFormat format, const QString &base, const QString &entryName);
+// Removes one entry's index record after the entry has left the base.
+bool removeTrashEntryRecordFor(TrashFormat format, const QString &base,
+                               const QString &entryName, QString *error);
+// Empties every given base in one layout, payload and record, for Empty trash
+// and for tests that drive a fake layout on another platform.
+bool emptyTrashBasesFor(TrashFormat format, const QStringList &bases, QString *error);
 // Chooses the trash a local path belongs in. On Linux and FreeBSD `topDir` is
 // set for a per-volume trash (the volume root its record is relative to); it
 // is empty for the home trash. The base is ready to use when this returns on a

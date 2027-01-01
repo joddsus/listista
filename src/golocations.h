@@ -6,6 +6,8 @@
 #include <QStandardPaths>
 #include <QString>
 
+#include "fileops.h"
+
 // Listi's Go menu has Parent, Root, Home, Desktop, Disks and Trash. Parent and
 // Home already exist in Listista; these are the remaining portable locations.
 // Each target is resolved on demand and reports honestly when the platform has
@@ -48,15 +50,13 @@ inline Target desktop()
     return target;
 }
 
-// The home trash Listista already manages. A machine that has never trashed a
-// file has no folder yet; opening it must not create one.
+// The platform trash Listista already manages. A machine that has never
+// trashed a file has no folder yet; opening it must not create one.
 inline Target trash()
 {
     Target target;
-    const QString base =
-        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
-    const QString path = base + QStringLiteral("/Trash/files");
-    if (base.isEmpty() || !QFileInfo(path).isDir()) {
+    const QString path = FileOps::trashFolderPath();
+    if (path.isEmpty() || !QFileInfo(path).isDir()) {
         target.reason = QObject::tr("The trash is not available yet.");
         return target;
     }

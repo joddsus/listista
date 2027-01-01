@@ -4743,9 +4743,21 @@ QString uniqueTrashName(const QString &filesDir, const QString &infoDir, const Q
 
 } // namespace
 
+#if defined(Q_OS_WIN)
+namespace {
+QString primaryRecycleBinFolder();
+} // namespace
+#endif
+
 QString trashFolderPath()
 {
+#if defined(Q_OS_WIN)
+    return primaryRecycleBinFolder();
+#elif defined(Q_OS_MACOS)
+    return QDir::homePath() + QStringLiteral("/.Trash");
+#else
     return trashBaseDir() + QStringLiteral("/files");
+#endif
 }
 
 namespace {
@@ -4856,6 +4868,101 @@ QByteArray trashOriginalPathBytes(const QString &infoPath)
             return QByteArray::fromPercentEncoding(line.mid(5));
     }
     return QByteArray();
+}
+
+// Sidecar records for the native macOS Trash. They are plain text under the
+// data home and are shared by the macOS branch and the platform-neutral
+// multi-bin tests, so they stay outside the macOS-only block.
+QString nativeTrashRecordDir()
+{
+    return xdgDataHome() + QStringLiteral("/listista/native-trash");
+}
+
+QString nativeTrashRecordPath(const QString &storedPath)
+{
+    const QByteArray digest
+        = QCryptographicHash::hash(storedPath.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return nativeTrashRecordDir() + QLatin1Char('/') + QString::fromLatin1(digest)
+        + QStringLiteral(".trashrecord");
+}
+
+bool writeNativeTrashRecord(const QString &originalPath, const QString &storedPath,
+                            QString *error)
+{
+    if (!QDir().mkpath(nativeTrashRecordDir())) {
+        if (error) {
+            *error = QObject::tr("Could not create the folder that records trashed items.");
+        }
+        return false;
+    }
+    const QString recordPath = nativeTrashRecordPath(storedPath);
+    QFile file(recordPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error)
+            *error = QObject::tr("Could not record where %1 came from").arg(QFileInfo(originalPath).fileName());
+        return false;
+    }
+    const QByteArray data = "Stored=" + QUrl::toPercentEncoding(storedPath.toUtf8(), "/")
+        + "\nOriginal=" + QUrl::toPercentEncoding(originalPath.toUtf8(), "/") + "\n";
+    const bool written = file.write(data) == data.size() && file.flush();
+    file.close();
+    if (!written) {
+        QFile::remove(recordPath);
+        if (error)
+            *error = QObject::tr("Could not record where %1 came from").arg(QFileInfo(originalPath).fileName());
+        return false;
+    }
+    return true;
+}
+
+bool readNativeTrashRecord(const QString &recordPath, QByteArray *storedBytes,
+                           QByteArray *originalBytes)
+{
+    QFile file(recordPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray content = file.readAll();
+    file.close();
+    bool hasStored = false;
+    bool hasOriginal = false;
+    for (const QByteArray &line : content.split('\n')) {
+        if (line.startsWith("Stored=")) {
+            if (storedBytes)
+                *storedBytes = QByteArray::fromPercentEncoding(line.mid(7));
+            hasStored = true;
+        } else if (line.startsWith("Original=")) {
+            if (originalBytes)
+                *originalBytes = QByteArray::fromPercentEncoding(line.mid(9));
+            hasOriginal = true;
+        }
+    }
+    return hasStored && hasOriginal;
+}
+
+bool removeNativeTrashRecordForStoredPath(const QString &storedPath)
+{
+    const QString direct = nativeTrashRecordPath(storedPath);
+    if (entryExists(direct))
+        return QFile::remove(direct);
+    // A path can reach the same folder through a different spelling (on macOS
+    // /var and /private/var are one place). Fall back to the stored path in the
+    // records so an entry's sidecar is still removed.
+    QDir records(nativeTrashRecordDir());
+    if (!records.exists())
+        return true;
+    const QString wanted = QDir::cleanPath(storedPath);
+    const QStringList files = records.entryList({QStringLiteral("*.trashrecord")}, QDir::Files);
+    for (const QString &fileName : files) {
+        const QString recordPath = records.filePath(fileName);
+        QByteArray storedBytes;
+        if (!readNativeTrashRecord(recordPath, &storedBytes, nullptr))
+            continue;
+        if (QDir::cleanPath(QString::fromUtf8(storedBytes)) != wanted)
+            continue;
+        if (!QFile::remove(recordPath))
+            return false;
+    }
+    return true;
 }
 
 #if defined(Q_OS_WIN)
@@ -5016,21 +5123,39 @@ QString recycleBinFolderForPath(const QString &path, const QString &sid)
     return recycleBinFolderForVolume(QString::fromWCharArray(volume), sid);
 }
 
-QStringList recycleBinFolders()
+QString primaryRecycleBinFolder()
 {
-    QStringList folders;
     const QString sid = currentUserSid();
     if (sid.isEmpty())
-        return folders;
+        return QString();
+    QString systemDrive = qEnvironmentVariable("SystemDrive");
+    if (systemDrive.isEmpty())
+        systemDrive = QDir::rootPath();
+    if (!systemDrive.endsWith(QLatin1Char('/')) && !systemDrive.endsWith(QLatin1Char('\\')))
+        systemDrive += QLatin1Char('/');
+    return recycleBinFolderForVolume(systemDrive, sid);
+}
+
+QStringList recycleBinFolders()
+{
+    const QString sid = currentUserSid();
+    if (sid.isEmpty())
+        return QStringList();
+    QStringList roots;
+    // GetLogicalDrives lists every drive letter, including a drive that
+    // QStorageInfo leaves out of mountedVolumes(). The directory check in
+    // recycleBinBasesForVolumes skips drives with no Recycle Bin yet.
+    const DWORD drives = ::GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) {
+        if (drives & (DWORD(1) << i))
+            roots.append(QString(QChar(ushort('A' + i))) + QStringLiteral(":/"));
+    }
     const QList<QStorageInfo> volumes = QStorageInfo::mountedVolumes();
     for (const QStorageInfo &volume : volumes) {
-        if (!volume.isValid() || !volume.isReady())
-            continue;
-        const QString folder = recycleBinFolderForVolume(volume.rootPath(), sid);
-        if (QFileInfo(folder).isDir() && !folders.contains(folder))
-            folders.append(folder);
+        if (volume.isValid() && volume.isReady())
+            roots.append(volume.rootPath());
     }
-    return folders;
+    return recycleBinBasesForVolumes(roots, sid);
 }
 
 // Moves one path to the native Recycle Bin with IFileOperation. The progress
@@ -5173,8 +5298,8 @@ bool restoreWindowsEntry(const QString &base, const QString &name, QString *erro
         return false;
     }
     QString infoName = name;
-    if (!infoName.startsWith(QStringLiteral("$I"))) {
-        if (infoName.startsWith(QStringLiteral("$R")))
+    if (!infoName.startsWith(QStringLiteral("$I"), Qt::CaseInsensitive)) {
+        if (infoName.startsWith(QStringLiteral("$R"), Qt::CaseInsensitive))
             infoName = QStringLiteral("$I") + infoName.mid(2);
         else {
             if (error)
@@ -5223,70 +5348,34 @@ bool restoreWindowsEntry(const QString &base, const QString &name, QString *erro
 
 #elif defined(Q_OS_MACOS)
 
-QString nativeTrashRecordDir()
+QStringList macMountedVolumeRoots()
 {
-    return xdgDataHome() + QStringLiteral("/listista/native-trash");
-}
-
-QString nativeTrashRecordPath(const QString &storedPath)
-{
-    const QByteArray digest
-        = QCryptographicHash::hash(storedPath.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return nativeTrashRecordDir() + QLatin1Char('/') + QString::fromLatin1(digest)
-        + QStringLiteral(".trashrecord");
-}
-
-bool writeNativeTrashRecord(const QString &originalPath, const QString &storedPath,
-                            QString *error)
-{
-    if (!QDir().mkpath(nativeTrashRecordDir())) {
-        if (error) {
-            *error = QObject::tr("Could not create the folder that records trashed items.");
-        }
-        return false;
+    QStringList roots;
+    const auto add = [&roots](const QString &root) {
+        const QString clean = QDir::cleanPath(root);
+        if (clean.isEmpty() || (clean != QLatin1String("/") && !QFileInfo(clean).isDir()))
+            return;
+        if (!roots.contains(clean))
+            roots.append(clean);
+    };
+    add(QDir::rootPath());
+    const QList<QStorageInfo> volumes = QStorageInfo::mountedVolumes();
+    for (const QStorageInfo &volume : volumes) {
+        if (volume.isValid() && volume.isReady())
+            add(volume.rootPath());
     }
-    const QString recordPath = nativeTrashRecordPath(storedPath);
-    QFile file(recordPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error)
-            *error = QObject::tr("Could not record where %1 came from").arg(QFileInfo(originalPath).fileName());
-        return false;
+    // QStorageInfo can miss a mounted volume in some environments, and every
+    // mounted volume appears under /Volumes.
+    QDir volumeDir(QStringLiteral("/Volumes"));
+    if (volumeDir.exists()) {
+        const QFileInfoList entries
+            = volumeDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden
+                                          | QDir::System,
+                                      QDir::Name);
+        for (const QFileInfo &entry : entries)
+            add(entry.absoluteFilePath());
     }
-    const QByteArray data = "Stored=" + QUrl::toPercentEncoding(storedPath.toUtf8(), "/")
-        + "\nOriginal=" + QUrl::toPercentEncoding(originalPath.toUtf8(), "/") + "\n";
-    const bool written = file.write(data) == data.size() && file.flush();
-    file.close();
-    if (!written) {
-        QFile::remove(recordPath);
-        if (error)
-            *error = QObject::tr("Could not record where %1 came from").arg(QFileInfo(originalPath).fileName());
-        return false;
-    }
-    return true;
-}
-
-bool readNativeTrashRecord(const QString &recordPath, QByteArray *storedBytes,
-                           QByteArray *originalBytes)
-{
-    QFile file(recordPath);
-    if (!file.open(QIODevice::ReadOnly))
-        return false;
-    const QByteArray content = file.readAll();
-    file.close();
-    bool hasStored = false;
-    bool hasOriginal = false;
-    for (const QByteArray &line : content.split('\n')) {
-        if (line.startsWith("Stored=")) {
-            if (storedBytes)
-                *storedBytes = QByteArray::fromPercentEncoding(line.mid(7));
-            hasStored = true;
-        } else if (line.startsWith("Original=")) {
-            if (originalBytes)
-                *originalBytes = QByteArray::fromPercentEncoding(line.mid(9));
-            hasOriginal = true;
-        }
-    }
-    return hasStored && hasOriginal;
+    return roots;
 }
 
 bool moveToNativeTrash(const QString &path, QString *storedPath, QString *error)
@@ -5365,7 +5454,7 @@ bool restoreMacEntry(const QString &base, const QString &name, QString *error)
     const QString original = QString::fromUtf8(originalBytes);
     if (!restoreToOriginalPath(storedPath, original, error))
         return false;
-    QFile::remove(recordPath);
+    removeNativeTrashRecordForStoredPath(storedPath);
     return true;
 }
 
@@ -5675,14 +5764,216 @@ QStringList existingTrashBases(const QStringList &paths)
 
 } // namespace
 
+TrashFormat currentTrashFormat()
+{
+#if defined(Q_OS_WIN)
+    return TrashFormat::RecycleBin;
+#elif defined(Q_OS_MACOS)
+    return TrashFormat::Mac;
+#else
+    return TrashFormat::Freedesktop;
+#endif
+}
+
+QStringList macTrashBasesForVolumes(const QStringList &volumeRoots, const QString &homeTrash,
+                                    const QString &uid)
+{
+    QStringList bases;
+    const auto addIfDir = [&bases](const QString &path) {
+        if (path.isEmpty())
+            return;
+        const QString clean = QDir::cleanPath(path);
+        if (QFileInfo(clean).isDir() && !bases.contains(clean))
+            bases.append(clean);
+    };
+    addIfDir(homeTrash);
+    const QString user = uid.trimmed();
+    if (user.isEmpty() || user.contains(QLatin1Char('/')) || user.contains(QLatin1Char('\\')))
+        return bases;
+    for (const QString &root : volumeRoots) {
+        if (root.isEmpty())
+            continue;
+        QString top = QDir::cleanPath(QDir::fromNativeSeparators(root));
+        if (!top.endsWith(QLatin1Char('/')))
+            top += QLatin1Char('/');
+        addIfDir(top + QStringLiteral(".Trashes/") + user);
+    }
+    return bases;
+}
+
+QStringList recycleBinBasesForVolumes(const QStringList &volumeRoots, const QString &sid)
+{
+    QStringList bases;
+    const QString user = sid.trimmed();
+    if (user.isEmpty() || user.contains(QLatin1Char('/')) || user.contains(QLatin1Char('\\')))
+        return bases;
+    for (const QString &root : volumeRoots) {
+        if (root.isEmpty())
+            continue;
+        QString top = QDir::cleanPath(QDir::fromNativeSeparators(root));
+        if (!top.endsWith(QLatin1Char('/')))
+            top += QLatin1Char('/');
+        const QString folder = QDir::cleanPath(top + QStringLiteral("$Recycle.Bin/") + user);
+        if (QFileInfo(folder).isDir() && !bases.contains(folder, Qt::CaseInsensitive))
+            bases.append(folder);
+    }
+    return bases;
+}
+
+QStringList trashEntryNamesFor(TrashFormat format, const QString &base)
+{
+    if (base.isEmpty())
+        return QStringList();
+    const QString dir = format == TrashFormat::Freedesktop
+        ? base + QStringLiteral("/files")
+        : base;
+    const QStringList names = QDir(dir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                      | QDir::Hidden | QDir::System,
+                                                  QDir::Name);
+    if (format != TrashFormat::RecycleBin)
+        return names;
+    QStringList payloads;
+    for (const QString &name : names) {
+        if (name.startsWith(QStringLiteral("$R"), Qt::CaseInsensitive))
+            payloads.append(name);
+    }
+    return payloads;
+}
+
+QStringList trashEntryNames(const QString &base)
+{
+    return trashEntryNamesFor(currentTrashFormat(), base);
+}
+
+QString trashEntryPathFor(TrashFormat format, const QString &base, const QString &entryName)
+{
+    if (base.isEmpty() || !isPlainLeaf(entryName))
+        return QString();
+    if (format == TrashFormat::RecycleBin && entryName.startsWith(QStringLiteral("$I"), Qt::CaseInsensitive))
+        return QDir(base).filePath(QStringLiteral("$R") + entryName.mid(2));
+    if (format == TrashFormat::Freedesktop)
+        return QDir(base).filePath(QStringLiteral("files/") + entryName);
+    return QDir(base).filePath(entryName);
+}
+
+QString trashEntryPath(const QString &base, const QString &entryName)
+{
+    return trashEntryPathFor(currentTrashFormat(), base, entryName);
+}
+
+QString trashRecordPathFor(TrashFormat format, const QString &base, const QString &entryName)
+{
+    if (base.isEmpty() || !isPlainLeaf(entryName))
+        return QString();
+    if (format == TrashFormat::Freedesktop)
+        return QDir(base).filePath(QStringLiteral("info/") + entryName + QStringLiteral(".trashinfo"));
+    if (format == TrashFormat::Mac)
+        return nativeTrashRecordPath(trashEntryPathFor(format, base, entryName));
+    QString recordName = entryName;
+    if (recordName.startsWith(QStringLiteral("$R"), Qt::CaseInsensitive))
+        recordName = QStringLiteral("$I") + recordName.mid(2);
+    else if (!recordName.startsWith(QStringLiteral("$I"), Qt::CaseInsensitive))
+        return QString();
+    return QDir(base).filePath(recordName);
+}
+
+bool removeTrashEntryRecordFor(TrashFormat format, const QString &base,
+                               const QString &entryName, QString *error)
+{
+    if (format == TrashFormat::Mac) {
+        const QString storedPath = trashEntryPathFor(format, base, entryName);
+        if (storedPath.isEmpty()
+            || removeNativeTrashRecordForStoredPath(storedPath))
+            return true;
+        if (error)
+            *error = QObject::tr("Could not remove %1 from the trash index").arg(entryName);
+        return false;
+    }
+    const QString recordPath = trashRecordPathFor(format, base, entryName);
+    if (recordPath.isEmpty() || !entryExists(recordPath))
+        return true;
+    if (!QFile::remove(recordPath)) {
+        if (error)
+            *error = QObject::tr("Could not remove %1 from the trash index").arg(entryName);
+        return false;
+    }
+    return true;
+}
+
+bool emptyTrashBasesFor(TrashFormat format, const QStringList &bases, QString *error)
+{
+    const Progress noProgress;
+    for (const QString &base : bases) {
+        if (base.isEmpty())
+            continue;
+        if (format == TrashFormat::Freedesktop) {
+            const QString filesDir = base + QStringLiteral("/files");
+            const QString infoDir = base + QStringLiteral("/info");
+            QDir files(filesDir);
+            // System includes entries whose target does not stat, so a dangling
+            // symlink is emptied too instead of hiding in the trash forever.
+            for (const QString &name : files.entryList(QDir::AllEntries | QDir::System
+                                                      | QDir::Hidden | QDir::NoDotAndDotDot)) {
+                if (!removeTreeLocal(filesDir + QLatin1Char('/') + name, error, noProgress))
+                    return false;
+            }
+            QDir info(infoDir);
+            for (const QString &name : info.entryList(QDir::Files)) {
+                if (!QFile::remove(infoDir + QLatin1Char('/') + name)) {
+                    if (error)
+                        *error = QObject::tr("Could not remove %1 from the trash").arg(name);
+                    return false;
+                }
+            }
+            continue;
+        }
+        const QStringList names = trashEntryNamesFor(format, base);
+        if (format == TrashFormat::RecycleBin) {
+            // Remove the payload and its $I record together. Any record whose
+            // payload is already gone is cleared in the second pass.
+            for (const QString &name : names) {
+                const QString stored = trashEntryPathFor(format, base, name);
+                if (entryExists(stored) && !removeTreeLocal(stored, error, noProgress))
+                    return false;
+                if (!removeTrashEntryRecordFor(format, base, name, error))
+                    return false;
+            }
+            QDir bin(base);
+            const QStringList records = bin.entryList(QStringList(), QDir::AllEntries
+                                                                       | QDir::NoDotAndDotDot
+                                                                       | QDir::Hidden | QDir::System,
+                                                       QDir::Name);
+            for (const QString &name : records) {
+                if (name.startsWith(QStringLiteral("$I"), Qt::CaseInsensitive)
+                    && !removeTrashEntryRecordFor(format, base, name, error)) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        for (const QString &name : names) {
+            const QString stored = trashEntryPathFor(format, base, name);
+            if (entryExists(stored) && !removeTreeLocal(stored, error, noProgress))
+                return false;
+            if (!removeTrashEntryRecordFor(format, base, name, error))
+                return false;
+        }
+    }
+    return true;
+}
+
 QStringList trashBases()
 {
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     return existingTrashBases(QStringList());
 #elif defined(Q_OS_WIN)
-    return {QFileInfo(trashFolderPath()).absolutePath()};
+    return recycleBinFolders();
+#elif defined(Q_OS_MACOS)
+    return macTrashBasesForVolumes(macMountedVolumeRoots(),
+                                   QDir::homePath() + QStringLiteral("/.Trash"),
+                                   QString::number(::getuid()));
 #else
-    return {};
+    return QStringList();
 #endif
 }
 
@@ -5704,6 +5995,11 @@ QString trashBaseForPath(const QString &path, QString *topDir)
     // which copies across filesystems and verifies the copy before removing
     // the original.
     return trashBaseDir();
+#elif defined(Q_OS_WIN)
+    const QString folder = recycleBinFolderForPath(path, currentUserSid());
+    return folder.isEmpty() ? trashFolderPath() : folder;
+#elif defined(Q_OS_MACOS)
+    return QDir::homePath() + QStringLiteral("/.Trash");
 #else
     Q_UNUSED(path)
     return trashBaseDir();
@@ -6056,10 +6352,23 @@ bool removePermanently(const QStringList &paths, QString *error, const Progress 
 
 bool restoreTrash(const QVector<TrashRef> &entries, QString *error)
 {
+#if defined(Q_OS_WIN)
+    // A selection can contain both $R<id> and $I<id> for one item. Restore the
+    // pair once; the second name is the record the first restore just removed.
+    QSet<QString> restoredIds;
+#endif
     for (const TrashRef &entry : entries) {
 #if defined(Q_OS_WIN)
+        QString id = entry.name;
+        if (id.startsWith(QStringLiteral("$R"), Qt::CaseInsensitive))
+            id = QStringLiteral("$I") + id.mid(2);
+        const QString key
+            = QDir::cleanPath(entry.base).toLower() + QLatin1Char('|') + id.toLower();
+        if (restoredIds.contains(key))
+            continue;
         if (!restoreWindowsEntry(entry.base, entry.name, error))
             return false;
+        restoredIds.insert(key);
 #elif defined(Q_OS_MACOS)
         if (!restoreMacEntry(entry.base, entry.name, error))
             return false;
@@ -6201,32 +6510,6 @@ bool restoreLocalPaths(const QStringList &paths, QStringList *restored, QString 
 
 bool emptyTrash(QString *error)
 {
-    const Progress noProgress;
-    const auto emptyBase = [&](const QString &base) -> bool {
-        const QString filesDir = base + QStringLiteral("/files");
-        const QString infoDir = base + QStringLiteral("/info");
-
-        QDir files(filesDir);
-        // System includes entries whose target does not stat, so a dangling
-        // symlink is emptied too instead of hiding in the trash forever.
-        for (const QString &name : files.entryList(QDir::AllEntries | QDir::System
-                                                  | QDir::NoDotAndDotDot)) {
-            // A folder symlink in the trash is a link, not the folder it points at.
-            if (!removeTreeLocal(filesDir + QLatin1Char('/') + name, error, noProgress))
-                return false;
-        }
-
-        QDir info(infoDir);
-        for (const QString &name : info.entryList(QDir::Files)) {
-            if (!QFile::remove(infoDir + QLatin1Char('/') + name)) {
-                if (error)
-                    *error = QObject::tr("Could not remove %1 from the trash").arg(name);
-                return false;
-            }
-        }
-        return true;
-    };
-
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     // A file on another volume goes to that volume's trash, not to the home
     // trash. Emptying the trash has to visit every trash base or those files
@@ -6234,16 +6517,18 @@ bool emptyTrash(QString *error)
     QStringList bases = existingTrashBases(QStringList());
     if (!bases.contains(trashBaseDir()))
         bases.prepend(trashBaseDir());
-    for (const QString &base : bases) {
-        if (!emptyBase(base))
-            return false;
-    }
+    return emptyTrashBasesFor(TrashFormat::Freedesktop, bases, error);
+#elif defined(Q_OS_WIN)
+    // Every drive keeps its own $Recycle.Bin/<sid>; visiting only the system
+    // drive would leave items on other drives behind.
+    return emptyTrashBasesFor(TrashFormat::RecycleBin, recycleBinFolders(), error);
+#elif defined(Q_OS_MACOS)
+    // The home Trash plus every mounted volume's .Trashes/<uid>.
+    return emptyTrashBasesFor(TrashFormat::Mac, trashBases(), error);
 #else
-    if (!emptyBase(trashBaseDir()))
-        return false;
-#endif
-
+    Q_UNUSED(error)
     return true;
+#endif
 }
 
 QByteArray trashRecordedPath(const QString &infoPath)
@@ -6263,16 +6548,10 @@ QString resolveTrashRecordedPath(const QString &base, const QByteArray &recorded
 
 bool removeTrashInfoInBase(const QString &base, const QStringList &fileNames, QString *error)
 {
-    const QString infoDir = base + QStringLiteral("/info");
+    const TrashFormat format = currentTrashFormat();
     for (const QString &name : fileNames) {
-        const QString infoPath = infoDir + QLatin1Char('/') + name + QStringLiteral(".trashinfo");
-        if (!QFileInfo::exists(infoPath))
-            continue;
-        if (!QFile::remove(infoPath)) {
-            if (error)
-                *error = QObject::tr("Could not remove %1 from the trash index").arg(name);
+        if (!removeTrashEntryRecordFor(format, base, name, error))
             return false;
-        }
     }
     return true;
 }

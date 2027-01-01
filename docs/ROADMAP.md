@@ -89,11 +89,26 @@ See also:
 - **Windows packaging** ships `bin/listista.exe`, `listista.ico`, LICENSE and
   README, but not the Qt runtime. A Windows user needs Qt installed or a
   `windeployqt` step that is not yet in the build.
-- **Emptying the native Windows Recycle Bin** is not wired yet: Delete and
-  Restore use the Recycle Bin on Windows, while **Empty trash** still drives
-  the freedesktop home trash and is not offered in Places on Windows.
+- **The shell-style merged trash view** is not built: Windows reads the
+  current user's `$Recycle.Bin/<sid>` folders on every drive directly (items
+  show stored `$R…` names, `$I…` records are hidden, other users' bins are not
+  enumerated), and macOS Places Trash opens `~/.Trash` while per-volume
+  `.Trashes/<uid>` bins are covered by Empty trash and Restore.
 
 ## Closed since the last roadmap update
+
+- **Native Windows and macOS trash (1 January 2027).** Windows Empty trash,
+  Places Trash, listing and Restore now use the real `$Recycle.Bin/<sid>` on
+  every drive; macOS Empty trash, listing and Restore cover `~/.Trash` plus
+  every mounted volume's `.Trashes/<uid>` and clean each entry's sidecar
+  record. `FileOps::macTrashBasesForVolumes`,
+  `FileOps::recycleBinBasesForVolumes` and `FileOps::emptyTrashBasesFor`
+  expose the multi-bin rules so Linux tests drive fake layouts, and CI covers
+  the native paths. Covered by `TestFileOps::emptyTrashEmptiesFakeMacVolumeBins`,
+  `TestFileOps::emptyTrashEmptiesFakeRecycleBins`,
+  `TestFileOps::nativeTrashListingAndRestoreUseRealLocations`,
+  `TestFileOps::emptyTrashEmptiesNativeTrash` and
+  `TestPreviewWindow::emptyingTheNativeTrashThroughTheCommand`.
 
 - **Empty trash covers per-volume trashes (1 January 2027).** On Linux and
   FreeBSD `file.emptyTrash` and `FileOps::emptyTrash` visited only the home

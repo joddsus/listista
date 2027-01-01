@@ -157,7 +157,16 @@ raw name's relative volume record is resolved before Undo), and added the
 WebDAV/WebDAVS backend above with a local test server; covered by
 `TestFileOps::emptyTrashEmptiesVolumeTrashBases`,
 `TestPreviewWindow::emptyingTheTrashEmptiesVolumeTrash` and
-`tests/test_webdav.cpp`.
+`tests/test_webdav.cpp`. The native trash follow-up closed the Windows and
+macOS gaps: Windows Empty trash, Places Trash, listing and restore now use the
+current user's real `$Recycle.Bin/<sid>` on every drive, and macOS Empty trash
+and restore cover `~/.Trash` plus every mounted volume's `.Trashes/<uid>` bin,
+removing each entry's sidecar record. Covered by
+`TestFileOps::emptyTrashEmptiesFakeMacVolumeBins`,
+`TestFileOps::emptyTrashEmptiesFakeRecycleBins`,
+`TestFileOps::nativeTrashListingAndRestoreUseRealLocations`,
+`TestFileOps::emptyTrashEmptiesNativeTrash` and
+`TestPreviewWindow::emptyingTheNativeTrashThroughTheCommand`.
 
 Not there yet, in the order that matters for a general audience, with the
 reason each was skipped in this pass:
@@ -183,10 +192,12 @@ reason each was skipped in this pass:
    it is an architecture-level API and sandbox decision, not a single gap.
 6. **Native macOS/Windows packaging polish** (dmg, bundled Qt runtime).
    Skipped: release/packaging work, not application behaviour.
-7. **Native Windows Recycle Bin Empty trash and macOS per-volume trashes.**
-   Empty trash on Windows still visits only the freedesktop-layout trash and
-   is not offered in Places; on macOS it still visits `~/.Trash` only. The
-   Linux/FreeBSD path now covers the home trash and every per-volume trash.
+7. **A merged shell-style Recycle Bin/Trash view.** Windows reads the current
+   user's `$Recycle.Bin/<sid>` folders directly, so items show their stored
+   `$R…` names and other users' bins are not enumerated; on macOS the Places
+   Trash row opens `~/.Trash` and per-volume `.Trashes/<uid>` bins are covered
+   by Empty trash and Restore but are not merged into one virtual list. This
+   is the remaining platform limit, not a freedesktop-layout fallback.
 
 ## Performance: what is measured
 

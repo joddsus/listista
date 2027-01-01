@@ -485,6 +485,7 @@ add_executable(test_sortcommands test_sortcommands.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
+    ${CMAKE_SOURCE_DIR}/src/findresults.cpp
     ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp
@@ -562,7 +563,6 @@ add_executable(test_windowui test_windowui.cpp
     ${CMAKE_SOURCE_DIR}/src/redo.cpp
     ${CMAKE_SOURCE_DIR}/src/recoverybin.cpp
     ${CMAKE_SOURCE_DIR}/src/mainwindow.cpp
-    ${CMAKE_SOURCE_DIR}/src/findresults.cpp
     ${CMAKE_SOURCE_DIR}/src/confirmeddelete.cpp
     ${CMAKE_SOURCE_DIR}/src/recentfiles.cpp
     ${CMAKE_SOURCE_DIR}/src/checksummanifest.cpp

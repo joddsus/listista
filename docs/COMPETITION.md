@@ -68,13 +68,17 @@ Have (in the tree, covered by the off-screen suite):
   every scan bound (time, rows, cancel) reported instead of hidden.
 - Find files: recursive name, extension, size and age filters in local folders
   and through the VFS (archives and remote folders). The name field takes
-  plain text, a glob (`*` and `?`) or a regular expression, all
-  case-insensitive; an invalid regular expression is reported in the dialog
-  before the scan starts. Results are a sortable, multi-select table with
-  Open, Show in folder, Copy path and Send to Shelf. Content search is
-  optional, local-only and plain-text only. Covered by
-  `tests/test_searchscan.cpp` and
-  `TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf`.
+  plain text, a glob (`*`, `?`, `[...]`, whole name) or a regular expression
+  (any part), all case-insensitive; an invalid glob or regular expression is
+  reported in the dialog before the scan starts. Results are a sortable,
+  multi-select table with Open, Show in folder, Copy path and Send to Shelf;
+  unknown sizes and dates sort after known values, folder sizes stay blank,
+  and a remote password is hidden in the table, tooltips and copied paths.
+  Content search is optional, local-only and plain-text only. Covered by
+  `tests/test_searchscan.cpp`, `tests/test_searchtask.cpp` and
+  `TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf`,
+  `TestWindowUi::remoteFindResultsRedactCredentialsAndSortMissingLast` and
+  `TestWindowUi::findResultsCancelShowsCancelledAndRerunHasFreshResults`.
 - Numeric-aware name sort (`file2` before `file10`), size and modified sorts
   that keep folders first, per-folder view memory.
 - Copy/move/delete/rename/mkdir/symlink/hard link with conflict policies, a
@@ -136,7 +140,11 @@ Closed in the 1 January pass: the Find results list is now a sortable table
 (Name, Folder, Size, Modified) with multi-select and Open, Show in folder,
 Copy path and Send to Shelf, and the name field supports glob and regular
 -expression matching on both local and VFS searches. The earlier claim that
-globs and regex were covered is now true.
+globs and regex were covered is now true. A stabilization pass on the same
+day fixed invalid glob validation, inconsistent sorting of unknown sizes and
+dates, missing folder and remote metadata, a server-password leak in the
+Folder column, tooltip and Copy path, duplicate-Shelf messages and the
+per-search task leak; each fix has an automated test.
 
 Not there yet, in the order that matters for a general audience, with the
 reason each was skipped in this pass:

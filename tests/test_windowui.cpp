@@ -31,11 +31,13 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QProgressDialog>
 #include <QLineEdit>
 #include <QSet>
 #include <QTimer>
 #include <QTreeWidget>
 
+#include <atomic>
 #include <memory>
 
 #include <sys/stat.h>
@@ -46,6 +48,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
 
 #include "command.h"
@@ -56,6 +59,7 @@
 #include "millercolumnsview.h"
 #include "panel.h"
 #include "rawname.h"
+#include "searchtask.h"
 #include "memoryremote.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -294,6 +298,8 @@ private slots:
     void remoteDeleteWithoutAnAnswerShowsReceiptAndKeepsFiles();
     void diskUsageDialogShowsRecursiveFolderSizesAndLargestItems();
     void findResultsListIsSortableMultiSelectAndSendsToShelf();
+    void remoteFindResultsRedactCredentialsAndSortMissingLast();
+    void findResultsCancelShowsCancelledAndRerunHasFreshResults();
     void preferencesDialogTurnsFolderSizesOffAndOn();
 
 private:
@@ -2220,6 +2226,17 @@ void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
     QVERIFY(writeFile(dir.filePath(QStringLiteral("b.txt")), QByteArray(50, 'b')));
     QVERIFY(writeFile(dir.filePath(QStringLiteral("c.txt")), QByteArray(500, 'c')));
     QVERIFY(writeFile(dir.filePath(QStringLiteral("sub/d.txt")), QByteArray(5000, 'd')));
+    const auto setMtime = [](const QString &path, qint64 secs) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadWrite))
+            return false;
+        return file.setFileTime(QDateTime::fromSecsSinceEpoch(secs),
+                                QFileDevice::FileModificationTime);
+    };
+    QVERIFY(setMtime(dir.filePath(QStringLiteral("a.txt")), 1500));
+    QVERIFY(setMtime(dir.filePath(QStringLiteral("b.txt")), 2500));
+    QVERIFY(setMtime(dir.filePath(QStringLiteral("c.txt")), 3500));
+    QVERIFY(setMtime(dir.filePath(QStringLiteral("sub/d.txt")), 4500));
 
     MainWindow window{QUrl::fromLocalFile(searchFolder.path()).toString()};
     QTRY_VERIFY_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount() >= 4, 10000);
@@ -2232,8 +2249,17 @@ void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
     bool multiSelect = false;
     bool namesSorted = false;
     bool sizesSorted = false;
+    bool sizesDescSorted = false;
+    bool modifiedSorted = false;
+    bool modifiedDescSorted = false;
+    bool selectionKeptAfterSort = false;
     QStringList copiedPaths;
-    int shelfCount = 0;
+    QStringList shelfNames;
+    int shelfCountAfterFirst = 0;
+    int shelfCountAfterSecond = 0;
+    QString duplicateNote;
+    bool emptyButtonsDisabled = false;
+    bool emptyCopyLeftClipboard = false;
 
     const auto clickButton = [](QWidget *dialog, const QString &text) {
         auto *buttons = dialog->findChild<QDialogButtonBox *>();
@@ -2246,6 +2272,15 @@ void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
             }
         }
         return false;
+    };
+    const auto selectedNames = [](QTableWidget *table) {
+        QStringList names;
+        for (const QModelIndex &index : table->selectionModel()->selectedRows()) {
+            if (const QTableWidgetItem *item = table->item(index.row(), 0))
+                names.append(item->text());
+        }
+        names.sort();
+        return names;
     };
 
     QTimer driver;
@@ -2277,6 +2312,13 @@ void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
         if (!table || sawResults)
             return;
         sawResults = true;
+        const auto rowOf = [table](const QString &name) {
+            for (int row = 0; row < table->rowCount(); ++row) {
+                if (table->item(row, 0) && table->item(row, 0)->text() == name)
+                    return row;
+            }
+            return -1;
+        };
         sortable = table->isSortingEnabled();
         multiSelect = table->selectionMode() == QAbstractItemView::ExtendedSelection;
         namesSorted = table->rowCount() == 4
@@ -2287,17 +2329,75 @@ void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
         table->sortItems(2, Qt::AscendingOrder);
         sizesSorted = table->item(0, 0)->text() == QStringLiteral("a.txt")
             && table->item(3, 0)->text() == QStringLiteral("d.txt");
+        table->sortItems(2, Qt::DescendingOrder);
+        sizesDescSorted = table->item(0, 0)->text() == QStringLiteral("d.txt")
+            && table->item(3, 0)->text() == QStringLiteral("a.txt");
         table->sortItems(0, Qt::AscendingOrder);
+        table->sortItems(3, Qt::AscendingOrder);
+        modifiedSorted = table->rowCount() == 4
+            && table->item(0, 0)->text() == QStringLiteral("a.txt")
+            && table->item(3, 0)->text() == QStringLiteral("d.txt");
+        table->sortItems(3, Qt::DescendingOrder);
+        modifiedDescSorted = table->item(0, 0)->text() == QStringLiteral("d.txt")
+            && table->item(3, 0)->text() == QStringLiteral("a.txt");
+        table->sortItems(0, Qt::AscendingOrder);
+
+        // Select a.txt and c.txt, then re-sort. The selection must follow the
+        // same files, not stay on the same row numbers.
         table->clearSelection();
-        table->selectionModel()->select(table->model()->index(0, 0),
-                                        QItemSelectionModel::Select | QItemSelectionModel::Rows);
-        table->selectionModel()->select(table->model()->index(1, 0),
-                                        QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        for (const QString &name : {QStringLiteral("a.txt"), QStringLiteral("c.txt")}) {
+            table->selectionModel()->select(table->model()->index(rowOf(name), 0),
+                                            QItemSelectionModel::Select
+                                                | QItemSelectionModel::Rows);
+        }
+        table->sortItems(2, Qt::DescendingOrder);
+        const bool keptBySizes = selectedNames(table) == QStringList{QStringLiteral("a.txt"),
+                                                                     QStringLiteral("c.txt")};
+        table->sortItems(0, Qt::AscendingOrder);
+        selectionKeptAfterSort = keptBySizes
+            && selectedNames(table) == QStringList{QStringLiteral("a.txt"),
+                                                   QStringLiteral("c.txt")};
+
         clickButton(modal, QStringLiteral("Copy path"));
         copiedPaths = QApplication::clipboard()->text().split(QLatin1Char('\n'));
         clickButton(modal, QStringLiteral("Send to Shelf"));
+        if (auto *shelf = window.findChild<QListWidget *>(QStringLiteral("shelfList"))) {
+            shelfCountAfterFirst = shelf->count();
+            for (int row = 0; row < shelf->count(); ++row)
+                shelfNames.append(shelf->item(row)->text());
+            shelfNames.sort();
+        }
+        clickButton(modal, QStringLiteral("Send to Shelf"));
         if (auto *shelf = window.findChild<QListWidget *>(QStringLiteral("shelfList")))
-            shelfCount = shelf->count();
+            shelfCountAfterSecond = shelf->count();
+        if (auto *note = modal->findChild<QLabel *>(QStringLiteral("findNote")))
+            duplicateNote = note->text();
+
+        // An empty selection leaves every action disabled and Copy path does
+        // not change the clipboard.
+        const QString clipboardBefore = QApplication::clipboard()->text();
+        table->clearSelection();
+        bool allDisabled = true;
+        if (auto *buttons = modal->findChild<QDialogButtonBox *>()) {
+            for (const QString &label : {QStringLiteral("Open"),
+                                         QStringLiteral("Show in folder"),
+                                         QStringLiteral("Copy path"),
+                                         QStringLiteral("Send to Shelf")}) {
+                bool found = false;
+                for (QAbstractButton *button : buttons->buttons()) {
+                    if (button->text() != label)
+                        continue;
+                    found = true;
+                    if (button->isEnabled())
+                        allDisabled = false;
+                    button->click();
+                }
+                if (!found)
+                    allDisabled = false;
+            }
+        }
+        emptyButtonsDisabled = allDisabled;
+        emptyCopyLeftClipboard = QApplication::clipboard()->text() == clipboardBefore;
         modal->reject();
     });
     QTimer::singleShot(15000, [&]() {
@@ -2308,6 +2408,8 @@ void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
     CommandContext context;
     QVERIFY(CommandRegistry::instance().run(QStringLiteral("tools.find"), context));
     driver.stop();
+    QCoreApplication::processEvents();
+    const int remainingTasks = window.findChildren<SearchTask *>().size();
     window.close();
 
     QVERIFY2(sawCriteria, "the Find criteria dialog did not open");
@@ -2317,11 +2419,332 @@ void TestWindowUi::findResultsListIsSortableMultiSelectAndSendsToShelf()
     QVERIFY2(sortable, "the Find results list is not sortable");
     QVERIFY2(multiSelect, "the Find results list does not allow multi-select");
     QVERIFY2(namesSorted, "the Find results list is not sorted by name at first");
-    QVERIFY2(sizesSorted, "sorting the Find results list by Size put the wrong file first");
+    QVERIFY2(sizesSorted, "sorting by Size ascending put the wrong file first");
+    QVERIFY2(sizesDescSorted, "sorting by Size descending put the wrong file first");
+    QVERIFY2(modifiedSorted, "sorting by Modified ascending put the wrong file first");
+    QVERIFY2(modifiedDescSorted, "sorting by Modified descending put the wrong file first");
+    QVERIFY2(selectionKeptAfterSort, "the selection did not follow the same files after a re-sort");
     QCOMPARE(copiedPaths.size(), 2);
     QVERIFY(copiedPaths.contains(QDir::toNativeSeparators(dir.filePath(QStringLiteral("a.txt")))));
-    QVERIFY(copiedPaths.contains(QDir::toNativeSeparators(dir.filePath(QStringLiteral("b.txt")))));
-    QCOMPARE(shelfCount, 2);
+    QVERIFY(copiedPaths.contains(QDir::toNativeSeparators(dir.filePath(QStringLiteral("c.txt")))));
+    QVERIFY(!copiedPaths.contains(QDir::toNativeSeparators(dir.filePath(QStringLiteral("b.txt")))));
+    QCOMPARE(shelfCountAfterFirst, 2);
+    QCOMPARE(shelfNames, (QStringList{QStringLiteral("a.txt"), QStringLiteral("c.txt")}));
+    QCOMPARE(shelfCountAfterSecond, 2);
+    QVERIFY2(duplicateNote.contains(QStringLiteral("already")), qPrintable(duplicateNote));
+    QVERIFY2(emptyButtonsDisabled, "an action stayed enabled with an empty selection");
+    QVERIFY2(emptyCopyLeftClipboard, "Copy path changed the clipboard with an empty selection");
+    QVERIFY2(remainingTasks == 0, "the finished search task was not released");
+}
+
+void TestWindowUi::remoteFindResultsRedactCredentialsAndSortMissingLast()
+{
+    auto backend = std::make_shared<MemoryRemoteBackend>(QStringLiteral("sftp"));
+    Vfs::instance().addBackend(backend);
+    const QString root = QStringLiteral("sftp://user:secret@host/root");
+    const QString small = VfsUri::childUri(root, QStringLiteral("small.txt"));
+    const QString large = VfsUri::childUri(root, QStringLiteral("large.txt"));
+    const QString folder = VfsUri::childUri(root, QStringLiteral("folder"));
+    backend->addDir(root);
+    backend->addDir(folder);
+    backend->addFile(small, QByteArray(5, 's'), 3000);
+    backend->addFile(large, QByteArray(500, 'l'), 1000);
+
+    MainWindow window{root};
+    QTRY_VERIFY_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount() >= 3, 10000);
+
+    bool sawCriteria = false;
+    bool sawResults = false;
+    bool sizesRight = false;
+    bool modifiedRight = false;
+    bool missingSizeLast = false;
+    bool missingDateLast = false;
+    bool folderLeaksPassword = false;
+    bool tooltipLeaksPassword = false;
+    QStringList copiedPaths;
+    int shelfCount = 0;
+    bool shelfLeaksPassword = false;
+
+    const auto clickButton = [](QWidget *dialog, const QString &text) {
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        if (!buttons)
+            return false;
+        for (QAbstractButton *button : buttons->buttons()) {
+            if (button->text() == text) {
+                button->click();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    QTimer driver;
+    driver.setInterval(20);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!modal || qobject_cast<QMessageBox *>(modal))
+            return;
+        if (!sawCriteria) {
+            auto *nameEdit = modal->findChild<QLineEdit *>(QStringLiteral("findName"));
+            auto *dirs = modal->findChild<QCheckBox *>(QStringLiteral("findDirs"));
+            if (!nameEdit || !dirs)
+                return;
+            sawCriteria = true;
+            nameEdit->setText(QString());
+            dirs->setChecked(true);
+            auto *buttons = modal->findChild<QDialogButtonBox *>();
+            if (buttons && buttons->button(QDialogButtonBox::Ok))
+                buttons->button(QDialogButtonBox::Ok)->click();
+            return;
+        }
+        auto *table = modal->findChild<QTableWidget *>(QStringLiteral("findResults"));
+        if (!table || sawResults)
+            return;
+        sawResults = true;
+        const auto rowOf = [table](const QString &name) {
+            for (int row = 0; row < table->rowCount(); ++row) {
+                if (table->item(row, 0) && table->item(row, 0)->text() == name)
+                    return row;
+            }
+            return -1;
+        };
+        const int smallRow = rowOf(QStringLiteral("small.txt"));
+        const int largeRow = rowOf(QStringLiteral("large.txt"));
+        const int folderRow = rowOf(QStringLiteral("folder"));
+        sizesRight = table->rowCount() == 3 && smallRow >= 0 && largeRow >= 0
+            && folderRow >= 0
+            && table->item(smallRow, 2)->text() == QStringLiteral("5 B")
+            && table->item(largeRow, 2)->text() == QStringLiteral("500 B")
+            && table->item(folderRow, 2)->text().isEmpty();
+        modifiedRight = !table->item(smallRow, 3)->text().isEmpty()
+            && !table->item(largeRow, 3)->text().isEmpty()
+            && table->item(folderRow, 3)->text().isEmpty();
+        folderLeaksPassword = table->item(smallRow, 1)->text().contains(QStringLiteral("secret"));
+        tooltipLeaksPassword = table->item(smallRow, 0)->toolTip().contains(QStringLiteral("secret"));
+
+        table->sortItems(2, Qt::AscendingOrder);
+        missingSizeLast = table->item(0, 0)->text() == QStringLiteral("small.txt")
+            && table->item(1, 0)->text() == QStringLiteral("large.txt")
+            && table->item(2, 0)->text() == QStringLiteral("folder");
+        table->sortItems(3, Qt::AscendingOrder);
+        missingDateLast = table->item(0, 0)->text() == QStringLiteral("large.txt")
+            && table->item(1, 0)->text() == QStringLiteral("small.txt")
+            && table->item(2, 0)->text() == QStringLiteral("folder");
+        table->sortItems(0, Qt::AscendingOrder);
+
+        table->clearSelection();
+        table->selectionModel()->select(table->model()->index(rowOf(QStringLiteral("small.txt")), 0),
+                                        QItemSelectionModel::ClearAndSelect
+                                            | QItemSelectionModel::Rows);
+        clickButton(modal, QStringLiteral("Copy path"));
+        copiedPaths = QApplication::clipboard()->text().split(QLatin1Char('\n'));
+        clickButton(modal, QStringLiteral("Send to Shelf"));
+        if (auto *shelf = window.findChild<QListWidget *>(QStringLiteral("shelfList"))) {
+            shelfCount = shelf->count();
+            for (int row = 0; row < shelf->count(); ++row) {
+                if (shelf->item(row)->toolTip().contains(QStringLiteral("secret")))
+                    shelfLeaksPassword = true;
+            }
+        }
+        modal->reject();
+    });
+    QTimer::singleShot(15000, [&]() {
+        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+            modal->reject();
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("tools.find"), context));
+    driver.stop();
+    QCoreApplication::processEvents();
+    const int remainingTasks = window.findChildren<SearchTask *>().size();
+    window.close();
+
+    QVERIFY2(sawCriteria, "the Find criteria dialog did not open");
+    QVERIFY2(sawResults, "the Find results list did not open");
+    QVERIFY2(sizesRight, "remote result sizes were missing or wrong");
+    QVERIFY2(modifiedRight, "remote result dates were missing or wrong");
+    QVERIFY2(missingSizeLast, "a folder without a size was not sorted after known sizes");
+    QVERIFY2(missingDateLast, "an entry without a date was not sorted after known dates");
+    QVERIFY2(!folderLeaksPassword, "the Folder column showed the server password");
+    QVERIFY2(!tooltipLeaksPassword, "the result tooltip showed the server password");
+    QCOMPARE(copiedPaths.size(), 1);
+    QVERIFY2(!copiedPaths.first().contains(QStringLiteral("secret")),
+             qPrintable(copiedPaths.first()));
+    QVERIFY2(copiedPaths.first().contains(QStringLiteral("sftp://user@host/root/small.txt")),
+             qPrintable(copiedPaths.first()));
+    QCOMPARE(shelfCount, 1);
+    QVERIFY2(!shelfLeaksPassword, "the Shelf tooltip showed the server password");
+    QVERIFY2(remainingTasks == 0, "the finished search task was not released");
+}
+
+void TestWindowUi::findResultsCancelShowsCancelledAndRerunHasFreshResults()
+{
+    auto backend = std::make_shared<MemoryRemoteBackend>(QStringLiteral("sftp"));
+    Vfs::instance().addBackend(backend);
+    const QString root = QStringLiteral("sftp://host/root");
+    const QString one = VfsUri::childUri(root, QStringLiteral("one.txt"));
+    backend->addDir(root);
+    backend->addFile(one, QByteArray("x"));
+
+    MainWindow window{root};
+    QTRY_VERIFY_WITH_TIMEOUT(window.sourcePanel()->model()->rowCount() >= 1, 10000);
+
+    // Block the worker thread inside the listing so the search stays running
+    // until the test clicks Cancel on the progress dialog.
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    backend->beforeList = [release]() {
+        for (int i = 0; i < 1000 && !release->load(); ++i)
+            QThread::msleep(5);
+    };
+
+    bool sawCriteria = false;
+    bool sawProgress = false;
+    bool sawResults = false;
+    QString cancelledSummary;
+    int cancelledRows = -1;
+    bool cancelledButtonsDisabled = false;
+
+    const auto clickButton = [](QWidget *dialog, const QString &text) {
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        if (!buttons)
+            return false;
+        for (QAbstractButton *button : buttons->buttons()) {
+            if (button->text() == text) {
+                button->click();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    QTimer driver;
+    driver.setInterval(20);
+    QObject::connect(&driver, &QTimer::timeout, [&]() {
+        QWidget *active = QApplication::activeModalWidget();
+        if (!active)
+            return;
+        if (auto *progress = qobject_cast<QProgressDialog *>(active)) {
+            if (!sawProgress) {
+                sawProgress = true;
+                // Click the real Cancel button: QProgressDialog::cancel()
+                // alone does not emit the canceled() signal the search listens
+                // to, so calling the slot would not exercise the user path.
+                QPushButton *cancelButton = progress->findChild<QPushButton *>();
+                if (cancelButton)
+                    cancelButton->click();
+                else
+                    progress->cancel();
+                release->store(true);
+            }
+            return;
+        }
+        auto *modal = qobject_cast<QDialog *>(active);
+        if (!modal || qobject_cast<QMessageBox *>(modal))
+            return;
+        if (!sawCriteria) {
+            auto *nameEdit = modal->findChild<QLineEdit *>(QStringLiteral("findName"));
+            if (!nameEdit)
+                return;
+            sawCriteria = true;
+            nameEdit->setText(QStringLiteral("*.txt"));
+            auto *buttons = modal->findChild<QDialogButtonBox *>();
+            if (buttons && buttons->button(QDialogButtonBox::Ok))
+                buttons->button(QDialogButtonBox::Ok)->click();
+            return;
+        }
+        auto *table = modal->findChild<QTableWidget *>(QStringLiteral("findResults"));
+        if (!table || sawResults)
+            return;
+        sawResults = true;
+        cancelledRows = table->rowCount();
+        for (const QLabel *label : modal->findChildren<QLabel *>()) {
+            if (label->text().contains(QStringLiteral("cancelled")))
+                cancelledSummary = label->text();
+        }
+        cancelledButtonsDisabled = true;
+        if (auto *buttons = modal->findChild<QDialogButtonBox *>()) {
+            for (const QString &label : {QStringLiteral("Open"),
+                                         QStringLiteral("Show in folder"),
+                                         QStringLiteral("Copy path"),
+                                         QStringLiteral("Send to Shelf")}) {
+                for (QAbstractButton *button : buttons->buttons()) {
+                    if (button->text() == label && button->isEnabled())
+                        cancelledButtonsDisabled = false;
+                }
+            }
+        }
+        modal->reject();
+    });
+    QTimer::singleShot(15000, [&]() {
+        release->store(true);
+        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+            modal->reject();
+    });
+    driver.start();
+    CommandContext context;
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("tools.find"), context));
+    driver.stop();
+    QCoreApplication::processEvents();
+    const int tasksAfterCancel = window.findChildren<SearchTask *>().size();
+    QVERIFY2(sawCriteria, "the Find criteria dialog did not open");
+    QVERIFY2(sawProgress, "the progress dialog never appeared for the blocked search");
+    QVERIFY2(sawResults, "the cancelled search did not show its result window");
+    QVERIFY2(cancelledSummary.contains(QStringLiteral("cancelled")),
+             qPrintable(cancelledSummary));
+    QCOMPARE(cancelledRows, 0);
+    QVERIFY2(cancelledButtonsDisabled, "actions stayed enabled on an empty cancelled list");
+    QVERIFY2(tasksAfterCancel == 0, "the cancelled search task was not released");
+
+    // A second search on the same window starts fresh: the block is gone and
+    // the previous cancelled result cannot leak into the new list.
+    backend->beforeList = nullptr;
+    bool rerunCriteria = false;
+    bool rerunResults = false;
+    int rerunRows = -1;
+    QString rerunFirst;
+    QTimer rerunDriver;
+    rerunDriver.setInterval(20);
+    QObject::connect(&rerunDriver, &QTimer::timeout, [&]() {
+        auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!modal || qobject_cast<QMessageBox *>(modal))
+            return;
+        if (!rerunCriteria) {
+            auto *nameEdit = modal->findChild<QLineEdit *>(QStringLiteral("findName"));
+            if (!nameEdit)
+                return;
+            rerunCriteria = true;
+            nameEdit->setText(QStringLiteral("one"));
+            auto *buttons = modal->findChild<QDialogButtonBox *>();
+            if (buttons && buttons->button(QDialogButtonBox::Ok))
+                buttons->button(QDialogButtonBox::Ok)->click();
+            return;
+        }
+        auto *table = modal->findChild<QTableWidget *>(QStringLiteral("findResults"));
+        if (!table || rerunResults)
+            return;
+        rerunResults = true;
+        rerunRows = table->rowCount();
+        if (table->rowCount() > 0 && table->item(0, 0))
+            rerunFirst = table->item(0, 0)->text();
+        modal->reject();
+    });
+    QTimer::singleShot(15000, [&]() {
+        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+            modal->reject();
+    });
+    rerunDriver.start();
+    QVERIFY(CommandRegistry::instance().run(QStringLiteral("tools.find"), context));
+    rerunDriver.stop();
+    QCoreApplication::processEvents();
+    const int tasksAfterRerun = window.findChildren<SearchTask *>().size();
+    window.close();
+
+    QVERIFY2(rerunCriteria, "the second Find criteria dialog did not open");
+    QVERIFY2(rerunResults, "the second Find results list did not open");
+    QCOMPARE(rerunRows, 1);
+    QCOMPARE(rerunFirst, QStringLiteral("one.txt"));
+    QVERIFY2(tasksAfterRerun == 0, "the second search task was not released");
 }
 
 void TestWindowUi::preferencesDialogTurnsFolderSizesOffAndOn()

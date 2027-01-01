@@ -80,6 +80,7 @@
 #include <QPalette>
 
 #include <algorithm>
+#include <limits>
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -1397,6 +1398,10 @@ void MainWindow::viewFiles(bool edit)
 namespace {
 // A table cell in the Find results list that sorts by the value stored under
 // UserRole + 3: a number for Size, a date for Modified, text for Name/Folder.
+// Unknown sizes are stored as the largest number and unknown dates as an
+// invalid date, so both sort after known values in ascending order. Equal
+// keys compare the tie text in UserRole + 4, which makes the order a total
+// order and keeps repeated sorts stable.
 class FindResultItem : public QTableWidgetItem
 {
 public:
@@ -1412,16 +1417,30 @@ public:
             const QDateTime b = right.toDateTime();
             if (a.isValid() != b.isValid())
                 return a.isValid();
-            return a < b;
+            if (a != b)
+                return a < b;
+        } else if (left.typeId() == QMetaType::LongLong
+                   && right.typeId() == QMetaType::LongLong) {
+            const qint64 a = left.toLongLong();
+            const qint64 b = right.toLongLong();
+            if (a != b)
+                return a < b;
+        } else {
+            const QString a = left.toString();
+            const QString b = right.toString();
+            const int folded = QString::compare(a, b, Qt::CaseInsensitive);
+            if (folded != 0)
+                return folded < 0;
+            const int exact = QString::compare(a, b, Qt::CaseSensitive);
+            if (exact != 0)
+                return exact < 0;
         }
-        if (left.typeId() == QMetaType::LongLong && right.typeId() == QMetaType::LongLong)
-            return left.toLongLong() < right.toLongLong();
-        const QString a = left.toString();
-        const QString b = right.toString();
-        const int folded = QString::compare(a, b, Qt::CaseInsensitive);
-        if (folded != 0)
-            return folded < 0;
-        return QString::compare(a, b, Qt::CaseSensitive) < 0;
+        const QString leftTie = data(Qt::UserRole + 4).toString();
+        const QString rightTie = other.data(Qt::UserRole + 4).toString();
+        const int foldedTie = QString::compare(leftTie, rightTie, Qt::CaseInsensitive);
+        if (foldedTie != 0)
+            return foldedTie < 0;
+        return QString::compare(leftTie, rightTie, Qt::CaseSensitive) < 0;
     }
 };
 } // namespace
@@ -1446,6 +1465,7 @@ void MainWindow::findFiles()
     auto *maxSize = new QLineEdit(&criteria);
     auto *daysEdit = new QLineEdit(&criteria);
     auto *dirsCheck = new QCheckBox(tr("Include folders"), &criteria);
+    dirsCheck->setObjectName(QStringLiteral("findDirs"));
     dirsCheck->setChecked(false);
     auto *contentCheck = new QCheckBox(tr("Search inside text files"), &criteria);
     contentCheck->setObjectName(QStringLiteral("findContent"));
@@ -1693,6 +1713,9 @@ void MainWindow::findFiles()
     progress.show();
     loop.exec();
     progress.close();
+    // The scan is finished. Release the task and its watcher now instead of
+    // keeping one object per search until the window closes.
+    search->deleteLater();
 
     const QStringList matches = result.matches;
     const QString resultText = SearchScan::summary(result);
@@ -1714,12 +1737,14 @@ void MainWindow::findFiles()
     table->verticalHeader()->setVisible(false);
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     table->setSortingEnabled(false);
 
     // The exact bytes travel with each row so a name that is not valid UTF-8
-    // can still be opened and revealed.
+    // can still be opened and revealed. Size and date come from the scan, read
+    // on the worker thread, so filling the table does no file I/O here.
+    // Updates are off while rows go in and the two auto-width columns are
+    // sized once at the end, so a large result list builds in one pass.
+    table->setUpdatesEnabled(false);
     for (int i = 0; i < matches.size(); ++i) {
         const QString uri = matches.at(i);
         const QByteArray raw = i < result.rawMatches.size() ? result.rawMatches.at(i)
@@ -1733,18 +1758,18 @@ void MainWindow::findFiles()
             const QString relative = QDir(root).relativeFilePath(parent);
             folder = relative == QLatin1String(".") ? QString() : QDir::toNativeSeparators(relative);
         } else {
-            folder = VfsUri::parentUri(uri);
+            // The address must not show a server password, just as the address
+            // bar and the Shelf tooltip hide it.
+            folder = VfsUri::redactCredentials(VfsUri::parentUri(uri));
         }
 
-        qint64 size = -1;
-        QDateTime modified;
-        if (localRoot && !isDir) {
-            const QFileInfo info = raw.isEmpty() ? QFileInfo(uri) : QFileInfo(QFile::decodeName(raw));
-            if (info.exists()) {
-                size = info.size();
-                modified = info.lastModified();
-            }
-        }
+        const qint64 size = i < result.matchSizes.size() ? result.matchSizes.at(i) : -1;
+        const QDateTime modified = i < result.matchModified.size()
+            ? result.matchModified.at(i)
+            : QDateTime();
+        // Ties in any column compare this text, so equal keys keep one stable
+        // order that does not depend on the sort algorithm.
+        const QString tie = name + QLatin1Char('\n') + folder + QLatin1Char('\n') + uri;
 
         const int row = table->rowCount();
         table->insertRow(row);
@@ -1753,23 +1778,32 @@ void MainWindow::findFiles()
         nameItem->setData(Qt::UserRole + 1, raw);
         nameItem->setData(Qt::UserRole + 2, isDir);
         nameItem->setData(Qt::UserRole + 3, name);
-        nameItem->setToolTip(localRoot ? QDir::toNativeSeparators(Vfs::localPathOf(uri)) : uri);
+        nameItem->setData(Qt::UserRole + 4, tie);
+        nameItem->setToolTip(localRoot ? QDir::toNativeSeparators(Vfs::localPathOf(uri))
+                                       : VfsUri::redactCredentials(uri));
         auto *folderItem = new FindResultItem(folder);
         folderItem->setData(Qt::UserRole + 3, folder);
+        folderItem->setData(Qt::UserRole + 4, tie);
         folderItem->setToolTip(folder);
-        auto *sizeItem = new FindResultItem(isDir || size < 0 ? QString() : humanSize(size));
+        auto *sizeItem = new FindResultItem(size < 0 ? QString() : humanSize(size));
         sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        sizeItem->setData(Qt::UserRole + 3, size);
+        sizeItem->setData(Qt::UserRole + 3,
+                          size < 0 ? std::numeric_limits<qint64>::max() : size);
+        sizeItem->setData(Qt::UserRole + 4, tie);
         auto *modifiedItem = new FindResultItem(modified.isValid()
             ? QLocale().toString(modified, QLocale::ShortFormat) : QString());
         modifiedItem->setData(Qt::UserRole + 3, modified);
+        modifiedItem->setData(Qt::UserRole + 4, tie);
         table->setItem(row, 0, nameItem);
         table->setItem(row, 1, folderItem);
         table->setItem(row, 2, sizeItem);
         table->setItem(row, 3, modifiedItem);
     }
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     table->setSortingEnabled(true);
     table->sortByColumn(0, Qt::AscendingOrder);
+    table->setUpdatesEnabled(true);
     layout->addWidget(table, 1);
 
     auto *note = new QLabel(&dialog);
@@ -1914,15 +1948,22 @@ void MainWindow::findFiles()
     };
 
     const auto copyPaths = [&]() {
+        const QList<int> rows = selectedRows();
+        if (rows.isEmpty())
+            return;
         QStringList paths;
-        for (int row : selectedRows()) {
+        for (int row : rows) {
             QString uri;
             QByteArray raw;
             bool isDir = false;
             if (!rowData(row, &uri, &raw, &isDir))
                 continue;
-            paths.append(Vfs::isLocal(uri) ? QDir::toNativeSeparators(Vfs::localPathOf(uri))
-                                           : uri);
+            // Use the same rule as the panel's Copy path: a local path for a
+            // local result, and a remote address without a password for a
+            // server result.
+            paths.append(Vfs::isLocal(uri)
+                ? QDir::toNativeSeparators(Vfs::localPathOf(uri))
+                : VfsUri::redactCredentials(uri));
         }
         if (paths.isEmpty())
             return;
@@ -1933,8 +1974,11 @@ void MainWindow::findFiles()
     };
 
     const auto sendToShelf = [&]() {
+        const QList<int> rows = selectedRows();
+        if (rows.isEmpty())
+            return;
         int added = 0;
-        for (int row : selectedRows()) {
+        for (int row : rows) {
             QString uri;
             QByteArray raw;
             bool isDir = false;
@@ -1951,9 +1995,16 @@ void MainWindow::findFiles()
         refreshShelfView();
         if (m_shelfDock && !m_shelfDock->isVisible())
             m_shelfDock->show();
-        note->setText(tr("Added %1 entries to the Shelf. The Shelf holds %2 entries.")
-                          .arg(added)
-                          .arg(m_shelf.count()));
+        if (added == 0) {
+            note->setText(tr("All %1 selected entries are already in the Shelf. The Shelf "
+                             "holds %2 entries.")
+                              .arg(rows.size())
+                              .arg(m_shelf.count()));
+        } else {
+            note->setText(tr("Added %1 entries to the Shelf. The Shelf holds %2 entries.")
+                              .arg(added)
+                              .arg(m_shelf.count()));
+        }
         note->setVisible(true);
         statusBar()->showMessage(tr("Shelf holds %1 entries.").arg(m_shelf.count()), 3000);
     };

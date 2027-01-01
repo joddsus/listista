@@ -45,6 +45,12 @@ struct Result
     QVector<QByteArray> rawMatches;
     // True for each entry in `matches` that is a folder, in the same order.
     QVector<bool> matchIsDir;
+    // Metadata for each entry in `matches`, in the same order: the file size
+    // in bytes (-1 for a folder or when the backend did not report one) and
+    // the modification time (invalid when it is unknown). Stored here while
+    // the scan runs, so the result list never stats files on the UI thread.
+    QVector<qint64> matchSizes;
+    QVector<QDateTime> matchModified;
     QStringList unreadableFolders;
     int scannedEntries = 0;
     int contentFilesRead = 0;
@@ -66,9 +72,9 @@ struct Callbacks
     std::function<void(int)> matched;
 };
 
-// Checks a query before a scan starts, so an invalid regular expression is
-// reported while the criteria dialog is still open. Sets `error` and returns
-// false for a pattern that cannot run; other queries always pass.
+// Checks a query before a scan starts, so an invalid regular expression or
+// glob is reported while the criteria dialog is still open. Sets `error` and
+// returns false for a pattern that cannot run; other queries always pass.
 bool validateNamePattern(const Query &query, QString *error = nullptr);
 
 // Runs the scan synchronously. The caller is responsible for putting it on a

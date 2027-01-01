@@ -140,6 +140,40 @@ bool matchesFilters(const SearchScan::Query &query, const QString &name, qint64 
     return true;
 }
 
+// Compiles a glob or regular expression once. Both the matcher and the
+// pre-scan validation use this, so they cannot disagree about a pattern.
+// A glob covers the whole name; a regular expression may match any part. Both
+// ignore case, like the plain substring search.
+bool compileNamePattern(SearchScan::Query::NameMatch mode, const QString &pattern,
+                        QRegularExpression *expression, QString *error)
+{
+    if (mode == SearchScan::Query::NameMatch::Contains || pattern.isEmpty())
+        return true;
+    QString regexPattern;
+    const QString label = mode == SearchScan::Query::NameMatch::Glob
+        ? QObject::tr("glob pattern")
+        : QObject::tr("regular expression");
+    if (mode == SearchScan::Query::NameMatch::Glob) {
+        // wildcardToRegularExpression keeps `*`, `?` and `[...]` and rejects
+        // nothing: an unclosed `[` becomes an invalid expression, which is
+        // reported instead of silently matching no files. The anchors make a
+        // glob match the whole file name, not a part of it.
+        const QString converted
+            = QRegularExpression::wildcardToRegularExpression(pattern);
+        regexPattern = QStringLiteral("\\A(?:%1)\\z").arg(converted);
+    } else {
+        regexPattern = pattern;
+    }
+    *expression = QRegularExpression(regexPattern, QRegularExpression::CaseInsensitiveOption);
+    if (expression->isValid())
+        return true;
+    if (error) {
+        *error = QObject::tr("The %1 is not valid: %2")
+                     .arg(label, expression->errorString());
+    }
+    return false;
+}
+
 // One compiled name rule, built once per scan so a pattern is not compiled for
 // every entry. All modes ignore case, like the plain substring search did.
 struct NameMatcher
@@ -155,15 +189,9 @@ struct NameMatcher
             mode = SearchScan::Query::NameMatch::Contains;
             return;
         }
-        if (mode == SearchScan::Query::NameMatch::Glob) {
-            // wildcardToRegularExpression keeps `*`, `?` and `[...]`. The
-            // anchors make a glob match the whole file name, not a part of it.
-            const QString pattern
-                = QRegularExpression::wildcardToRegularExpression(needle);
-            regex = QRegularExpression(QStringLiteral("\\A(?:%1)\\z").arg(pattern),
-                                       QRegularExpression::CaseInsensitiveOption);
-        } else if (mode == SearchScan::Query::NameMatch::Regex) {
-            regex = QRegularExpression(needle, QRegularExpression::CaseInsensitiveOption);
+        if (mode == SearchScan::Query::NameMatch::Glob
+            || mode == SearchScan::Query::NameMatch::Regex) {
+            compileNamePattern(mode, needle, &regex, nullptr);
         }
     }
 
@@ -253,17 +281,8 @@ bool contentMatches(const QString &path, const QString &needle, qint64 maxBytes,
 
 bool validateNamePattern(const Query &query, QString *error)
 {
-    if (query.nameContains.isEmpty() || query.nameMatch != Query::NameMatch::Regex)
-        return true;
-    const QRegularExpression expression(query.nameContains,
-                                        QRegularExpression::CaseInsensitiveOption);
-    if (expression.isValid())
-        return true;
-    if (error) {
-        *error = QObject::tr("The regular expression is not valid: %1")
-                     .arg(expression.errorString());
-    }
-    return false;
+    QRegularExpression expression;
+    return compileNamePattern(query.nameMatch, query.nameContains, &expression, error);
 }
 
 Result run(const QString &root, const Query &query, const Callbacks &callbacks)
@@ -280,6 +299,32 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
             return true;
         }
         return false;
+    };
+
+    // Metadata is read only for entries that matched, not for the whole tree,
+    // and it is kept with the match so the result list does not stat again on
+    // the UI thread. A folder has no file size: its size stays -1.
+    const auto appendLocalMatch = [&](const QString &path, const QByteArray &rawPath,
+                                      const ChildEntry &child, bool isDir) {
+        result.matches.append(path);
+        result.rawMatches.append(rawPath);
+        result.matchIsDir.append(isDir);
+        qint64 size = -1;
+        QDateTime modified;
+        if (child.hasMetadata) {
+            if (!isDir)
+                size = child.size;
+            modified = child.modified;
+        } else {
+            const RawWalk::Stat info = RawWalk::statPath(rawPath);
+            if (info.ok) {
+                if (!isDir && info.isFile)
+                    size = info.size;
+                modified = info.modified;
+            }
+        }
+        result.matchSizes.append(size);
+        result.matchModified.append(modified);
     };
 
     std::function<void(const QString &, const QByteArray &)> scan
@@ -316,9 +361,7 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
 
                 if (query.includeFolders && filtersPass(query, child, path)
                     && nameMatcher.matches(child.name)) {
-                    result.matches.append(path);
-                    result.rawMatches.append(rawPath);
-                    result.matchIsDir.append(true);
+                    appendLocalMatch(path, rawPath, child, true);
                     if (callbacks.matched)
                         callbacks.matched(int(result.matches.size()));
                     if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -360,9 +403,7 @@ Result run(const QString &root, const Query &query, const Callbacks &callbacks)
             if (!matched)
                 continue;
 
-            result.matches.append(path);
-            result.rawMatches.append(rawPath);
-            result.matchIsDir.append(false);
+            appendLocalMatch(path, rawPath, child, false);
             if (callbacks.matched)
                 callbacks.matched(int(result.matches.size()));
             if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -393,6 +434,14 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
             return true;
         }
         return false;
+    };
+
+    const auto appendVfsMatch = [&](const QString &child, const Entry &entry) {
+        result.matches.append(child);
+        result.rawMatches.append(QByteArray());
+        result.matchIsDir.append(entry.isDir);
+        result.matchSizes.append(entry.isDir || !entry.hasSize ? -1 : entry.size);
+        result.matchModified.append(entry.modified);
     };
 
     std::function<void(const QString &)> scan = [&](const QString &dirUri) {
@@ -429,9 +478,7 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
                 if (query.includeFolders
                     && matchesFilters(query, entry.name, entry.size, entry.modified)
                     && nameMatcher.matches(entry.name)) {
-                    result.matches.append(child);
-                    result.rawMatches.append(QByteArray());
-                    result.matchIsDir.append(true);
+                    appendVfsMatch(child, entry);
                     if (callbacks.matched)
                         callbacks.matched(int(result.matches.size()));
                     if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -448,9 +495,7 @@ Result runVfs(const QString &rootUri, const Query &query, const Callbacks &callb
                 continue;
             }
 
-            result.matches.append(child);
-            result.rawMatches.append(QByteArray());
-            result.matchIsDir.append(false);
+            appendVfsMatch(child, entry);
             if (callbacks.matched)
                 callbacks.matched(int(result.matches.size()));
             if (maximumResults > 0 && result.matches.size() >= maximumResults) {
@@ -489,10 +534,13 @@ QString summary(const Result &result)
     }
 
     if (!result.unreadableFolders.isEmpty()) {
+        QStringList shown;
+        for (const QString &folder : result.unreadableFolders.mid(0, 3))
+            shown.append(VfsUri::redactCredentials(folder));
         text += QLatin1Char('\n')
             + QObject::tr("%1 folder(s) could not be read, so the list may be incomplete: %2")
                   .arg(result.unreadableFolders.size())
-                  .arg(result.unreadableFolders.mid(0, 3).join(QStringLiteral(", ")));
+                  .arg(shown.join(QStringLiteral(", ")));
     }
     return text;
 }

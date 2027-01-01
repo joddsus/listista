@@ -2,6 +2,59 @@
 
 Last updated: 2027-01-01.
 
+## Find results stabilization (1 January 2027)
+
+Stabilization pass over the new Find results list, match modes and Shelf
+integration. Defects found and fixed:
+
+- An unclosed glob character class (for example `[` or `a[`) made
+  `wildcardToRegularExpression` return an invalid expression. Validation only
+  checked regular expressions, so the glob matched nothing with no message.
+  `compileNamePattern` now builds the glob and regex rule in one place and
+  `validateNamePattern` reports a bad glob or regex before the scan starts.
+- Sorting unknown values was inconsistent: a folder or unknown size was stored
+  as -1 and sorted before a 0-byte file in ascending order, while an unknown
+  date sorted after known dates. Unknown sizes now use the largest key and
+  unknown dates keep the invalid date, so both sort after known values in
+  ascending order. Equal keys compare a stored tie text (name, folder, URI),
+  which makes the order a total order and keeps repeated sorts stable.
+- Folder rows, remote results and raw-named results had blank or stale Size and
+  Modified cells because the dialog used `QFileInfo` on the UI thread and
+  skipped folders. `SearchScan::Result` now carries `matchSizes` and
+  `matchModified` filled on the worker thread (folder size -1, real folder
+  modification date, backend metadata for VFS, `statPath` for raw names). The
+  table uses these values, so large result sets do no file I/O while filling.
+  Fill also disables updates, sizes the two auto-width columns once and uses
+  the native sort only after all rows are in.
+- A remote Find result leaked a server password in the Folder column, the
+  name tooltip and **Copy path**, and a redacted unreadable-folder summary
+  message. All now use `VfsUri::redactCredentials` like the address bar and
+  the Shelf tooltip.
+- Sending the same selection to the Shelf again left the count right but gave
+  an unclear message; it now says the entries are already in the Shelf. Empty
+  selection is guarded in Copy path and Send to Shelf too.
+- Each Find leaked its `SearchTask` and `QFutureWatcher` until the window
+  closed. The task is released with `deleteLater()` after the scan finishes.
+- Tests: `tests/test_searchscan.cpp`
+  (`invalidPatternsAreReportedBeforeAScan` for bad glob and regex,
+  `globAndRegexMatchNames` case folding including a non-ASCII letter, metadata
+  checks for folders, raw names and VFS), `tests/test_searchtask.cpp`
+  (`pathologicalRegexFinishesCancelsAndReturnsTheThread` checks bounded time,
+  cancel, invalid expression and no busy worker thread),
+  `tests/test_windowui.cpp`
+  (`findResultsListIsSortableMultiSelectAndSendsToShelf` checks
+  Name/Size/Modified sorting both directions, selection following files after
+  a re-sort, Copy path and Shelf getting only selected rows, duplicate Shelf
+  sends, disabled actions and clipboard on an empty selection, and task
+  release; `remoteFindResultsRedactCredentialsAndSortMissingLast` checks VFS
+  metadata, missing values last, and no password in Folder, tooltip, Copy path
+  or Shelf tooltip; `findResultsCancelShowsCancelledAndRerunHasFreshResults`
+  blocks a VFS listing, clicks Cancel on the progress dialog, checks the
+  cancelled summary and empty disabled results, then runs a fresh search).
+- Docs: README, COMPETITION, PORTING and CAPABILITY_GAP describe the glob
+  whole-name rule, regex any-part rule, invalid pattern reporting, blank
+  folder size, unknown values sorted last and password redaction.
+
 ## Find results list, glob and regex (1 January 2027)
 
 - Find results: the Find results dialog is a sortable table with Name, Folder,
@@ -14,12 +67,13 @@ Last updated: 2027-01-01.
 - Search modes: `SearchScan::Query::nameMatch` adds plain text, glob (`*`,
   `?`, `[..]`, whole-name, case-insensitive) and regular expression (any
   part, case-insensitive) matching for local and VFS scans. An invalid
-  regular expression is reported in the criteria dialog before the scan
-  starts (`SearchScan::validateNamePattern`). Saved searches store the mode.
+  pattern is reported in the criteria dialog before the scan starts
+  (`SearchScan::validateNamePattern`). Saved searches store the mode.
   Content search stays tied to the plain-text mode and is locked off in the
-  glob and regex modes. `Result::matchIsDir` records the kind of each match.
+  glob and regex modes. `Result::matchIsDir` records the kind of each match,
+  and `matchSizes`/`matchModified` carry its metadata.
 - Tests: `tests/test_searchscan.cpp` (`globAndRegexMatchNames`,
-  `invalidRegexIsReportedBeforeAScan`, VFS glob and folder kind) and
+  `invalidPatternsAreReportedBeforeAScan`, VFS glob and folder kind) and
   `tests/test_windowui.cpp`
   (`findResultsListIsSortableMultiSelectAndSendsToShelf`, which drives the
   real Find dialogs, sorts the table, multi-selects, copies paths and sends

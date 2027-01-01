@@ -45,7 +45,7 @@ private slots:
     void vfsDoesNotFollowSymlinkedFolders();
     void findsNamesThatAreNotUtf8AndKeepsTheirBytes();
     void globAndRegexMatchNames();
-    void invalidRegexIsReportedBeforeAScan();
+    void invalidPatternsAreReportedBeforeAScan();
     void initTestCase();
 };
 
@@ -183,6 +183,17 @@ void TestSearchScan::hiddenAndFoldersAreOptional()
     const SearchScan::Result two = SearchScan::run(tmp.path(), folders);
     QVERIFY(two.matches.contains(tmp.path() + QStringLiteral("/visible")));
     QVERIFY(!two.matches.contains(hiddenFolder));
+    QCOMPARE(two.matchSizes.size(), two.matches.size());
+    QCOMPARE(two.matchModified.size(), two.matches.size());
+    for (int i = 0; i < two.matches.size(); ++i) {
+        if (two.matchIsDir.at(i)) {
+            QCOMPARE(two.matchSizes.at(i), qint64(-1)); // a folder has no file size
+            QVERIFY(two.matchModified.at(i).isValid());
+        } else {
+            QCOMPARE(two.matchSizes.at(i), qint64(1));
+            QVERIFY(two.matchModified.at(i).isValid());
+        }
+    }
 }
 
 void TestSearchScan::sizeFiltersTreatFoldersAsZeroBytes()
@@ -417,6 +428,9 @@ void TestSearchScan::vfsFindsMembersByNameAndFilters()
     SearchScan::Result result = SearchScan::runVfs(root, byName);
     QCOMPARE(result.matches.size(), 1);
     QCOMPARE(result.matches.first(), VfsUri::childUri(subUri, QStringLiteral("nested.txt")));
+    QCOMPARE(result.matchSizes.size(), 1);
+    QCOMPARE(result.matchSizes.first(), qint64(2048));
+    QCOMPARE(result.matchModified.size(), 1);
     QVERIFY(result.unreadableFolders.isEmpty());
 
     SearchScan::Query byGlob;
@@ -461,6 +475,9 @@ void TestSearchScan::vfsIncludesFoldersAndStopsAtTheLimit()
     QCOMPARE(result.matches.first(), VfsUri::childUri(root, QStringLiteral("keep-folder")));
     QCOMPARE(result.matchIsDir.size(), 1);
     QVERIFY(result.matchIsDir.first());
+    QCOMPARE(result.matchSizes.size(), 1);
+    QCOMPARE(result.matchSizes.first(), qint64(-1)); // a folder has no file size
+    QCOMPARE(result.matchModified.size(), 1);
 
     SearchScan::Query many;
     many.nameContains = QStringLiteral("match");
@@ -576,6 +593,10 @@ void TestSearchScan::findsNamesThatAreNotUtf8AndKeepsTheirBytes()
     const SearchScan::Result named = SearchScan::run(tmp.path(), byName);
     QCOMPARE(named.matches.size(), 1);
     QCOMPARE(named.rawMatches.size(), 1);
+    QCOMPARE(named.matchSizes.size(), 1);
+    QCOMPARE(named.matchModified.size(), 1);
+    QCOMPARE(named.matchSizes.first(), qint64(6));
+    QVERIFY(named.matchModified.first().isValid());
     QVERIFY2(named.matches.first().contains(QStringLiteral("raw-\\xFF.txt")),
              qPrintable(named.matches.first()));
     QCOMPARE(named.rawMatches.first(), raw);
@@ -654,6 +675,21 @@ void TestSearchScan::globAndRegexMatchNames()
     QCOMPARE(result.matches.size(), 1);
     QCOMPARE(result.matches.first(), tmp.path() + QStringLiteral("/report-2025.pdf"));
 
+    // Case folding is the same in all three modes, including letters outside
+    // ASCII. Write a lower-case accented name and search for it in upper case.
+    write(tmp.path() + QStringLiteral("/\u00e4rger.TXT"), "u");
+    SearchScan::Query contains;
+    contains.nameContains = QStringLiteral("\u00c4RGER");
+    SearchScan::Query globUpper;
+    globUpper.nameMatch = SearchScan::Query::NameMatch::Glob;
+    globUpper.nameContains = QStringLiteral("\u00c4RGER.txt");
+    SearchScan::Query regexUpper;
+    regexUpper.nameMatch = SearchScan::Query::NameMatch::Regex;
+    regexUpper.nameContains = QStringLiteral("^\u00e4rger");
+    QCOMPARE(SearchScan::run(tmp.path(), contains).matches.size(), 1);
+    QCOMPARE(SearchScan::run(tmp.path(), globUpper).matches.size(), 1);
+    QCOMPARE(SearchScan::run(tmp.path(), regexUpper).matches.size(), 1);
+
     // A glob is a name filter only. Content search stays tied to plain text.
     SearchScan::Query mixed;
     mixed.nameMatch = SearchScan::Query::NameMatch::Glob;
@@ -664,8 +700,12 @@ void TestSearchScan::globAndRegexMatchNames()
     QCOMPARE(result.contentFilesRead, 0);
 }
 
-void TestSearchScan::invalidRegexIsReportedBeforeAScan()
+void TestSearchScan::invalidPatternsAreReportedBeforeAScan()
 {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    write(tmp.path() + QStringLiteral("/[weird].txt"), "x");
+
     SearchScan::Query plain;
     plain.nameContains = QStringLiteral("[");
     QString error;
@@ -677,14 +717,29 @@ void TestSearchScan::invalidRegexIsReportedBeforeAScan()
     expression.nameContains = QStringLiteral("[");
     QVERIFY(!SearchScan::validateNamePattern(expression, &error));
     QVERIFY(!error.isEmpty());
-
-    QTemporaryDir tmp;
-    QVERIFY(tmp.isValid());
-    write(tmp.path() + QStringLiteral("/[weird].txt"), "x");
+    // A caller that skips validation must still get an empty result, not a
+    // crash or a hang on the invalid expression.
+    QVERIFY(SearchScan::run(tmp.path(), expression).matches.isEmpty());
     expression.nameContains = QStringLiteral("[weird]");
     QVERIFY(SearchScan::validateNamePattern(expression, &error));
     const SearchScan::Result result = SearchScan::run(tmp.path(), expression);
     QCOMPARE(result.matches.size(), 1);
+
+    // An unclosed character class makes wildcardToRegularExpression return an
+    // invalid expression. It used to slip through validation and match nothing
+    // without a word, so a glob typo looked like "no files".
+    SearchScan::Query badGlob;
+    badGlob.nameMatch = SearchScan::Query::NameMatch::Glob;
+    badGlob.nameContains = QStringLiteral("[");
+    QVERIFY(!SearchScan::validateNamePattern(badGlob, &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(SearchScan::run(tmp.path(), badGlob).matches.isEmpty());
+
+    SearchScan::Query goodGlob;
+    goodGlob.nameMatch = SearchScan::Query::NameMatch::Glob;
+    goodGlob.nameContains = QStringLiteral("?weird?.txt");
+    QVERIFY(SearchScan::validateNamePattern(goodGlob, &error));
+    QCOMPARE(SearchScan::run(tmp.path(), goodGlob).matches.size(), 1);
 }
 
 QTEST_MAIN(TestSearchScan)

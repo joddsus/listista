@@ -565,11 +565,12 @@ filesystem that reports `DT_UNKNOWN` falls back to `lstat`. Metadata is read
 only when the query filters on size or date. Windows keeps `entryInfoList`,
 which already returns name and attributes from one directory read.
 
-What did not change, and is covered by `tests/test_searchscan.cpp` (18 cases):
-the matched set, the extension/size/date filters, hidden files, folders,
-content search, glob and regular-expression names (local and VFS), invalid
-pattern reporting, the result limit, cancellation per entry, unreadable
-folders, and the rule that a symlinked folder is never followed or listed. A new case,
+What did not change, and is covered by `tests/test_searchscan.cpp`: the
+matched set, the extension/size/date filters, hidden files, folders, content
+search, glob and regular-expression names (local and VFS), invalid pattern
+reporting for both globs and regex, match metadata, the result limit,
+cancellation per entry, unreadable folders, and the rule that a symlinked
+folder is never followed or listed. A new case,
 `keepsWalkingPastADanglingLink`, holds the `d_type` branch: a dangling link is
 not a folder and does not stop the walk.
 

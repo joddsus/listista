@@ -44,6 +44,8 @@ public:
 
     bool list(const VfsUri &uri, bool, QVector<Entry> *entries, QString *error) override
     {
+        if (beforeList)
+            beforeList();
         const QString key = uri.toString();
         if (failAllList || failListFor.contains(key)) {
             if (error)
@@ -162,6 +164,9 @@ public:
     bool omitMetadata = false;
     bool refuseRemove = false;
     std::function<void(const QString &)> beforeRemove;
+    // Called at the start of every listing, on whatever thread lists. A test
+    // can block here to keep a search running while it drives the Cancel path.
+    std::function<void()> beforeList;
 
 private:
     QHash<QString, qint64> mtimes;

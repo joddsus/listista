@@ -321,12 +321,15 @@ leave again.
   above the list, so a shortened list is never presented as the whole folder.
 - “Find files…” (`Ctrl+Shift+F`, Tools menu) searches the active folder
   recursively by name, extension, size and age, in local folders and inside
-  archives and remote folders. The name field takes plain text, a glob (`*`
-  and `?`) or a regular expression, all case-insensitive; a bad regular
-  expression is reported before the search starts. Content search reads local
+  archives and remote folders. The name field takes plain text, a glob (`*`,
+  `?` and `[...]`) or a regular expression, all case-insensitive; a glob
+  covers the whole name, a regular expression can match any part, and a bad
+  pattern is reported before the search starts. Content search reads local
   text files and works with plain text only. The results table shows name,
   folder, size and date, sorts by any column, and supports multi-select with
-  **Open**, **Show in folder**, **Copy path** and **Send to Shelf**.
+  **Open**, **Show in folder**, **Copy path** and **Send to Shelf**. Folder
+  rows have no file size, and unknown sizes or dates sort after known values.
+  A remote result and its copied path hide the server password.
 - Command palette, shortcut sheet, menus and toolbar all generated from one
   registry, so adding a command makes it discoverable everywhere.
 - Right-click menus split into file commands and folder commands, with a

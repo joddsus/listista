@@ -545,6 +545,7 @@ add_executable(test_windowui test_windowui.cpp
     ${CMAKE_SOURCE_DIR}/src/renamebatch.cpp
     ${CMAKE_SOURCE_DIR}/src/searchscan.cpp
     ${CMAKE_SOURCE_DIR}/src/searchtask.cpp
+    ${CMAKE_SOURCE_DIR}/src/findresults.cpp
     ${CMAKE_SOURCE_DIR}/src/settingsmigration.cpp
     ${CMAKE_SOURCE_DIR}/src/settingsafety.cpp
     ${CMAKE_SOURCE_DIR}/src/selectionstate.cpp

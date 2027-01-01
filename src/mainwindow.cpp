@@ -7,6 +7,7 @@
 #include "temporarycopy.h"
 #include "filetask.h"
 #include "searchtask.h"
+#include "findresults.h"
 #include "foldercompare.h"
 #include "operationdialog.h"
 #include "shortcutsheet.h"
@@ -1395,56 +1396,6 @@ void MainWindow::viewFiles(bool edit)
     }
 }
 
-namespace {
-// A table cell in the Find results list that sorts by the value stored under
-// UserRole + 3: a number for Size, a date for Modified, text for Name/Folder.
-// Unknown sizes are stored as the largest number and unknown dates as an
-// invalid date, so both sort after known values in ascending order. Equal
-// keys compare the tie text in UserRole + 4, which makes the order a total
-// order and keeps repeated sorts stable.
-class FindResultItem : public QTableWidgetItem
-{
-public:
-    using QTableWidgetItem::QTableWidgetItem;
-
-    bool operator<(const QTableWidgetItem &other) const override
-    {
-        const QVariant left = data(Qt::UserRole + 3);
-        const QVariant right = other.data(Qt::UserRole + 3);
-        if (left.typeId() == QMetaType::QDateTime
-            && right.typeId() == QMetaType::QDateTime) {
-            const QDateTime a = left.toDateTime();
-            const QDateTime b = right.toDateTime();
-            if (a.isValid() != b.isValid())
-                return a.isValid();
-            if (a != b)
-                return a < b;
-        } else if (left.typeId() == QMetaType::LongLong
-                   && right.typeId() == QMetaType::LongLong) {
-            const qint64 a = left.toLongLong();
-            const qint64 b = right.toLongLong();
-            if (a != b)
-                return a < b;
-        } else {
-            const QString a = left.toString();
-            const QString b = right.toString();
-            const int folded = QString::compare(a, b, Qt::CaseInsensitive);
-            if (folded != 0)
-                return folded < 0;
-            const int exact = QString::compare(a, b, Qt::CaseSensitive);
-            if (exact != 0)
-                return exact < 0;
-        }
-        const QString leftTie = data(Qt::UserRole + 4).toString();
-        const QString rightTie = other.data(Qt::UserRole + 4).toString();
-        const int foldedTie = QString::compare(leftTie, rightTie, Qt::CaseInsensitive);
-        if (foldedTie != 0)
-            return foldedTie < 0;
-        return QString::compare(leftTie, rightTie, Qt::CaseSensitive) < 0;
-    }
-};
-} // namespace
-
 void MainWindow::findFiles()
 {
     Panel *panel = activePanel();
@@ -1744,66 +1695,8 @@ void MainWindow::findFiles()
     // on the worker thread, so filling the table does no file I/O here.
     // Updates are off while rows go in and the two auto-width columns are
     // sized once at the end, so a large result list builds in one pass.
-    table->setUpdatesEnabled(false);
-    for (int i = 0; i < matches.size(); ++i) {
-        const QString uri = matches.at(i);
-        const QByteArray raw = i < result.rawMatches.size() ? result.rawMatches.at(i)
-                                                          : QByteArray();
-        const bool isDir = i < result.matchIsDir.size() && result.matchIsDir.at(i);
-        const QString name = vfsLeafName(uri);
-
-        QString folder;
-        if (localRoot) {
-            const QString parent = VfsUri::parentUri(uri);
-            const QString relative = QDir(root).relativeFilePath(parent);
-            folder = relative == QLatin1String(".") ? QString() : QDir::toNativeSeparators(relative);
-        } else {
-            // The address must not show a server password, just as the address
-            // bar and the Shelf tooltip hide it.
-            folder = VfsUri::redactCredentials(VfsUri::parentUri(uri));
-        }
-
-        const qint64 size = i < result.matchSizes.size() ? result.matchSizes.at(i) : -1;
-        const QDateTime modified = i < result.matchModified.size()
-            ? result.matchModified.at(i)
-            : QDateTime();
-        // Ties in any column compare this text, so equal keys keep one stable
-        // order that does not depend on the sort algorithm.
-        const QString tie = name + QLatin1Char('\n') + folder + QLatin1Char('\n') + uri;
-
-        const int row = table->rowCount();
-        table->insertRow(row);
-        auto *nameItem = new FindResultItem(name);
-        nameItem->setData(Qt::UserRole, uri);
-        nameItem->setData(Qt::UserRole + 1, raw);
-        nameItem->setData(Qt::UserRole + 2, isDir);
-        nameItem->setData(Qt::UserRole + 3, name);
-        nameItem->setData(Qt::UserRole + 4, tie);
-        nameItem->setToolTip(localRoot ? QDir::toNativeSeparators(Vfs::localPathOf(uri))
-                                       : VfsUri::redactCredentials(uri));
-        auto *folderItem = new FindResultItem(folder);
-        folderItem->setData(Qt::UserRole + 3, folder);
-        folderItem->setData(Qt::UserRole + 4, tie);
-        folderItem->setToolTip(folder);
-        auto *sizeItem = new FindResultItem(size < 0 ? QString() : humanSize(size));
-        sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        sizeItem->setData(Qt::UserRole + 3,
-                          size < 0 ? std::numeric_limits<qint64>::max() : size);
-        sizeItem->setData(Qt::UserRole + 4, tie);
-        auto *modifiedItem = new FindResultItem(modified.isValid()
-            ? QLocale().toString(modified, QLocale::ShortFormat) : QString());
-        modifiedItem->setData(Qt::UserRole + 3, modified);
-        modifiedItem->setData(Qt::UserRole + 4, tie);
-        table->setItem(row, 0, nameItem);
-        table->setItem(row, 1, folderItem);
-        table->setItem(row, 2, sizeItem);
-        table->setItem(row, 3, modifiedItem);
-    }
-    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    table->setSortingEnabled(true);
-    table->sortByColumn(0, Qt::AscendingOrder);
-    table->setUpdatesEnabled(true);
+    FindResults::fillTable(table, result, root, localRoot);
+    FindResults::enableInitialSort(table);
     layout->addWidget(table, 1);
 
     auto *note = new QLabel(&dialog);
@@ -1832,13 +1725,7 @@ void MainWindow::findFiles()
         return rows;
     };
     const auto rowData = [&](int row, QString *uri, QByteArray *raw, bool *isDir) {
-        const QTableWidgetItem *item = table->item(row, 0);
-        if (!item)
-            return false;
-        *uri = item->data(Qt::UserRole).toString();
-        *raw = item->data(Qt::UserRole + 1).toByteArray();
-        *isDir = item->data(Qt::UserRole + 2).toBool();
-        return !uri->isEmpty();
+        return FindResults::rowData(table, row, uri, raw, isDir);
     };
     const auto updateButtons = [&]() {
         const bool any = !selectedRows().isEmpty();
@@ -1951,20 +1838,7 @@ void MainWindow::findFiles()
         const QList<int> rows = selectedRows();
         if (rows.isEmpty())
             return;
-        QStringList paths;
-        for (int row : rows) {
-            QString uri;
-            QByteArray raw;
-            bool isDir = false;
-            if (!rowData(row, &uri, &raw, &isDir))
-                continue;
-            // Use the same rule as the panel's Copy path: a local path for a
-            // local result, and a remote address without a password for a
-            // server result.
-            paths.append(Vfs::isLocal(uri)
-                ? QDir::toNativeSeparators(Vfs::localPathOf(uri))
-                : VfsUri::redactCredentials(uri));
-        }
+        const QStringList paths = FindResults::copyPaths(table, rows);
         if (paths.isEmpty())
             return;
         QApplication::clipboard()->setText(paths.join(QLatin1Char('\n')));
@@ -1977,21 +1851,7 @@ void MainWindow::findFiles()
         const QList<int> rows = selectedRows();
         if (rows.isEmpty())
             return;
-        int added = 0;
-        for (int row : rows) {
-            QString uri;
-            QByteArray raw;
-            bool isDir = false;
-            if (!rowData(row, &uri, &raw, &isDir))
-                continue;
-            if (!m_shelf.contains(uri))
-                ++added;
-            Shelf::Entry entry;
-            entry.uri = uri;
-            entry.name = vfsLeafName(uri);
-            entry.isDir = isDir;
-            m_shelf.addUnique(entry);
-        }
+        const int added = FindResults::addToShelf(&m_shelf, table, rows);
         refreshShelfView();
         if (m_shelfDock && !m_shelfDock->isVisible())
             m_shelfDock->show();

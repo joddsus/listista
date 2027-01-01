@@ -27,6 +27,8 @@
 #include <QDialog>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
+#include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -60,6 +62,8 @@
 #include "panel.h"
 #include "rawname.h"
 #include "searchtask.h"
+#include "findresults.h"
+#include "shelf.h"
 #include "memoryremote.h"
 #include "vfs.h"
 #include "vfs_local.h"
@@ -300,6 +304,7 @@ private slots:
     void findResultsListIsSortableMultiSelectAndSendsToShelf();
     void remoteFindResultsRedactCredentialsAndSortMissingLast();
     void findResultsCancelShowsCancelledAndRerunHasFreshResults();
+    void findResultsLargeTableStaysFast();
     void preferencesDialogTurnsFolderSizesOffAndOn();
 
 private:
@@ -2745,6 +2750,209 @@ void TestWindowUi::findResultsCancelShowsCancelledAndRerunHasFreshResults()
     QCOMPARE(rerunRows, 1);
     QCOMPARE(rerunFirst, QStringLiteral("one.txt"));
     QVERIFY2(tasksAfterRerun == 0, "the second search task was not released");
+}
+
+void TestWindowUi::findResultsLargeTableStaysFast()
+{
+    constexpr int kRows = 20000;
+
+    // 1. Worker-side scan and collection over a large synthetic VFS folder.
+    auto backend = std::make_shared<MemoryRemoteBackend>(QStringLiteral("sftp"));
+    Vfs::instance().addBackend(backend);
+    const QString scanRoot = QStringLiteral("sftp://scanuser:scansecret@scanhost/root");
+    backend->addDir(scanRoot);
+    for (int i = 0; i < kRows; ++i) {
+        const QString name = QStringLiteral("file_%1.txt").arg(i, 5, 10, QLatin1Char('0'));
+        backend->addFile(VfsUri::childUri(scanRoot, name), QByteArray(1, 'x'), 1000 + i);
+    }
+    SearchScan::Query scanQuery;
+    scanQuery.nameContains = QString();
+    scanQuery.includeFolders = false;
+    scanQuery.maximumResults = 0; // the benchmark itself sets the row count
+    SearchScan::Result scanResult;
+    QEventLoop scanLoop;
+    QElapsedTimer scanTimer;
+    SearchTask *scanTask = SearchTask::startVfs(scanRoot, scanQuery);
+    QObject::connect(scanTask, &SearchTask::finished, &scanLoop,
+                     [&](const SearchScan::Result &done) {
+                         scanResult = done;
+                         scanLoop.quit();
+                     });
+    scanTimer.start();
+    scanLoop.exec();
+    const double scanMs = scanTimer.nsecsElapsed() / 1e6;
+    scanTask->deleteLater();
+    QCoreApplication::processEvents();
+    QCOMPARE(scanResult.matches.size(), kRows);
+
+    // 2. A 20,000-row result with folders, normal files, missing sizes, missing
+    // dates, missing both, and a remote address with a password in every row.
+    const QString root = QStringLiteral("sftp://user:secret@host/root");
+    SearchScan::Result result;
+    result.matches.reserve(kRows);
+    result.rawMatches.reserve(kRows);
+    result.matchIsDir.reserve(kRows);
+    result.matchSizes.reserve(kRows);
+    result.matchModified.reserve(kRows);
+    const QDateTime base = QDateTime::fromSecsSinceEpoch(1700000000);
+    for (int i = 0; i < kRows; ++i) {
+        const QString group = QStringLiteral("group_%1")
+                                  .arg(i % 37, 2, 10, QLatin1Char('0'));
+        const QString name = QStringLiteral("item_%1.dat")
+                                 .arg(i, 5, 10, QLatin1Char('0'));
+        result.matches.append(VfsUri::childUri(VfsUri::childUri(root, group), name));
+        result.rawMatches.append(QByteArray());
+        const int kind = i % 10;
+        const bool isDir = kind == 0;
+        result.matchIsDir.append(isDir);
+        const qint64 size = kind == 0 || kind == 1 || kind == 3 || kind == 6
+            ? -1 : qint64(i) * 13 + 7;
+        result.matchSizes.append(size);
+        const QDateTime modified = kind == 0 || kind == 1 || kind == 2 || kind == 6
+            ? QDateTime() : base.addSecs(qint64(i) * 60);
+        result.matchModified.append(modified);
+    }
+
+    QTableWidget table(0, 4);
+    table.setHorizontalHeaderLabels({QStringLiteral("Name"), QStringLiteral("Folder"),
+                                     QStringLiteral("Size"), QStringLiteral("Modified")});
+    table.setSelectionBehavior(QAbstractItemView::SelectRows);
+    table.setSelectionMode(QAbstractItemView::ExtendedSelection);
+    table.setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table.verticalHeader()->setVisible(false);
+    table.horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table.horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    table.setSortingEnabled(false);
+    table.resize(820, 500);
+    table.show();
+    QCoreApplication::processEvents();
+
+    QElapsedTimer timer;
+    timer.start();
+    FindResults::fillTable(&table, result, root, false);
+    QCoreApplication::processEvents();
+    const double fillMs = timer.nsecsElapsed() / 1e6;
+    QCOMPARE(table.rowCount(), kRows);
+    QVERIFY(!table.item(0, 1)->text().contains(QStringLiteral("secret")));
+    QVERIFY(!table.item(0, 0)->toolTip().contains(QStringLiteral("secret")));
+
+    timer.restart();
+    FindResults::enableInitialSort(&table);
+    QCoreApplication::processEvents();
+    const double initialSortMs = timer.nsecsElapsed() / 1e6;
+    QCOMPARE(table.item(0, 0)->text(), QStringLiteral("item_00000.dat"));
+    QCOMPARE(table.item(kRows - 1, 0)->text(),
+             QStringLiteral("item_%1.dat").arg(kRows - 1, 5, 10, QLatin1Char('0')));
+
+    const auto timeSort = [&](int column, Qt::SortOrder order) {
+        timer.restart();
+        table.sortItems(column, order);
+        QCoreApplication::processEvents();
+        return timer.nsecsElapsed() / 1e6;
+    };
+    const double nameAsc = timeSort(0, Qt::AscendingOrder);
+    const double nameDesc = timeSort(0, Qt::DescendingOrder);
+    const double folderAsc = timeSort(1, Qt::AscendingOrder);
+    const double folderDesc = timeSort(1, Qt::DescendingOrder);
+    const double sizeAsc = timeSort(2, Qt::AscendingOrder);
+    // Missing sizes sort last ascending and first descending.
+    QVERIFY(table.item(kRows - 1, 2)->text().isEmpty());
+    const double sizeDesc = timeSort(2, Qt::DescendingOrder);
+    QVERIFY(table.item(0, 2)->text().isEmpty());
+    const double modifiedAsc = timeSort(3, Qt::AscendingOrder);
+    QVERIFY(table.item(kRows - 1, 3)->text().isEmpty());
+    const double modifiedDesc = timeSort(3, Qt::DescendingOrder);
+    QVERIFY(table.item(0, 3)->text().isEmpty());
+    // Re-sort by Name again after the other sorts, as a user would.
+    const double resortMs = timeSort(0, Qt::AscendingOrder);
+    QCOMPARE(table.item(0, 0)->text(), QStringLiteral("item_00000.dat"));
+
+    // 3. Select every row and run the large-selection actions.
+    timer.restart();
+    table.selectAll();
+    QCoreApplication::processEvents();
+    QList<int> rows;
+    rows.reserve(kRows);
+    for (const QModelIndex &index : table.selectionModel()->selectedRows())
+        rows.append(index.row());
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    const double selectMs = timer.nsecsElapsed() / 1e6;
+    QCOMPARE(rows.size(), kRows);
+
+    timer.restart();
+    const QStringList paths = FindResults::copyPaths(&table, rows);
+    QApplication::clipboard()->setText(paths.join(QLatin1Char('\n')));
+    QCoreApplication::processEvents();
+    const double copyMs = timer.nsecsElapsed() / 1e6;
+    QCOMPARE(paths.size(), kRows);
+    QVERIFY(!paths.first().contains(QStringLiteral("secret")));
+    QVERIFY(QApplication::clipboard()->text().contains(QStringLiteral("sftp://user@host/root/")));
+
+    timer.restart();
+    Shelf::Store shelf;
+    const int added = FindResults::addToShelf(&shelf, &table, rows);
+    QCoreApplication::processEvents();
+    const double shelfMs = timer.nsecsElapsed() / 1e6;
+    QCOMPARE(added, kRows);
+    QCOMPARE(shelf.count(), kRows);
+
+    timer.restart();
+    const int addedAgain = FindResults::addToShelf(&shelf, &table, rows);
+    QCoreApplication::processEvents();
+    const double shelfDuplicateMs = timer.nsecsElapsed() / 1e6;
+    QCOMPARE(addedAgain, 0);
+    QCOMPARE(shelf.count(), kRows);
+
+    const double totalMs = scanMs + fillMs + initialSortMs + nameAsc + nameDesc + folderAsc
+        + folderDesc + sizeAsc + sizeDesc + modifiedAsc + modifiedDesc + resortMs + selectMs
+        + copyMs + shelfMs + shelfDuplicateMs;
+    qInfo().noquote()
+        << QStringLiteral("Find results benchmark rows=%1 scan_ms=%2 fill_ms=%3 "
+                          "initial_sort_ms=%4 name_asc_ms=%5 name_desc_ms=%6 "
+                          "folder_asc_ms=%7 folder_desc_ms=%8 size_asc_ms=%9 "
+                          "size_desc_ms=%10 modified_asc_ms=%11 modified_desc_ms=%12 "
+                          "resort_ms=%13 select_all_ms=%14 copy_paths_ms=%15 shelf_ms=%16 "
+                          "shelf_duplicate_ms=%17 total_ms=%18")
+               .arg(kRows)
+               .arg(scanMs, 0, 'f', 1)
+               .arg(fillMs, 0, 'f', 1)
+               .arg(initialSortMs, 0, 'f', 1)
+               .arg(nameAsc, 0, 'f', 1)
+               .arg(nameDesc, 0, 'f', 1)
+               .arg(folderAsc, 0, 'f', 1)
+               .arg(folderDesc, 0, 'f', 1)
+               .arg(sizeAsc, 0, 'f', 1)
+               .arg(sizeDesc, 0, 'f', 1)
+               .arg(modifiedAsc, 0, 'f', 1)
+               .arg(modifiedDesc, 0, 'f', 1)
+               .arg(resortMs, 0, 'f', 1)
+               .arg(selectMs, 0, 'f', 1)
+               .arg(copyMs, 0, 'f', 1)
+               .arg(shelfMs, 0, 'f', 1)
+               .arg(shelfDuplicateMs, 0, 'f', 1)
+               .arg(totalMs, 0, 'f', 1);
+
+    // Generous bounds for slow CI machines. The Shelf bounds are 100x the
+    // measured linear cost and still fail the old per-row Shelf scan (about
+    // 2.5 s each at 20,000 rows).
+    QVERIFY2(scanMs < 15000.0, qPrintable(QStringLiteral("scan took %1 ms").arg(scanMs)));
+    QVERIFY2(fillMs < 5000.0, qPrintable(QStringLiteral("fill took %1 ms").arg(fillMs)));
+    QVERIFY2(initialSortMs < 5000.0,
+             qPrintable(QStringLiteral("initial sort took %1 ms").arg(initialSortMs)));
+    for (const double ms : {nameAsc, nameDesc, folderAsc, folderDesc, sizeAsc, sizeDesc,
+                            modifiedAsc, modifiedDesc, resortMs}) {
+        QVERIFY2(ms < 5000.0, qPrintable(QStringLiteral("a sort took %1 ms").arg(ms)));
+    }
+    QVERIFY2(selectMs < 2000.0,
+             qPrintable(QStringLiteral("Select all took %1 ms").arg(selectMs)));
+    QVERIFY2(copyMs < 2000.0, qPrintable(QStringLiteral("Copy path took %1 ms").arg(copyMs)));
+    QVERIFY2(shelfMs < 2000.0, qPrintable(QStringLiteral("Send to Shelf took %1 ms").arg(shelfMs)));
+    QVERIFY2(shelfDuplicateMs < 2000.0,
+             qPrintable(QStringLiteral("repeat Send to Shelf took %1 ms").arg(shelfDuplicateMs)));
+    QVERIFY2(totalMs < 30000.0, qPrintable(QStringLiteral("total took %1 ms").arg(totalMs)));
+
+    table.hide();
 }
 
 void TestWindowUi::preferencesDialogTurnsFolderSizesOffAndOn()

@@ -77,6 +77,7 @@ add_executable(listista MACOSX_BUNDLE
     src/panel.cpp
     src/renamebatch.cpp
     src/searchscan.cpp
+    src/findresults.cpp
     src/searchtask.cpp
     src/settingsmigration.cpp
     src/sessionstore.cpp

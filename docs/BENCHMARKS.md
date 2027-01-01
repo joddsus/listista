@@ -845,3 +845,77 @@ context menu now offers Duplicate, Create link and Create hard link. Covered by
 `createHardLinkRefusesUnsafeTargets`,
 `createHardLinkCommandUsesSelectedFile` and the context-menu assertions in
 `TestWindowUi::contextMenuFollowsThePaneState`.
+
+## Find results table on 20,000 rows (1 January 2027)
+
+This section is measured by an automated test, not by `tools/bench.py`:
+`TestWindowUi::findResultsLargeTableStaysFast` in `tests/test_windowui.cpp`,
+which runs in the normal `WindowUi` CTest target under offscreen Qt on every
+platform. It uses `src/findresults.*`, the same fill, sort, Copy path and Send
+to Shelf code as the Find results dialog.
+
+Machine and build: AMD Ryzen 7 3800X (four shared vCPUs visible), Ubuntu 24.04
+x86_64, GCC 13.3.0, Qt 6.12.1, CMake 4.5.1, Release build (`-O3`). These are
+single-machine headless timings, not paired comparisons; the sandbox can
+drift, so repeated runs of the full path were 1.1-1.4 s.
+
+Data set: 20,000 synthetic remote/VFS results, every address carrying a
+server password, with folders (missing size, present date), regular files
+with size and date, files with a missing size, files with a missing date, and
+files missing both. The worker phase scans 20,000 synthetic VFS files
+through `SearchTask::startVfs` with `maximumResults = 0`. The product Find
+dialog still caps a normal search at 5,000 rows; this test goes past that cap
+to leave headroom and to exercise the table path at tens of thousands of rows.
+
+Measured on the final code (one run, milliseconds):
+
+| Phase | ms |
+| --- | ---: |
+| Worker scan and collection, 20,000 VFS files | 85.7 |
+| Fill the table, 20,000 rows (all columns and metadata) | 116.4 |
+| Initial Name ascending sort | 59.5 |
+| Sort Name ascending | 52.8 |
+| Sort Name descending | 106.4 |
+| Sort Folder ascending | 137.9 |
+| Sort Folder descending | 175.1 |
+| Sort Size ascending | 77.5 |
+| Sort Size descending | 54.9 |
+| Sort Modified ascending | 67.9 |
+| Sort Modified descending | 43.9 |
+| Re-sort Name ascending after the other sorts | 99.8 |
+| Select all rows | 15.2 |
+| Copy path across all 20,000 selected rows (including clipboard) | 23.2 |
+| Send to Shelf across all 20,000 selected rows | 13.3 |
+| Send the same 20,000 rows to the Shelf again | 8.9 |
+| Total measured phases | 1,138.4 |
+
+What the first timing run exposed and what changed:
+
+- Send to Shelf was quadratic. For every selected row the dialog called
+  `Shelf::Store::contains`, then `Shelf::Store::addUnique`, which called
+  `contains` again, and each call scanned the whole Shelf. The same benchmark
+  on the old code took 2,472.8 ms for the first send and 2,549.9 ms for the
+  repeat send. `FindResults::addToShelf` now builds a `QSet` of existing URIs
+  once and adds each new row once, giving 13.3 ms and 8.9 ms.
+- The table sorted twice on open: `setSortingEnabled(true)` sorted once, then
+  `sortByColumn(0, Qt::AscendingOrder)` sorted the whole table again. The old
+  code took 153.5 ms in that phase; setting the header indicator first and
+  enabling sorting once took 50.8-85.2 ms over repeated runs.
+- Remote rows redacted the address twice per row (parent and tooltip), and the
+  row count was grown one `insertRow` at a time. The code now redacts once per
+  row and sets the row count once. Those two changes were within run noise at
+  20,000 rows (about 128-143 ms versus 116-139 ms for fill), so no speedup is
+  claimed for them. The fill stays linear and does no file I/O.
+
+The test enforces these bounds, generous for slow CI machines but able to catch
+the old quadratic Shelf path: worker scan 15,000 ms; fill 5,000 ms; initial
+sort and every column sort 5,000 ms; select all, Copy path, first Shelf send
+and repeat Shelf send 2,000 ms each; total 30,000 ms. The old 2.5 s Shelf sends
+fail the 2,000 ms bounds.
+
+Measured: the headless offscreen timings above on this Linux machine. Not
+verified by hand: a real display, mouse or keyboard interaction, macOS,
+Windows or FreeBSD timings (CI runs the same test and its bounds, with no
+recorded per-step numbers here), and a live remote server. The CI jobs check
+that the test passes on all four platforms; they do not prove the same
+millisecond figures on those platforms.

@@ -329,7 +329,9 @@ leave again.
   folder, size and date, sorts by any column, and supports multi-select with
   **Open**, **Show in folder**, **Copy path** and **Send to Shelf**. Folder
   rows have no file size, and unknown sizes or dates sort after known values.
-  A remote result and its copied path hide the server password.
+  A remote result and its copied path hide the server password. The window
+  tests also time the table on 20,000 synthetic results (offscreen Qt), so a
+  large list cannot quietly become slow; see `docs/BENCHMARKS.md`.
 - Command palette, shortcut sheet, menus and toolbar all generated from one
   registry, so adding a command makes it discoverable everywhere.
 - Right-click menus split into file commands and folder commands, with a

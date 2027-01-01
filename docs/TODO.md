@@ -2,6 +2,41 @@
 
 Last updated: 2027-01-01.
 
+## Find results large-list timing (1 January 2027)
+
+A timing guard now runs as part of the normal WindowUi test on every platform:
+`TestWindowUi::findResultsLargeTableStaysFast`. It uses offscreen Qt, a
+20,000-row synthetic VFS result with folders, regular files, missing sizes,
+missing dates, missing both, and a password in every remote address, plus a
+worker scan of 20,000 synthetic VFS files through `SearchTask::startVfs`.
+
+Measured on the Linux work machine (AMD Ryzen 7 3800X, four shared vCPUs,
+Ubuntu 24.04, GCC 13.3.0, Qt 6.12.1, Release): 20,000-row scan 86 ms, table
+fill 116 ms, initial sort 60 ms, each column sort 44-175 ms, re-sort 100 ms,
+select all 15 ms, Copy path 23 ms, Send to Shelf 13 ms, repeat Send to Shelf
+9 ms; total 1.14 s (repeated runs 1.1-1.4 s).
+
+The first measurements exposed two real defects, both fixed in product code:
+
+- Send to Shelf asked `Shelf::Store::contains` and then `addUnique` for every
+  selected row, and each call scanned the whole Shelf. At 20,000 rows one
+  large send took about 2.47 s and a repeat send about 2.55 s. The action now
+  collects the existing URIs in a set once and adds each new row once; the
+  same sends take about 13 ms and 9 ms.
+- The table sorted twice before it was shown: `setSortingEnabled(true)` sorted
+  once and `sortByColumn(0, AscendingOrder)` sorted again. The header sort
+  indicator is now set first and sorting is enabled once; initial sort fell
+  from about 154 ms to 51-85 ms across runs.
+
+`FindResults::fillTable`, `enableInitialSort`, `copyPaths` and `addToShelf`
+moved to `src/findresults.*` so the dialog and the timing test run the same
+code. Remote rows now redact the address once per row instead of twice, and
+the row count is set once before items go in. Both changes were within run
+noise at 20,000 rows, so no speedup is claimed for them. The full numbers and
+bounds are in `docs/BENCHMARKS.md`; the guard fails if the Shelf actions fall
+back to a per-row scan (2 s bound each) or any phase grows past its generous
+bound.
+
 ## Find results stabilization (1 January 2027)
 
 Stabilization pass over the new Find results list, match modes and Shelf

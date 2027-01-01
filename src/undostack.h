@@ -33,7 +33,8 @@ struct Entry
     OpType type = OpType::Rename;
     QStringList sources;      // original paths
     QStringList destinations; // resulting paths
-    QStringList trashNames;   // freedesktop trash entry names (Trash only)
+    QStringList trashNames;   // trash entry names (Trash only)
+    QStringList trashBases;   // trash folders for trashNames, parallel to them
     // Fingerprints of the destinations at the moment the job finished. Undo
     // refuses to delete or move back an entry that has changed since.
     QStringList fingerprints;

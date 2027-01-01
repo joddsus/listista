@@ -294,27 +294,58 @@ struct TrashResult
 {
     QStringList trashed; // original paths that are now in the trash
     QStringList names;   // their names inside the trash
+    QStringList bases;   // the trash that holds each name, parallel to names
     QStringList failed;  // original paths that stayed where they were
     QStringList errors;  // one message per failed item
     QString error;       // all messages, joined
 };
 
-// The folder the freedesktop trash stores deleted items in, so the window can
-// tell a trash view from an ordinary folder.
+// One entry inside a trash folder: `base` is the trash directory (the home
+// trash or a per-volume trash on Linux and FreeBSD, the Trash folder on macOS,
+// the Recycle Bin folder on Windows) and `name` is its name inside it.
+struct TrashRef
+{
+    QString base;
+    QString name;
+};
+
+// The folder the freedesktop home trash stores deleted items in, so the window
+// can tell a trash view from an ordinary folder and legacy entries stay
+// reachable. On Linux and FreeBSD Delete uses this trash for items on the home
+// volume and a per-volume trash folder for items on other volumes; macOS and
+// Windows use their own native trash.
 QString trashFolderPath();
-// Sends each path to the freedesktop trash. Every step reports through
-// `progress`: the current name, one item per path that is finished, the bytes
-// copied when the trash is on another filesystem, and cancellation, which stops
-// before the next path and never leaves a copy in the trash without a record.
-// The caller must ask the worker thread to do this, not the window thread.
+// Chooses the trash a local path belongs in. On Linux and FreeBSD `topDir` is
+// set for a per-volume trash (the volume root its record is relative to); it
+// is empty for the home trash. The base is ready to use when this returns on a
+// per-volume trash; the home trash is created when an item is actually moved.
+QString trashBaseForPath(const QString &path, QString *topDir = nullptr);
+// True when `folder` is a trash folder shown as a listing (`<base>/files` on
+// Linux/FreeBSD, the Trash folder on macOS, the Recycle Bin folder on Windows),
+// and sets `base` to the trash directory that holds its entries.
+bool trashBaseForFolder(const QString &folder, QString *base);
+// Sends each path to the platform trash: the native Recycle Bin on Windows,
+// the native Trash on macOS, and the freedesktop home or per-volume trash on
+// Linux and FreeBSD. Every step reports through `progress`: the current name,
+// one item per path that is finished, the bytes copied when the trash is on
+// another filesystem, and cancellation, which stops before the next path and
+// never leaves a copy in the trash without a record. The caller must ask the
+// worker thread to do this, not the window thread.
 TrashResult moveToTrashDetailed(const QStringList &paths,
                                 const Progress &progress = Progress());
 bool moveToTrash(const QStringList &paths, QStringList *trashNames = nullptr, QString *error = nullptr);
 bool removePermanently(const QStringList &paths, QString *error,
                        const Progress &progress = Progress());
 
-// Restores items that live in the freedesktop trash back to their original
-// location. `trashNames` are file names inside ~/.local/share/Trash/files.
+// Restores entries from the trash folders named by their refs. The content and
+// the recorded name come back by their exact bytes, and an existing entry at
+// the original place is never replaced: the restored item gets the next free
+// "name (2)" spelling. A ref with an empty base means the home trash on Linux
+// and FreeBSD, or a search of the native trash on macOS and Windows.
+bool restoreTrash(const QVector<TrashRef> &entries, QString *error);
+// Restores items that live in the freedesktop home trash back to their original
+// location. `trashNames` are file names inside ~/.local/share/Trash/files. On
+// macOS and Windows the names are looked up in the native trash.
 bool restoreFromTrash(const QStringList &trashNames, QString *error);
 // Restores the trash entries whose recorded original path is one of `paths`,
 // so a normal folder never restores an unrelated file that happens to share a

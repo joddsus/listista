@@ -1483,3 +1483,21 @@ target_link_libraries(test_modelfailure PRIVATE Qt6::Core Qt6::Gui Qt6::Concurre
 add_test(NAME ModelFailure COMMAND test_modelfailure -o -,txt -o test_modelfailure.log,txt)
 set_tests_properties(ModelFailure PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# Every test target that compiles fileops.cpp also needs the platform trash
+# bridge on macOS (Objective-C++). One loop keeps the list from drifting.
+if(APPLE AND LISTISTA_PLATFORM_SOURCES)
+    get_property(_listista_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_listista_target IN LISTS _listista_test_targets)
+        get_target_property(_listista_sources ${_listista_target} SOURCES)
+        if(NOT _listista_sources)
+            continue()
+        endif()
+        foreach(_listista_source IN LISTS _listista_sources)
+            if(_listista_source MATCHES "fileops\\.cpp$")
+                target_sources(${_listista_target} PRIVATE ${LISTISTA_PLATFORM_SOURCES})
+                break()
+            endif()
+        endforeach()
+    endforeach()
+endif()
+

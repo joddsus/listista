@@ -317,6 +317,9 @@ void TestCoreRegressions::undoRenameRefusesOccupiedOriginalName()
 
 void TestCoreRegressions::trashNameDoesNotOverwriteOrphanInfo()
 {
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    QSKIP("This case checks the freedesktop home trash record layout.");
+#endif
     const QString base = QDir(m_config.path()).filePath(QStringLiteral("Trash"));
     QVERIFY(QDir().mkpath(base + QStringLiteral("/files")));
     QVERIFY(QDir().mkpath(base + QStringLiteral("/info")));
@@ -436,14 +439,19 @@ void TestCoreRegressions::restoreFromTrashFindsNextNameAfterOldLimit()
         QVERIFY(writeFile(QDir(sourcePath()).filePath(name), "taken"));
     }
 
+    QVector<FileOps::TrashRef> refs;
+    for (int i = 0; i < trashed.names.size(); ++i)
+        refs.append({trashed.bases.value(i), trashed.names.at(i)});
     QString error;
-    QVERIFY2(FileOps::restoreFromTrash(trashed.names, &error), qPrintable(error));
+    QVERIFY2(FileOps::restoreTrash(refs, &error), qPrintable(error));
     QCOMPARE(readFile(source), QByteArray("occupied original"));
     QCOMPARE(readFile(QDir(sourcePath()).filePath(QStringLiteral("restore-me (10000).txt"))),
              QByteArray("from the trash"));
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
     QVERIFY(!QFileInfo::exists(QDir(m_config.path())
                                    .filePath(QStringLiteral("Trash/info/") + trashed.names.first()
                                              + QStringLiteral(".trashinfo"))));
+#endif
 }
 
 void TestCoreRegressions::rawRestoreFromTrashFindsNextNameAfterOldLimit()

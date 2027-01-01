@@ -3178,20 +3178,25 @@ void MainWindow::registerCommands()
                       if (!rawEntries.isEmpty()) {
                           const QByteArray parent
                               = QFile::encodeName(Vfs::localPathOf(panel->uri()));
-                          const QByteArray trashBase = QFile::encodeName(
-                              QFileInfo(FileOps::trashFolderPath()).absolutePath());
+                          QString rawTopDir;
+                          const QString rawBase = FileOps::trashBaseForPath(
+                              Vfs::localPathOf(panel->uri()), &rawTopDir);
+                          const QByteArray trashBase = QFile::encodeName(rawBase);
+                          const QByteArray trashTop = QFile::encodeName(rawTopDir);
                           QStringList failures;
                           QStringList trashNames;
+                          QStringList trashBases;
                           QVector<RecoveryBin::RawEntry> rawFailed;
                           for (const Entry &entry : rawEntries) {
                               QString rawError;
                               QByteArray storedName;
                               if (RawName::trash(RawName::path(parent, entry.rawName),
-                                                 trashBase, &rawError, &storedName)) {
+                                                 trashBase, &rawError, &storedName, trashTop)) {
                                   ++rawTrashed;
                                   // The stored name is plain ASCII, so this text
                                   // is exact; the record still holds the bytes.
                                   trashNames.append(QString::fromLatin1(storedName));
+                                  trashBases.append(rawBase);
                               } else {
                                   failures.append(rawError);
                                   rawFailed.append({Vfs::localPathOf(panel->uri()), entry.rawName, {}});
@@ -3203,6 +3208,7 @@ void MainWindow::registerCommands()
                               UndoStack::Entry ue;
                               ue.type = UndoStack::OpType::Trash;
                               ue.trashNames = trashNames;
+                              ue.trashBases = trashBases;
                               m_undoStack.push(ue);
                           }
                           panel->model()->refresh();
@@ -3293,6 +3299,7 @@ void MainWindow::registerCommands()
                           ue.type = UndoStack::OpType::Trash;
                           ue.sources = moved.trashed;
                           ue.trashNames = moved.names;
+                          ue.trashBases = moved.bases;
                           m_undoStack.push(ue);
                       }
 
@@ -4731,16 +4738,17 @@ void MainWindow::registerCommands()
                       const QString current = Vfs::isLocal(panel->uri())
                           ? Vfs::localPathOf(panel->uri())
                           : QString();
+                      QString trashBase;
                       const bool inTrash
-                          = TransferPlan::isInside(current, FileOps::trashFolderPath());
+                          = !current.isEmpty() && FileOps::trashBaseForFolder(current, &trashBase);
 
                       QString error;
                       bool restored = false;
                       if (inTrash) {
-                          QStringList names;
+                          QVector<FileOps::TrashRef> refs;
                           for (const QString &uri : uris)
-                              names.append(vfsLeafName(uri));
-                          restored = FileOps::restoreFromTrash(names, &error);
+                              refs.append({trashBase, vfsLeafName(uri)});
+                          restored = FileOps::restoreTrash(refs, &error);
                       } else {
                           QStringList paths;
                           for (const QString &uri : uris) {
@@ -4765,7 +4773,17 @@ void MainWindow::registerCommands()
 
     registry.add({QStringLiteral("file.emptyTrash"), tr("Empty trash"), tr("Files"),
                   [this](CommandContext &) {
+#if defined(Q_OS_MACOS)
+                      // The native Trash has no .trashinfo records; each entry
+                      // still moves to the recovery bin, where Undo puts it
+                      // back into the Trash.
+                      const QString filesDir = QDir::homePath() + QStringLiteral("/.Trash");
+                      const QString infoDir;
+#else
                       const QString filesDir = FileOps::trashFolderPath();
+                      const QString infoDir
+                          = QFileInfo(filesDir).absolutePath() + QStringLiteral("/info");
+#endif
                       const QStringList names = QDir(filesDir).entryList(
                           QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
                       if (names.isEmpty()) {
@@ -4798,12 +4816,13 @@ void MainWindow::registerCommands()
                       };
                       QStringList paths;
                       QVector<RawTrashItem> rawItems;
-                      const QString infoDir
-                          = QFileInfo(filesDir).absolutePath() + QStringLiteral("/info");
                       for (const QString &name : names) {
                           const QString storedPath = QDir(filesDir).filePath(name);
-                          const QByteArray recorded = FileOps::trashRecordedPath(
-                              QDir(infoDir).filePath(name + QStringLiteral(".trashinfo")));
+                          const QByteArray recorded
+                              = infoDir.isEmpty()
+                              ? QByteArray()
+                              : FileOps::trashRecordedPath(
+                                    QDir(infoDir).filePath(name + QStringLiteral(".trashinfo")));
                           const int slash = recorded.lastIndexOf('/');
                           const QByteArray leaf = slash >= 0 ? recorded.mid(slash + 1) : recorded;
                           if (slash > 0 && RawName::isLossy(leaf)
@@ -4821,8 +4840,8 @@ void MainWindow::registerCommands()
 
                       auto stored = std::make_shared<QVector<RecoveryBin::Item>>();
                       startTask(tr("Emptying the trash"),
-                                [paths, rawItems, stored](FileOps::Progress &progress,
-                                                          QString *error) {
+                                [paths, rawItems, infoDir, stored](FileOps::Progress &progress,
+                                                                   QString *error) {
                             RecoveryBin::TakeResult taken;
                             if (!paths.isEmpty()) {
                                 taken = RecoveryBin::take(paths, RecoveryBin::sessionRoot(),
@@ -4860,7 +4879,7 @@ void MainWindow::registerCommands()
                                     removed.append(item.storedName);
                             }
                             QString infoError;
-                            if (!removed.isEmpty()
+                            if (!infoDir.isEmpty() && !removed.isEmpty()
                                 && !FileOps::removeTrashInfo(removed, &infoError)) {
                                 if (error)
                                     *error = infoError;
@@ -6175,8 +6194,12 @@ bool MainWindow::applyUndo(const UndoStack::Entry &entry, QString *error)
                 *error = tr("Cannot undo this trash operation.");
             return false;
         }
+        QVector<FileOps::TrashRef> refs;
+        refs.reserve(entry.trashNames.size());
+        for (int i = 0; i < entry.trashNames.size(); ++i)
+            refs.append({entry.trashBases.value(i), entry.trashNames.at(i)});
         QString err;
-        if (!FileOps::restoreFromTrash(entry.trashNames, &err)) {
+        if (!FileOps::restoreTrash(refs, &err)) {
             if (error)
                 *error = err.isEmpty() ? tr("Could not restore from trash.") : err;
             return false;
@@ -7191,8 +7214,13 @@ void MainWindow::buildPlaces()
                 QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
     addStandard(tr("Videos"), QStringLiteral("folder-videos"), QStyle::SP_DirIcon,
                 QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
+#if defined(Q_OS_MACOS)
     addStandard(tr("Trash"), QStringLiteral("user-trash"), QStyle::SP_TrashIcon,
-                QDir::homePath() + QStringLiteral("/.local/share/Trash/files"));
+                QDir::homePath() + QStringLiteral("/.Trash"));
+#elif !defined(Q_OS_WIN)
+    addStandard(tr("Trash"), QStringLiteral("user-trash"), QStyle::SP_TrashIcon,
+                FileOps::trashFolderPath());
+#endif
 
     // Only volumes a person would recognise as a place. Pseudo filesystems and
     // container mounts are noise in a sidebar.

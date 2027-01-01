@@ -438,12 +438,15 @@ void TestRedo::trashesAgainWithFreshTrashNames()
     QVERIFY(!QFile::exists(first));
     QVERIFY(!QFile::exists(second));
     QCOMPARE(entry.trashNames.size(), 2);
+    QCOMPARE(entry.trashBases.size(), 2);
     QCOMPARE(entry.sources.size(), 2);
 
-    // The recorded trash names are the ones a later undo needs.
+    // The recorded trash names and folders are the ones a later undo needs.
+    QVector<FileOps::TrashRef> refs;
+    for (int i = 0; i < entry.trashNames.size(); ++i)
+        refs.append({entry.trashBases.value(i), entry.trashNames.at(i)});
     QString restoreError;
-    QVERIFY2(FileOps::restoreFromTrash(entry.trashNames, &restoreError),
-             qPrintable(restoreError));
+    QVERIFY2(FileOps::restoreTrash(refs, &restoreError), qPrintable(restoreError));
     QCOMPARE(readFile(first), QByteArray("first"));
     QCOMPARE(readFile(second), QByteArray("second"));
 }

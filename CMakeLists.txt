@@ -13,6 +13,20 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
 
+# Platform libraries for the native trash: the shell COM calls on Windows and
+# the Foundation trash call in native_trash_mac.mm on macOS.
+set(LISTISTA_PLATFORM_SOURCES)
+if(WIN32)
+    link_libraries(shell32 ole32 uuid advapi32)
+endif()
+if(APPLE)
+    enable_language(OBJCXX)
+    set(LISTISTA_PLATFORM_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/native_trash_mac.mm)
+    find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
+    find_library(OBJC_LIBRARY objc REQUIRED)
+    link_libraries(${FOUNDATION_FRAMEWORK} ${OBJC_LIBRARY})
+endif()
+
 # Qt's QtGui still declares a link dependency on the AGL framework, which
 # Apple removed from the macOS SDK. The symbol set is unused, so provide an
 # empty stub framework that satisfies the linker on modern macOS.
@@ -109,6 +123,7 @@ add_executable(listista MACOSX_BUNDLE
     src/vfs_archive.cpp
     src/vfs_curl.cpp
     src/vfs_smb.cpp
+    ${LISTISTA_PLATFORM_SOURCES}
 )
 
 target_include_directories(listista PRIVATE src "${ARCHIVE_INCLUDE_DIR}" "${CURL_INCLUDE_DIR}")

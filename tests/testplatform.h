@@ -3,9 +3,15 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QString>
+#include <QStringList>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#endif
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 // What the machine running the tests can actually do, asked of the machine
@@ -75,5 +81,76 @@ inline bool folderIgnoresCase(const QString &dir)
     QFile::remove(probe);
     return ignoresCase;
 }
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+// Creates a regular file where a per-volume trash folder would go, so a test
+// that needs the cross-filesystem fallback into the home trash really gets it.
+// A sticky shared .Trash or an existing per-volume trash makes blocked() false
+// so the test skips instead of touching a real trash.
+class VolumeTrashBlock
+{
+public:
+    explicit VolumeTrashBlock(const QString &top)
+        : m_blocker(top + QStringLiteral("/.Trash-") + QString::number(::geteuid()))
+    {
+        struct stat st;
+        const QString shared = top + QStringLiteral("/.Trash");
+        if (::lstat(QFile::encodeName(shared).constData(), &st) == 0
+            && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX)) {
+            m_shared = true;
+            return;
+        }
+        if (::lstat(QFile::encodeName(m_blocker).constData(), &st) == 0)
+            return;
+        QFile file(m_blocker);
+        if (file.open(QIODevice::WriteOnly)) {
+            file.close();
+            m_created = true;
+        }
+    }
+    ~VolumeTrashBlock()
+    {
+        if (m_created)
+            QFile::remove(m_blocker);
+    }
+    bool blocked() const { return m_created && !m_shared; }
+    bool shared() const { return m_shared; }
+
+private:
+    QString m_blocker;
+    bool m_created = false;
+    bool m_shared = false;
+};
+
+// Removes the empty trash folders a per-volume test created, never touching an
+// entry that is still inside them.
+class VolumeTrashCleanup
+{
+public:
+    ~VolumeTrashCleanup()
+    {
+        for (const QString &base : m_bases) {
+            for (const QString &sub : {QStringLiteral("files"), QStringLiteral("info")}) {
+                QDir dir(base + QLatin1Char('/') + sub);
+                if (dir.exists()
+                    && dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                                     | QDir::System)
+                           .isEmpty()) {
+                    QDir().rmdir(dir.absolutePath());
+                }
+            }
+            QDir().rmdir(base);
+        }
+    }
+    void add(const QString &base)
+    {
+        if (!base.isEmpty() && !m_bases.contains(base))
+            m_bases.append(base);
+    }
+
+private:
+    QStringList m_bases;
+};
+#endif
 
 } // namespace TestPlatform

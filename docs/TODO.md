@@ -2,6 +2,37 @@
 
 Last updated: 2027-01-01.
 
+## Native trash and per-volume trash (1 January 2027)
+
+- Windows Delete uses `IFileOperation` with `FOFX_RECYCLEONDELETE` and a
+  progress sink that aborts unless the shell reports a real recycle
+  (`TSF_DELETE_RECYCLE_IF_POSSIBLE`). It records the `$R` path and exposes the
+  matching `$I` record. Restore reads `$I` format 1 and 2 (UTF-16LE original
+  path), moves `$R` back to the next free name and never overwrites.
+- macOS Delete uses `NSFileManager trashItemAtURL:resultingItemURL:error:`
+  through `src/native_trash_mac.mm`. A sidecar record under
+  `$XDG_DATA_HOME/listista/native-trash` (or `~/.local/share`) keeps the
+  stored and original UTF-8 paths for Restore. If the record cannot be
+  written the item is put back and the delete is reported as failed.
+- Linux and FreeBSD keep the home trash on the home filesystem. An item on
+  another filesystem now goes to `$topdir/.Trash/$uid` (only a real directory
+  with the sticky bit) or `$topdir/.Trash-$uid`, created mode 0700 and owned by
+  the user. The record's `Path=` is relative to `$topdir`. If no volume trash
+  can be created the existing verified copy into the home trash is used.
+- `TrashResult` now carries `bases` parallel to `names`. `FileOps::TrashRef`,
+  `restoreTrash`, `trashBaseForPath` and `trashBaseForFolder` carry the base
+  through Undo, Redo, Restore and Empty trash. `restoreFromTrash(names)` stays
+  as a wrapper. `RawName::trash` and `RawName::restoreFromTrash` take an
+  optional volume root and read/write relative records.
+- Restore uses one helper that never replaces an existing entry: rename first,
+  then a verified copy and remove across filesystems. macOS Empty trash and
+  Places Trash use `~/.Trash`; Windows still has no native Empty trash.
+- Tests: `test_fileops` covers exact bytes, no overwrite and a real
+  `/dev/shm` per-volume trash with relative records and restore; `test_rawname`
+  covers relative raw-name records; `test_redo` checks `trashBases`; freedesktop
+  layout cases skip on macOS/Windows. Native Windows and macOS cases are
+  built and run by CI; this Linux work machine has neither compiler.
+
 ## Find results large-list timing (1 January 2027)
 
 A timing guard now runs as part of the normal WindowUi test on every platform:

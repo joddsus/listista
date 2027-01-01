@@ -147,6 +147,7 @@ private slots:
     void copyLeavesNothingBehindWhenItCannotFinish();
     void moveRemovesTheSourceOnlyAfterTheCopy();
     void trashMovesTheEntryAndRecordsWhereItCameFrom();
+    void trashWithTopDirRecordsRelativePathAndRestoresWithoutOverwriting();
     void restorePutsTheExactBytesBack();
     void restoreNeverOverwritesAnExistingName();
     void copyReportsTheDigestItVerified();
@@ -580,6 +581,58 @@ void TestRawName::trashMovesTheEntryAndRecordsWhereItCameFrom()
     const QByteArray recorded
         = record.mid(pathAt, record.indexOf('\n', pathAt) - pathAt);
     QCOMPARE(percentDecode(recorded), source);
+#endif
+}
+
+void TestRawName::trashWithTopDirRecordsRelativePathAndRestoresWithoutOverwriting()
+{
+#if !defined(Q_OS_UNIX)
+    QSKIP("Only Unix names are byte strings.");
+#else
+    QTemporaryDir top;
+    QTemporaryDir base;
+    QVERIFY(top.isValid());
+    QVERIFY(base.isValid());
+    const QString volume = QDir(top.path()).filePath(QStringLiteral("volume"));
+    QVERIFY(QDir().mkpath(volume));
+    const QByteArray probe = QFile::encodeName(volume) + QByteArrayLiteral("/.raw-probe-\xff");
+    if (!createRaw(probe))
+        QSKIP("this filesystem does not accept a name that is not valid UTF-8");
+    ::unlink(probe.constData());
+
+    const QByteArray source = join(volume, QByteArrayLiteral("moved-\xff.txt"));
+    QVERIFY(createRaw(source, QByteArrayLiteral("from the volume")));
+
+    QString error;
+    QByteArray stored;
+    QVERIFY2(RawName::trash(source, QFile::encodeName(base.path()), &error, &stored,
+                            QFile::encodeName(top.path())),
+             qPrintable(error));
+    QVERIFY(!stored.isEmpty());
+
+    // The per-volume record is relative to the volume root, as the spec asks.
+    const QByteArray infoPath = join(base.path() + QStringLiteral("/info"),
+                                     stored + QByteArrayLiteral(".trashinfo"));
+    const QByteArray record = readRaw(infoPath);
+    const int pathAt = record.indexOf("Path=") + 5;
+    QVERIFY2(pathAt >= 5, record.constData());
+    const QByteArray recorded
+        = record.mid(pathAt, record.indexOf('\n', pathAt) - pathAt);
+    QCOMPARE(percentDecode(recorded), QByteArrayLiteral("volume/moved-\xff.txt"));
+    QVERIFY(!percentDecode(recorded).startsWith('/'));
+
+    // The original name is taken; restore must keep it and the exact bytes.
+    QVERIFY(createRaw(source, QByteArrayLiteral("newer occupant")));
+    QByteArray restored;
+    QVERIFY2(RawName::restoreFromTrash(QFile::encodeName(base.path()), stored, &error, &restored,
+                                       QFile::encodeName(top.path())),
+             qPrintable(error));
+    QCOMPARE(restored, join(volume, QByteArrayLiteral("moved-\xff (2).txt")));
+    QCOMPARE(readRaw(source), QByteArrayLiteral("newer occupant"));
+    QCOMPARE(readRaw(restored), QByteArrayLiteral("from the volume"));
+
+    ::unlink(source.constData());
+    ::unlink(restored.constData());
 #endif
 }
 

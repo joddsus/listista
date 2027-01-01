@@ -117,6 +117,9 @@ private slots:
     void unixAwkwardNamesCopyAndRename();
     void copyMoveAndDeleteKeepChildrenWithNonUtf8Names();
     void copyUnderRawNamedFolderKeepsXattrsAndHardLinks();
+    void trashRoundTripKeepsBytesAndNeverOverwrites();
+    void trashUsesVolumeTrashOnAnotherFilesystem();
+    void trashOnAnotherVolumeRestoresWithoutOverwriting();
 };
 
 namespace {
@@ -298,9 +301,11 @@ void TestFileOps::copyOverwritesByStaging()
 void TestFileOps::moveToTrashKeepsSourceOnCopyFailure()
 {
     // Smoke test: an existing file can be trashed and disappears from its
-    // original location on the same filesystem.
+    // original location, and Restore brings the same bytes back on every
+    // platform's trash.
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
+    DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
 
     const QString path = tmp.path() + QStringLiteral("/doomed.txt");
     QFile f(path);
@@ -308,10 +313,19 @@ void TestFileOps::moveToTrashKeepsSourceOnCopyFailure()
     f.write("bye");
     f.close();
 
-    QString error;
-    QVERIFY(FileOps::moveToTrash({path}, nullptr, &error));
-    QVERIFY(error.isEmpty());
+    const FileOps::TrashResult moved = FileOps::moveToTrashDetailed({path});
+    QVERIFY2(moved.failed.isEmpty(), qPrintable(moved.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(moved.trashed.size(), 1);
+    QCOMPARE(moved.names.size(), 1);
+    QCOMPARE(moved.bases.size(), 1);
     QVERIFY(!QFileInfo::exists(path));
+
+    QString error;
+    QVERIFY2(FileOps::restoreTrash({{moved.bases.first(), moved.names.first()}}, &error),
+             qPrintable(error));
+    QFile restored(path);
+    QVERIFY(restored.open(QIODevice::ReadOnly));
+    QCOMPARE(restored.readAll(), QByteArray("bye"));
 }
 
 static void writeFile(const QString &path, const QByteArray &data)
@@ -709,6 +723,9 @@ void TestFileOps::emptyTrashRemovesDanglingSymlink()
 
 void TestFileOps::trashKeepsDanglingEntryWithSameName()
 {
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    QSKIP("This case checks the freedesktop trash layout, which native-trash platforms do not use.");
+#else
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     if (!TestPlatform::canCreateSymlinks(tmp.path()))
@@ -731,6 +748,7 @@ void TestFileOps::trashKeepsDanglingEntryWithSameName()
     // The entry already in the trash was not replaced by the new one.
     QCOMPARE(TreeSnapshot::readLinkTarget(existing),
              tmp.path() + QStringLiteral("/no-such-target"));
+#endif
 }
 
 void TestFileOps::movePreservesModeAndLinks()
@@ -829,9 +847,18 @@ void TestFileOps::trashReportsPerItem()
     const FileOps::TrashResult result = FileOps::moveToTrashDetailed({good, missing});
     QCOMPARE(result.trashed.size(), 1);
     QCOMPARE(result.names.size(), 1);
+    QCOMPARE(result.bases.size(), 1);
     QCOMPARE(result.failed.size(), 1);
     QVERIFY(!result.errors.isEmpty());
     QVERIFY(!QFileInfo::exists(good));
+
+    // Clean up through the same trash on every platform.
+    QString restoreError;
+    QVERIFY2(FileOps::restoreTrash({{result.bases.first(), result.names.first()}}, &restoreError),
+             qPrintable(restoreError));
+    QFile back(good);
+    QVERIFY(back.open(QIODevice::ReadOnly));
+    QCOMPARE(back.readAll(), QByteArray("bye"));
 }
 
 void TestFileOps::restoreOnlyTheMatchingTrashEntry()
@@ -3032,7 +3059,7 @@ void TestFileOps::renameAcceptsAPathWithATrailingSlash()
 // costs the work twice and reports a child of the folder instead of the folder.
 void TestFileOps::trashReportsAnUnwritableFolderInsteadOfCopyingIt()
 {
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     if (!TestPlatform::hasPosixPermissions())
         QSKIP("Windows has no folder permissions to make the rename fail.");
     QTemporaryDir home;
@@ -3068,7 +3095,7 @@ void TestFileOps::trashReportsAnUnwritableFolderInsteadOfCopyingIt()
     QVERIFY2(result.error.contains(QStringLiteral("locked")), qPrintable(result.error));
     QVERIFY2(!result.error.contains(QStringLiteral("inside.txt")), qPrintable(result.error));
 #else
-    QSKIP("The rename this case is about is refused by Unix folder permissions");
+    QSKIP("This refusal is specific to the freedesktop rename into the trash.");
 #endif
 }
 
@@ -3078,7 +3105,7 @@ void TestFileOps::trashReportsAnUnwritableFolderInsteadOfCopyingIt()
 // so the copy has to stay, with the record that can bring it back.
 void TestFileOps::trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved()
 {
-#ifdef Q_OS_UNIX
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     if (!TestPlatform::hasPosixPermissions())
         QSKIP("Windows has no folder permissions to make the removal fail.");
     QTemporaryDir home;
@@ -3087,6 +3114,11 @@ void TestFileOps::trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved()
     const QString elsewhere = otherFilesystemPath(sourceRoot, home.path());
     if (elsewhere.isEmpty())
         QSKIP("this machine has no second filesystem to trash across");
+    // Without a usable per-volume trash the item crosses filesystems into the
+    // home trash, which is the copy-and-remove path this case checks.
+    TestPlatform::VolumeTrashBlock blocker(QStringLiteral("/dev/shm"));
+    if (!blocker.blocked())
+        QSKIP("this machine already has a volume trash on the second filesystem");
     DataHomeGuard guard(home.path());
 
     const QString folder = elsewhere + QStringLiteral("/mixed");
@@ -3115,7 +3147,7 @@ void TestFileOps::trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved()
     ::chmod(QFile::encodeName(stored + QStringLiteral("/locked")).constData(), 0755);
     QVERIFY(QDir(stored).removeRecursively());
 #else
-    QSKIP("The removal this case is about is refused by Unix folder permissions");
+    QSKIP("This case is specific to the freedesktop trash on Linux and FreeBSD.");
 #endif
 }
 
@@ -3336,6 +3368,160 @@ void TestFileOps::copyUnderRawNamedFolderKeepsXattrsAndHardLinks()
 
     QVERIFY(RawName::removeTree(root, nullptr));
     QVERIFY(RawName::removeTree(QFile::encodeName(targetDir), nullptr));
+#endif
+}
+
+void TestFileOps::trashRoundTripKeepsBytesAndNeverOverwrites()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    DataHomeGuard guard(tmp.path() + QStringLiteral("/data"));
+
+    const QString source = QDir(tmp.path()).filePath(QStringLiteral("keep.bin"));
+    QByteArray content("exact bytes");
+    content.append('\0');
+    content.append(QByteArray::fromHex("ff00fe01"));
+    writeFile(source, content);
+
+    const FileOps::TrashResult moved = FileOps::moveToTrashDetailed({source});
+    QVERIFY2(moved.failed.isEmpty(), qPrintable(moved.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(moved.trashed.size(), 1);
+    QCOMPARE(moved.names.size(), 1);
+    QCOMPARE(moved.bases.size(), 1);
+    QVERIFY(!QFileInfo::exists(source));
+
+    // Something takes the original name before the restore. Restore must keep
+    // it and put the trashed bytes under the next free name.
+    writeFile(source, QByteArray("newer occupant"));
+    const QString restoredPath = QDir(tmp.path()).filePath(QStringLiteral("keep (2).bin"));
+    QString error;
+    const QVector<FileOps::TrashRef> refs = {{moved.bases.first(), moved.names.first()}};
+    QVERIFY2(FileOps::restoreTrash(refs, &error), qPrintable(error));
+
+    QFile occupant(source);
+    QVERIFY(occupant.open(QIODevice::ReadOnly));
+    QCOMPARE(occupant.readAll(), QByteArray("newer occupant"));
+    QFile back(restoredPath);
+    QVERIFY2(back.open(QIODevice::ReadOnly), qPrintable(restoredPath));
+    QCOMPARE(back.readAll(), content);
+    QVERIFY(!QFileInfo::exists(moved.bases.first() + QStringLiteral("/info/")
+                               + moved.names.first() + QStringLiteral(".trashinfo")));
+}
+
+void TestFileOps::trashUsesVolumeTrashOnAnotherFilesystem()
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    QTemporaryDir other(QStringLiteral("/dev/shm/listista-volume-XXXXXX"));
+    if (!other.isValid())
+        QSKIP("this machine has no second filesystem to trash on");
+    struct stat here = {};
+    struct stat there = {};
+    if (::stat(QFile::encodeName(home.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0
+        || here.st_dev == there.st_dev) {
+        QSKIP("the second folder is on the same filesystem as the home trash");
+    }
+    DataHomeGuard guard(home.path());
+
+    const QString source = QDir(other.path()).filePath(QStringLiteral("across.bin"));
+    QByteArray content("volume trash bytes");
+    content.append('\0');
+    content.append("with nul");
+    writeFile(source, content);
+
+    const FileOps::TrashResult result = FileOps::moveToTrashDetailed({source});
+    TestPlatform::VolumeTrashCleanup cleanup;
+    cleanup.add(result.bases.value(0));
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(result.trashed.size(), 1);
+    QCOMPARE(result.names.size(), 1);
+    QCOMPARE(result.bases.size(), 1);
+    QVERIFY(!QFileInfo::exists(source));
+
+    const QString base = result.bases.first();
+    const QString uid = QString::number(::geteuid());
+    QVERIFY2(base == QStringLiteral("/dev/shm/.Trash-") + uid
+                 || base == QStringLiteral("/dev/shm/.Trash/") + uid,
+             qPrintable(base));
+    const QString stored = base + QStringLiteral("/files/") + result.names.first();
+    const QString info
+        = base + QStringLiteral("/info/") + result.names.first() + QStringLiteral(".trashinfo");
+    QVERIFY2(QFileInfo::exists(stored), qPrintable(stored));
+    QVERIFY2(QFileInfo::exists(info), qPrintable(info));
+    // Nothing was copied into the home trash.
+    QVERIFY(!QFileInfo::exists(home.path() + QStringLiteral("/Trash/files/")
+                               + result.names.first()));
+
+    // The record holds a path relative to the volume root, as the spec asks.
+    QFile recordFile(info);
+    QVERIFY(recordFile.open(QIODevice::ReadOnly));
+    const QByteArray record = recordFile.readAll();
+    const int at = record.indexOf("Path=");
+    QVERIFY(at >= 0);
+    QByteArray encoded = record.mid(at + 5);
+    const int newline = encoded.indexOf('\n');
+    if (newline >= 0)
+        encoded.truncate(newline);
+    const QByteArray relative
+        = QFileInfo(other.path()).fileName().toUtf8() + "/across.bin";
+    QCOMPARE(QByteArray::fromPercentEncoding(encoded), relative);
+
+    QString error;
+    QVERIFY2(FileOps::restoreTrash({{base, result.names.first()}}, &error), qPrintable(error));
+    QVERIFY(QFileInfo::exists(source));
+    QFile restored(source);
+    QVERIFY(restored.open(QIODevice::ReadOnly));
+    QCOMPARE(restored.readAll(), content);
+    QVERIFY(!QFileInfo::exists(stored));
+    QVERIFY(!QFileInfo::exists(info));
+#else
+    QSKIP("per-volume freedesktop trash exists only on Linux and FreeBSD");
+#endif
+}
+
+void TestFileOps::trashOnAnotherVolumeRestoresWithoutOverwriting()
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    QTemporaryDir other(QStringLiteral("/dev/shm/listista-volume-XXXXXX"));
+    if (!other.isValid())
+        QSKIP("this machine has no second filesystem to trash on");
+    struct stat here = {};
+    struct stat there = {};
+    if (::stat(QFile::encodeName(home.path()).constData(), &here) != 0
+        || ::stat(QFile::encodeName(other.path()).constData(), &there) != 0
+        || here.st_dev == there.st_dev) {
+        QSKIP("the second folder is on the same filesystem as the home trash");
+    }
+    DataHomeGuard guard(home.path());
+
+    const QString source = QDir(other.path()).filePath(QStringLiteral("same.bin"));
+    writeFile(source, QByteArray("from the volume trash"));
+
+    const FileOps::TrashResult result = FileOps::moveToTrashDetailed({source});
+    TestPlatform::VolumeTrashCleanup cleanup;
+    cleanup.add(result.bases.value(0));
+    QVERIFY2(result.failed.isEmpty(), qPrintable(result.errors.join(QLatin1Char('\n'))));
+    QCOMPARE(result.trashed.size(), 1);
+    QVERIFY(!QFileInfo::exists(source));
+
+    // The original name is taken before the restore from a folder entry.
+    writeFile(source, QByteArray("newer file at the original name"));
+    QString error;
+    QVERIFY2(FileOps::restoreLocalPaths({source}, nullptr, &error), qPrintable(error));
+    const QString restoredPath = QDir(other.path()).filePath(QStringLiteral("same (2).bin"));
+
+    QFile occupant(source);
+    QVERIFY(occupant.open(QIODevice::ReadOnly));
+    QCOMPARE(occupant.readAll(), QByteArray("newer file at the original name"));
+    QFile restored(restoredPath);
+    QVERIFY2(restored.open(QIODevice::ReadOnly), qPrintable(restoredPath));
+    QCOMPARE(restored.readAll(), QByteArray("from the volume trash"));
+#else
+    QSKIP("per-volume freedesktop trash exists only on Linux and FreeBSD");
 #endif
 }
 

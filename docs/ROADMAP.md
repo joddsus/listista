@@ -88,12 +88,20 @@ See also:
 - **Windows packaging** ships `bin/listista.exe`, `listista.ico`, LICENSE and
   README, but not the Qt runtime. A Windows user needs Qt installed or a
   `windeployqt` step that is not yet in the build.
-- **Freedesktop trash on macOS and Windows** is undecided: the Places
-  sidebar only offers Trash when `~/.local/share/Trash/files` exists, and a
-  delete without a usable trash goes to the recovery bin, so nothing is
-  lost, but creating a freedesktop trash on a Mac or PC is not native.
+- **Emptying the native Windows Recycle Bin** is not wired yet: Delete and
+  Restore use the Recycle Bin on Windows, while **Empty trash** still drives
+  the freedesktop home trash and is not offered in Places on Windows.
 
 ## Closed since the last roadmap update
+
+- **Native trash and per-volume trash** (2027-01-01): Delete uses
+  `IFileOperation` with the Recycle Bin on Windows and
+  `NSFileManager trashItemAtURL:` on macOS; Linux and FreeBSD keep the home
+  trash and use `$topdir/.Trash/$uid` or `$topdir/.Trash-$uid` for items on
+  another volume, with relative `Path=` records. Restore finds the entry by
+  its recorded base, keeps exact bytes, and puts a duplicate under the next
+  free name instead of overwriting. Platform-specific tests skip where the
+  API is not used.
 
 - **Find results list and name patterns** (2027-01-01): the Find results dialog
   is a sortable, multi-select table (Name, Folder, Size, Modified) with Open,

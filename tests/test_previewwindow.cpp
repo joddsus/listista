@@ -1211,8 +1211,8 @@ void TestPreviewWindow::copyingARawNameKeepsItsBytes()
 
 void TestPreviewWindow::trashingARawNameMovesItOutOfTheFolder()
 {
-#if !defined(Q_OS_UNIX)
-    QSKIP("Windows has no byte-only file names");
+#if defined(Q_OS_MACOS) || !defined(Q_OS_UNIX)
+    QSKIP("This case checks the freedesktop trash layout and bytes in names.");
 #else
     const QByteArray source
         = RawName::path(QFile::encodeName(sourcePath()), QByteArrayLiteral("raw-trash-\xff.txt"));
@@ -1532,8 +1532,8 @@ void TestPreviewWindow::renamingAnOrdinaryNameIsUndoneToo()
 // exact name and content back where the file came from.
 void TestPreviewWindow::emptyingTheTrashKeepsARawName()
 {
-#if !defined(Q_OS_UNIX)
-    QSKIP("Windows has no byte-only file names");
+#if defined(Q_OS_MACOS) || !defined(Q_OS_UNIX)
+    QSKIP("This case checks the freedesktop trash layout and bytes in names.");
 #else
     const QByteArray name = QByteArrayLiteral("raw-empty-\xff.txt");
     const QByteArray source = RawName::path(QFile::encodeName(sourcePath()), name);
@@ -1577,6 +1577,9 @@ void TestPreviewWindow::emptyingTheTrashKeepsARawName()
 // stored name is the one the bin holds, and Undo puts it back in the trash.
 void TestPreviewWindow::emptyingTheTrashKeepsAnOrdinaryEntry()
 {
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    QSKIP("This case drives the freedesktop home trash and empty-trash command.");
+#endif
     const QString source = QDir(sourcePath()).filePath(QStringLiteral("plain-empty.txt"));
     QVERIFY(writeFile(source, QByteArrayLiteral("plain trash")));
 
@@ -1877,8 +1880,8 @@ void TestPreviewWindow::draggingARawNameIsRefused()
 // comes back is the one that went in.
 void TestPreviewWindow::trashRestorePutsTheExactBytesBack()
 {
-#if !defined(Q_OS_UNIX)
-    QSKIP("Windows has no byte-only file names");
+#if defined(Q_OS_MACOS) || !defined(Q_OS_UNIX)
+    QSKIP("This case checks the freedesktop trash layout and bytes in names.");
 #else
     const QByteArray source = RawName::path(QFile::encodeName(sourcePath()),
                                            QByteArrayLiteral("raw-restore-\xff.txt"));
@@ -1914,9 +1917,16 @@ void TestPreviewWindow::trashRestorePutsTheExactBytesBack()
 // its own timer for the whole time.
 void TestPreviewWindow::trashingALargeTreeKeepsTheWindowAnswering()
 {
+#if defined(Q_OS_MACOS) || !defined(Q_OS_UNIX)
+    QSKIP("This case checks the freedesktop cross-filesystem copy into the home trash.");
+#else
     QTemporaryDir big(QStringLiteral("/dev/shm/listista-trashjob-XXXXXX"));
     if (!big.isValid())
         QSKIP("this machine has no second filesystem to trash across");
+    // Block the volume trash so the job takes the copy-into-home-trash path.
+    TestPlatform::VolumeTrashBlock blocker(QStringLiteral("/dev/shm"));
+    if (!blocker.blocked())
+        QSKIP("this machine already has a volume trash on the second filesystem");
     const QString folder = QDir(big.path()).filePath(QStringLiteral("big"));
     QVERIFY(QDir().mkpath(folder));
     const int files = 600;
@@ -1962,6 +1972,7 @@ void TestPreviewWindow::trashingALargeTreeKeepsTheWindowAnswering()
     QVERIFY(QFileInfo(trashFiles.filePath(QStringLiteral("big"))).isDir());
     QVERIFY(QFileInfo::exists(trashInfo.filePath(QStringLiteral("big.trashinfo"))));
     window.close();
+#endif
 }
 
 // Stopping a trash job that is still copying must leave nothing behind: no copy
@@ -1969,9 +1980,16 @@ void TestPreviewWindow::trashingALargeTreeKeepsTheWindowAnswering()
 // folder where it was.
 void TestPreviewWindow::cancellingALargeTrashLeavesNoEntryWithoutARecord()
 {
+#if defined(Q_OS_MACOS) || !defined(Q_OS_UNIX)
+    QSKIP("This case checks the freedesktop cross-filesystem copy into the home trash.");
+#else
     QTemporaryDir big(QStringLiteral("/dev/shm/listista-trashjob-XXXXXX"));
     if (!big.isValid())
         QSKIP("this machine has no second filesystem to trash across");
+    // Block the volume trash so the job takes the copy-into-home-trash path.
+    TestPlatform::VolumeTrashBlock blocker(QStringLiteral("/dev/shm"));
+    if (!blocker.blocked())
+        QSKIP("this machine already has a volume trash on the second filesystem");
     const QString folder = QDir(big.path()).filePath(QStringLiteral("big"));
     QVERIFY(QDir().mkpath(folder));
     const int files = 600;
@@ -2021,6 +2039,7 @@ void TestPreviewWindow::cancellingALargeTrashLeavesNoEntryWithoutARecord()
              "a cancelled trash must leave the folder whole, or fully in the trash with its "
              "record");
     window.close();
+#endif
 }
 
 // Emptying the recovery bin deletes every stored entry. That belongs on a worker
@@ -2028,6 +2047,9 @@ void TestPreviewWindow::cancellingALargeTrashLeavesNoEntryWithoutARecord()
 // has to keep answering.
 void TestPreviewWindow::emptyingDeletedFilesKeepsTheWindowAnswering()
 {
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    QSKIP("This case drives the freedesktop home trash and empty-trash command.");
+#endif
     QTemporaryDir stash;
     QVERIFY(stash.isValid());
     const int entries = 600;

@@ -1240,7 +1240,8 @@ inline bool moveEntry(const QByteArray &source, const QByteArray &destination,
 // from. A rename when the trash is on the same filesystem, a verified copy when
 // it is not; the file goes back to where it was if the record cannot be written.
 inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString *error,
-                  QByteArray *storedName = nullptr)
+                  QByteArray *storedName = nullptr,
+                  const QByteArray &trashTopDir = QByteArray())
 {
     const QByteArray files = path(trashBase, QByteArrayLiteral("files"));
     const QByteArray info = path(trashBase, QByteArrayLiteral("info"));
@@ -1295,7 +1296,18 @@ inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString
 
     const QByteArray storedPath = path(files, stored);
 
-    const QByteArray record = "[Trash Info]\nPath=" + detail::percentEncodedPath(source)
+    // A per-volume trash records the path relative to the volume root, as the
+    // freedesktop specification asks. The home trash records it absolute.
+    QByteArray recorded = source;
+    if (!trashTopDir.isEmpty()) {
+        QByteArray prefix = trashTopDir;
+        if (!prefix.endsWith('/'))
+            prefix.append('/');
+        if (recorded.startsWith(prefix))
+            recorded = recorded.mid(prefix.size());
+    }
+
+    const QByteArray record = "[Trash Info]\nPath=" + detail::percentEncodedPath(recorded)
         + "\nDeletionDate="
         + QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8() + '\n';
     const QByteArray infoPath = path(info, stored + QByteArrayLiteral(".trashinfo"));
@@ -1323,7 +1335,8 @@ inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString
 // taken gets the same " (2)" suffix the ordinary restore uses, and is never
 // overwritten.
 inline bool restoreFromTrash(const QByteArray &trashBase, const QByteArray &storedName,
-                             QString *error, QByteArray *restoredPath = nullptr)
+                             QString *error, QByteArray *restoredPath = nullptr,
+                             const QByteArray &trashTopDir = QByteArray())
 {
     const QByteArray infoPath
         = path(path(trashBase, QByteArrayLiteral("info")),
@@ -1359,6 +1372,12 @@ inline bool restoreFromTrash(const QByteArray &trashBase, const QByteArray &stor
             *error = QObject::tr("The trash record for %1 has no original path")
                          .arg(display(storedName));
         return false;
+    }
+    if (!trashTopDir.isEmpty() && !original.startsWith('/')) {
+        QByteArray top = trashTopDir;
+        while (top.endsWith('/'))
+            top.chop(1);
+        original = top + '/' + original;
     }
 
     QByteArray destination = original;
@@ -1574,10 +1593,12 @@ inline bool destinationAcceptsName(const QByteArray &dir, const QByteArray &name
 }
 
 inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString *error,
-                  QByteArray *storedName = nullptr)
+                  QByteArray *storedName = nullptr,
+                  const QByteArray &trashTopDir = QByteArray())
 {
     Q_UNUSED(source)
     Q_UNUSED(trashBase)
+    Q_UNUSED(trashTopDir)
     if (storedName)
         storedName->clear();
     if (error)
@@ -1586,10 +1607,12 @@ inline bool trash(const QByteArray &source, const QByteArray &trashBase, QString
 }
 
 inline bool restoreFromTrash(const QByteArray &trashBase, const QByteArray &storedName,
-                             QString *error, QByteArray *restoredPath = nullptr)
+                             QString *error, QByteArray *restoredPath = nullptr,
+                             const QByteArray &trashTopDir = QByteArray())
 {
     Q_UNUSED(trashBase)
     Q_UNUSED(storedName)
+    Q_UNUSED(trashTopDir)
     if (restoredPath)
         restoredPath->clear();
     if (error)

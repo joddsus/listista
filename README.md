@@ -274,8 +274,11 @@ leave again.
   there is no column header, and the choice is restored at startup. Async scanning and an empty state when a folder has
   nothing in it. Open local folders watch the filesystem and reload themselves
   when files appear, change or disappear.
-- Copy, move, new folder, rename, trash (freedesktop trash, created on demand)
-  and permanent delete, with a progress dialog and cancel for big operations.
+- Copy, move, new folder, rename, trash and permanent delete, with a progress
+  dialog and cancel for big operations. Delete uses the native Recycle Bin on
+  Windows and Trash on macOS; Linux and FreeBSD use the freedesktop trash,
+  with a per-volume trash folder for items on another volume. Restore puts an
+  entry back with its exact bytes and never replaces an existing name.
   Further operations queue behind the current one instead of being refused.
   A move onto itself is a no-op, a folder cannot be moved into itself, and a
   cross-volume move keeps the source until the destination has been proved to

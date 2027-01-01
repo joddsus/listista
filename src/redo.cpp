@@ -246,6 +246,7 @@ Status redoTrash(UndoStack::Entry *entry, QString *error, const FileOps::Progres
     // those or a later undo would look for the wrong entries.
     entry->sources = trashed.trashed;
     entry->trashNames = trashed.names;
+    entry->trashBases = trashed.bases;
     if (!trashed.failed.isEmpty()) {
         if (error)
             *error = trashed.errors.join(QLatin1Char('\n'));

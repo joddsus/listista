@@ -1306,7 +1306,7 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
     const int stagedFd = out.handle();
 #endif
 
-#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+#if defined(Q_OS_UNIX)
     // A sparse source is copied sparse: a hole in the source becomes an
     // unwritten hole in the staged file, so a large file with little data keeps
     // its small size on disk. The logical bytes still take part in the digest
@@ -1329,6 +1329,12 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
                 : qint64(stagedSource.st_size);
         }
     }
+#if !(defined(SEEK_DATA) && defined(SEEK_HOLE))
+    // This platform does not report holes: read the file and leave every
+    // all-zero chunk as a hole in the staged file.
+    if (sparseSource)
+        sparseZeroSkip = true;
+#endif
     // Writes one hole to the staged file: skip the bytes there, hash the zeros
     // the hole stands for, and let the read-back read the same zeros back.
     const auto writeHole = [&](qint64 start, qint64 length) -> bool {
@@ -1482,7 +1488,7 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
             break;
         }
 
-#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+#if defined(Q_OS_UNIX)
         if (sparseZeroSkip) {
             bool allZero = true;
             const char *bytes = buffer.constData();
@@ -1563,7 +1569,7 @@ bool copyFileData(const QString &source, const QString &target, QString *error,
         ok = false;
     }
 
-#if defined(Q_OS_UNIX) && defined(SEEK_DATA) && defined(SEEK_HOLE)
+#if defined(Q_OS_UNIX)
     // A file that ends in a hole has to be given its logical size: seeking
     // past the last data byte does not extend the staged file on its own.
     if (ok && sparseHoleWritten && stagedFd >= 0) {

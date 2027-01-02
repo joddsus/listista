@@ -3625,13 +3625,14 @@ void TestFileOps::copyUnderRawNamedFolderKeepsXattrsAndHardLinks()
         && setUserAttributeAt(rawFolder, attrName, attrValue);
     if (attrs)
         QCOMPARE(userAttributeAt(first, attrName), attrValue);
-    // A read-only source file is the case that refuses an attribute write on
-    // the copy unless the copy adds the owner write bit for it.
-    QCOMPARE(::chmod(first.constData(), 0444), 0);
 #else
     Q_UNUSED(attrName)
     Q_UNUSED(attrValue)
 #endif
+    // A read-only source file is the case that refuses an attribute write on
+    // the copy unless the copy adds the owner write bit for it; it also checks
+    // that the copied mode matches on platforms without extended attributes.
+    QCOMPARE(::chmod(first.constData(), 0444), 0);
 
     const QString targetDir = tmp.path() + QStringLiteral("/dest");
     QVERIFY(QDir().mkpath(targetDir));

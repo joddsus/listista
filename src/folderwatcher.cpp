@@ -37,6 +37,7 @@
 // folder are watched as well.
 #if defined(Q_OS_FREEBSD) || defined(Q_OS_OPENBSD)
 #define LISTISTA_KQUEUE_FILE_WATCH 1
+#include <sys/resource.h>
 #endif
 
 #if defined(Q_OS_WIN)
@@ -587,6 +588,7 @@ public:
         m_walk = new QTimer(this);
         m_walk->setInterval(0);
         QObject::connect(m_walk, &QTimer::timeout, this, [this]() { walkSlice(); });
+        m_watchLimit = defaultWatchLimit();
     }
 
     ~QtTreeWatch() override { stop(); }
@@ -645,9 +647,37 @@ private:
     static constexpr int kMaxFiles = 512;
 #endif
 
+    // Folder and file watches share the process's descriptor table on kqueue.
+    // A default OpenBSD login has 512 descriptors, and a root walk can ask for
+    // far more than that; filling the table would also stop the app's own
+    // files and settings from opening. Keep at most half of the soft limit for
+    // watches, with a small floor so a low limit still watches the top folder.
+    static int defaultWatchLimit()
+    {
+        int limit = kMaxFolders;
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
+        limit += kMaxFiles;
+        struct rlimit limits = {};
+        if (::getrlimit(RLIMIT_NOFILE, &limits) == 0 && limits.rlim_cur != RLIM_INFINITY) {
+            const qint64 half = qint64(limits.rlim_cur) / 2;
+            limit = int(qMin<qint64>(limit, qMax<qint64>(8, half)));
+        }
+#endif
+        return limit;
+    }
+
+    int watchedPathCount() const
+    {
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
+        return int(m_paths.size() + m_files.size());
+#else
+        return int(m_paths.size());
+#endif
+    }
+
     bool watchFolder(const QString &path)
     {
-        if (path.isEmpty() || m_paths.size() >= kMaxFolders)
+        if (path.isEmpty() || watchedPathCount() >= m_watchLimit)
             return false;
         if (!m_paths.contains(path)) {
             if (!m_watcher->addPath(path))
@@ -675,7 +705,7 @@ private:
 
     void enqueueChildren(const QString &path)
     {
-        if (m_paths.size() + m_pending.size() >= kMaxFolders)
+        if (watchedPathCount() + m_pending.size() >= m_watchLimit)
             return;
         m_pending.append(childFolders(path));
     }
@@ -700,7 +730,7 @@ private:
             const QString path = m_pending.takeFirst();
             if (m_paths.contains(path))
                 continue;
-            if (m_paths.size() >= kMaxFolders) {
+            if (watchedPathCount() >= m_watchLimit) {
                 m_pending.clear();
                 break;
             }
@@ -723,10 +753,14 @@ private:
             const QString path = file.filePath();
             if (m_files.contains(path) || !file.isFile())
                 continue;
-            while (m_fileOrder.size() >= kMaxFiles)
+            while (m_fileOrder.size() >= kMaxFiles
+                   || watchedPathCount() >= m_watchLimit) {
+                if (m_fileOrder.isEmpty())
+                    return;
                 dropOldestFile();
+            }
             if (!m_watcher->addPath(path))
-                continue;
+                return;
             m_files.insert(path);
             m_fileOrder.append(path);
         }
@@ -819,6 +853,7 @@ private:
     QSet<QString> m_files;
     QList<QString> m_fileOrder; // oldest watch first, for the eviction order
 #endif
+    int m_watchLimit = kMaxFolders;
     QString m_folder;
     bool m_lost = false;
     bool m_lossPosted = false;

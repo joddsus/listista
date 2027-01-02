@@ -584,14 +584,18 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
     qint64 written = 0;
     const qint64 expected = qint64(info.st_size);
 
-#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+#if defined(Q_OS_UNIX)
     // The same sparse copy the ordinary path makes: a hole in the source is a
     // hole in the staged file, while its logical zeros still take part in both
     // digests. A source that is sparse on disk but lives on a filesystem that
     // cannot report holes (tmpfs answers EINVAL) leaves all-zero chunks as
-    // holes while it is read.
+    // holes while it is read. Platforms without SEEK_DATA leave all-zero
+    // chunks as holes while reading, which keeps sparse files sparse there.
     bool sparseSource = neededBytesForCopy(info) < expected;
     bool sparseZeroSkip = false;
+#if !(defined(SEEK_DATA) && defined(SEEK_HOLE))
+    sparseZeroSkip = sparseSource;
+#endif
     bool sparseHoleWritten = false;
     QByteArray zeros;
     const auto writeHole = [&](qint64 start, qint64 length) -> bool {
@@ -710,7 +714,7 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
         if (got == 0)
             break;
 
-#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+#if defined(Q_OS_UNIX)
         if (sparseZeroSkip) {
             bool allZero = true;
             for (ssize_t i = 0; i < got; ++i) {
@@ -755,7 +759,7 @@ inline bool copyFileBytes(const QByteArray &source, const QByteArray &destinatio
         ok = false;
     }
 
-#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+#if defined(Q_OS_UNIX)
     // A file that ends in a hole has to be given its logical size: seeking and
     // writing past a hole does not change the staged file's size by itself.
     if (ok && sparseHoleWritten && ::ftruncate(output, off_t(written)) != 0) {

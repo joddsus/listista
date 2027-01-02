@@ -1,6 +1,5 @@
 #include "vfs_local.h"
 #include "atomicfile.h"
-#include "fileops.h"
 #include "noreplace.h"
 #include "rawname.h"
 #include "rawwalk.h"
@@ -32,6 +31,23 @@ qint64 modifiedMs(const struct ::stat &st)
     const qint64 nsec = qint64(st.st_mtim.tv_nsec);
 #endif
     return qint64(st.st_mtime) * 1000 + nsec / 1000000;
+}
+#endif
+
+#if defined(Q_OS_WIN)
+// The same Recycle Bin folder rule as FileOps::trashBaseForFolder, kept local so
+// tests that link vfs_local.cpp without fileops.cpp do not need its whole link
+// closure. Recycle Bin payloads are hidden system files; the $I records beside
+// them are metadata and not rows of their own.
+bool isRecycleBinFolder(const QString &folder)
+{
+    if (folder.isEmpty())
+        return false;
+    const QFileInfo info(QDir::cleanPath(folder));
+    return QFileInfo(info.absolutePath())
+               .fileName()
+               .compare(QStringLiteral("$Recycle.Bin"), Qt::CaseInsensitive)
+        == 0;
 }
 #endif
 
@@ -340,7 +356,7 @@ bool LocalBackend::listWithProvisional(const VfsUri &uri, bool includeHidden,
     // Recycle Bin payloads are hidden and system files. Show them in the Trash
     // view even when hidden files are off, and leave out the $I metadata files
     // so the listing shows one row per deleted item.
-    const bool inRecycleBin = FileOps::trashBaseForFolder(uri.path, nullptr);
+    const bool inRecycleBin = isRecycleBinFolder(uri.path);
     if (inRecycleBin)
         filters |= QDir::Hidden;
 #endif

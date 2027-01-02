@@ -1766,11 +1766,13 @@ void TestPreviewWindow::emptyingTheNativeTrashThroughTheCommand()
     QFile back(stored);
     QVERIFY(back.open(QIODevice::ReadOnly));
     QCOMPARE(back.readAll(), QByteArrayLiteral("native trash"));
+    // Windows cannot delete a file that is still open.
+    back.close();
     QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 10000);
 
     // Remove only this test's entry. Any entry the runner already had in its
     // trash was restored by Undo and must stay there.
-    QVERIFY(QFile::remove(stored));
+    QVERIFY2(QFile::remove(stored), qPrintable(stored));
     window.close();
 #endif
 }

@@ -1742,20 +1742,35 @@ void TestPreviewWindow::emptyingTheNativeTrashThroughTheCommand()
 
     answerNextQuestion();
     runCommand(QStringLiteral("file.emptyTrash"));
-    QTRY_VERIFY_WITH_TIMEOUT(!RecoveryBin::list().isEmpty()
-                                 && RecoveryBin::list().first().restorable,
+    QTRY_VERIFY_WITH_TIMEOUT(!RecoveryBin::list().isEmpty(), 15000);
+    // The undo entry goes in when the task finishes; waiting only for the bin
+    // record can race ahead of that on a slower runner.
+    QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains(QStringLiteral("Done")),
                              15000);
-    QCOMPARE(RecoveryBin::list().size(), 1);
+    // A runner's trash can already hold its own entries, so find this test's
+    // item in the bin instead of expecting the bin to hold only one item.
+    bool storedInBin = false;
+    const QString cleanStored = QDir::cleanPath(stored);
+    for (const RecoveryBin::StoredEntry &entry : RecoveryBin::list()) {
+        if (QDir::cleanPath(entry.item.originalPath) == cleanStored) {
+            QVERIFY2(entry.restorable, qPrintable(entry.problem));
+            storedInBin = true;
+            break;
+        }
+    }
+    QVERIFY2(storedInBin, qPrintable(stored));
     QVERIFY2(!QFileInfo::exists(stored), qPrintable(stored));
 
     runCommand(QStringLiteral("edit.undo"));
     QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(stored), 10000);
+    QFile back(stored);
+    QVERIFY(back.open(QIODevice::ReadOnly));
+    QCOMPARE(back.readAll(), QByteArrayLiteral("native trash"));
     QTRY_VERIFY_WITH_TIMEOUT(RecoveryBin::list().isEmpty(), 10000);
 
-    // Leave the runner's trash as clean as the test found it.
-    QString cleanError;
-    QVERIFY2(FileOps::emptyTrash(&cleanError), qPrintable(cleanError));
-    QVERIFY(!QFileInfo::exists(stored));
+    // Remove only this test's entry. Any entry the runner already had in its
+    // trash was restored by Undo and must stay there.
+    QVERIFY(QFile::remove(stored));
     window.close();
 #endif
 }

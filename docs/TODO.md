@@ -18,6 +18,32 @@ Last updated: 2027-01-02.
   FreeBSD also added the "Extended attributes are not copied" note. The check
   is now a compile-time `if constexpr`, so only a Unix platform without the
   user-attribute API adds the note (OpenBSD and NetBSD).
+- Sparse-copy fix: OpenBSD has no `SEEK_DATA`/`SEEK_HOLE`, so the sparse copy
+  loops in `FileOps::copyFileData` (`src/fileops.cpp`) and `RawName`'s byte
+  copy (`src/rawname.h`) failed or copied holes as data. On Unix without those
+  calls, the loops now read the file and leave every all-zero chunk as a hole;
+  the `SEEK_*` path stays where the platform has it. The existing cases
+  `TestFileOps::copySparseFileStaysSparse`,
+  `TestCoreRegressions::sparseCopyKeepsHolesAtStartMiddleAndEnd`,
+  `rawCopyEntryKeepsSparseFileSparse` and
+  `localVfsCopiesKeepSparseFilesSparse` now pass on OpenBSD.
+- Watcher-limit fix: kqueue folder and file watches share the process's
+  descriptors, and a default OpenBSD login has a soft limit of 512. A recursive
+  watch of `/` could ask for more than that and exhaust the table, which broke
+  later file opens and settings writes. `QtTreeWatch` in
+  `src/folderwatcher.cpp` now caps the combined folder and file watches at
+  `min(kMaxFolders + kMaxFiles, max(8, RLIMIT_NOFILE / 2))` and stops adding
+  file watches when one fails, so the app keeps at least half its descriptors.
+  The OpenBSD job keeps the default descriptor limit, so the test run checks
+  this real login condition; `TestFolderWatcher` (16 cases), `GoLocations` and
+  the burst tests pass there.
+- Test fix: the read-only source mode check in
+  `TestFileOps::copyUnderRawNamedFolderKeepsXattrsAndHardLinks` now runs on
+  every platform, so OpenBSD, which has no user-attribute API, still checks
+  mode preservation on a raw-named copy.
+- Verification: CI run `53273615096` on `1c1a9640` passed on Linux, Windows,
+  macOS, FreeBSD and OpenBSD with all 79 test programs; `bench_listing` and
+  the `listista-openbsd` package ran on OpenBSD.
 - Docs: README, PORTING, ROADMAP, STABILIZATION, COMPETITION, BENCHMARKS and
   this log mark OpenBSD as built and tested in CI; NetBSD stays untested.
 

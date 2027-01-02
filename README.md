@@ -24,8 +24,8 @@ tests behind them are listed in `docs/SAFETY_FIXES.md`.
 Listista has nothing to do with Listi's development. We are a pure fan
 adaptation.
 
-Listista for Linux, Listista for FreeBSD, Listista for Windows and Listista for
-macOS are editions of the same product. The program name is always Listista;
+Listista for Linux, Listista for FreeBSD, Listista for OpenBSD, Listista for
+Windows and Listista for macOS are editions of the same product. The program name is always Listista;
 the platform is a qualifier, not a different application.
 
 See [docs/PORTING.md](docs/PORTING.md) for the pinned Listi reference, the
@@ -67,9 +67,10 @@ also compiles for the macOS (arm64-apple-macos) and Windows
 (x86_64-windows-gnu, MinGW-w64) targets on a Linux machine, so the
 platform-specific code paths are exercised by a real compiler; see
 `tools/check-cross-compile.sh`. The Windows edition was also cross-built and
-started under Wine on that machine. The macOS, Windows and FreeBSD jobs in
-`.github/workflows/build.yml` now run a full configure, build, CTest and
-package on those systems; FreeBSD runs inside a FreeBSD 14.5 virtual machine.
+started under Wine on that machine. The macOS, Windows, FreeBSD and OpenBSD
+jobs in `.github/workflows/build.yml` now run a full configure, build, CTest
+and package on those systems; FreeBSD runs inside a FreeBSD 14.5 virtual
+machine and OpenBSD runs inside an OpenBSD 8.0 virtual machine.
 
 Every platform package installs the program together with the icon and the
 launcher that desktop reads, so no payload path points at a missing file.
@@ -78,7 +79,8 @@ launcher that desktop reads, so no payload path points at a missing file.
 | --- | --- | --- |
 | Linux | `.deb` and `.tar.gz`: `bin/listista`, `applications/listista.desktop`, every hicolor PNG (16–256) and the scalable SVG plus `pixmaps` the entry names | Implemented; built, packaged and checked off-screen on Ubuntu 24.04 amd64 with Qt 6.4 |
 | FreeBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on FreeBSD 14.5 with Qt 6: configure, build, all 79 test programs and the package, which is kept as the `listista-freebsd` workflow artifact |
-| OpenBSD, NetBSD | `.tar.gz`: the same Unix install tree as Linux | Portable Qt source; no build has been run on either |
+| OpenBSD | `.tar.gz`: the same Unix install tree as Linux (`bin/listista`, the desktop entry and the icons it names) | Verified in CI on OpenBSD 8.0 with Qt 6: configure, build, all 79 test programs and the package, which is kept as the `listista-openbsd` workflow artifact |
+| NetBSD | `.tar.gz`: the same Unix install tree as Linux | Portable Qt source; no build has been run |
 | macOS | `.tar.gz` containing `Listista.app`: `Contents/Info.plist`, `Contents/Resources/Listista.icns`, LICENSE and README | Verified in CI on macOS with Qt 6.9.0: configure, build, all 79 test programs and the package |
 | Windows | `.zip`: `bin/listista.exe` (with its icon resource), `listista.ico`, LICENSE and README at the top level | Cross-built with MinGW-w64 for x86_64-windows-gnu and started under Wine; verified in CI on a real Windows runner (MSYS2/MinGW-w64): configure, build, all 79 test programs and the package |
 | Haiku | none | Not a Listista target; Listi is the native Haiku application |
@@ -105,8 +107,8 @@ builds the real window and drives its keyboard, generated menus, settings
 round-trip and drop path off-screen, but no dialog, menu popup or drag is
 actually shown.
 
-On 1 January 2027 the CI workflow built the tree from source and ran all 79
-test programs on Linux, macOS, Windows and FreeBSD. The
+On 2 January 2027 the CI workflow built the tree from source and ran all 79
+test programs on Linux, macOS, Windows, FreeBSD and OpenBSD. The
 binary starts off-screen, creates `~/.config/Listista/Listista.conf` on a first
 launch and renders a window (`--screenshot`). Every test that needs a window
 runs on the offscreen platform, so the suite never aborts on a headless
@@ -134,6 +136,10 @@ Fedora:
 FreeBSD:
 
     sudo pkg install cmake ninja qt6-base libarchive curl
+
+OpenBSD:
+
+    doas pkg_add cmake ninja qt6-qtbase libarchive curl
 
 macOS (Homebrew):
 
@@ -188,11 +194,12 @@ other names.
 
 Every push and pull request in `.github/workflows/build.yml` keeps the package
 of each platform as a workflow artifact: `listista-linux`, `listista-macos`,
-`listista-windows` and `listista-freebsd`. To get a package without building
-it yourself, open the run in the repository's **Actions** tab and download
-the artifact from the **Artifacts** section at the bottom of the run page. The
-FreeBSD artifact is the `.tar.gz` made inside the FreeBSD 14.5 virtual
-machine. Artifacts have a retention limit, so a package older than the limit
+`listista-windows`, `listista-freebsd` and `listista-openbsd`. To get a
+package without building it yourself, open the run in the repository's
+**Actions** tab and download the artifact from the **Artifacts** section at
+the bottom of the run page. The FreeBSD and OpenBSD artifacts are the
+`.tar.gz` packages made inside the FreeBSD 14.5 and OpenBSD 8.0 virtual
+machines. Artifacts have a retention limit, so a package older than the limit
 must be rebuilt.
 
 The artwork lives in `icons/`: the SVG and the 16–256 PNGs are installed
@@ -276,10 +283,11 @@ leave again.
   when files appear, change or disappear.
 - Copy, move, new folder, rename, trash and permanent delete, with a progress
   dialog and cancel for big operations. Delete uses the native Recycle Bin on
-  Windows and Trash on macOS; Linux and FreeBSD use the freedesktop trash,
-  with a per-volume trash folder for items on another volume. Empty trash
-  visits every trash that exists for the user: the home trash and per-volume
-  trashes on Linux and FreeBSD, every drive's `$Recycle.Bin/<sid>` on Windows,
+  Windows and Trash on macOS; Linux, FreeBSD and OpenBSD use the freedesktop
+  trash, with a per-volume trash folder for items on another volume. Empty
+  trash visits every trash that exists for the user: the home trash and
+  per-volume trashes on Linux, FreeBSD and OpenBSD, every drive's
+  `$Recycle.Bin/<sid>` on Windows,
   and `~/.Trash` plus every mounted volume's `.Trashes/<uid>` on macOS. Each
   entry moves through the recovery bin so Undo still works, and its trash
   record is removed with it. Restore puts an entry back with its exact bytes
@@ -429,9 +437,11 @@ leave again.
 - Recursive folder sizes stop after 1000 folders or 200000 entries per
   listing; rows past the limit show no recursive size. A sparse file is
   counted by its apparent size, not by the blocks it uses on disk.
-- Extended attributes are only copied on Linux, where the portable `user.*`
-  namespace exists. macOS keeps its attributes in the system namespace and
-  Windows has none, so a copy there preserves modes and timestamps only.
+- Extended attributes are copied on Linux and FreeBSD, where the portable
+  `user.*` namespace exists. OpenBSD has no user-attribute API the copy can
+  use, so a copy there reports once per job that extended attributes were not
+  copied. macOS keeps its attributes in the system namespace and Windows has
+  none, so a copy there preserves modes and timestamps only.
 - ARJ, CAB, LHA and RAR5 archives can be browsed and extracted, but not
   created: libarchive has readers for them but no writers, and Listista only
   writes archives through libarchive.

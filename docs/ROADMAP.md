@@ -1,6 +1,6 @@
 # Listista Roadmap
 
-Last updated: 2027-01-01.
+Last updated: 2027-01-02.
 
 Listista is an alpha adaptation of an alpha application. This roadmap is
 deliberately honest: it records what has actually been built and verified,
@@ -21,7 +21,7 @@ See also:
 ## Snapshot
 
 - Off-screen test suite: 79 test programs, all passing on Ubuntu 24.04
-  amd64, macOS, Windows and FreeBSD in the CI workflow.
+  amd64, macOS, Windows, FreeBSD and OpenBSD in the CI workflow.
 - Linux `.deb` and `.tar.gz`: built, packaged, installed into a temporary
   prefix, and run under Xvfb; the installed window opens and is viewable.
 - Windows x86_64: cross-built with MinGW-w64, started under Wine; verified in
@@ -52,8 +52,9 @@ See also:
 - **vcpkg/MSVC Windows build.** The CI Windows job uses MSYS2/MinGW-w64 and
   passes; the vcpkg/MSVC path is written in the README but has never been
   built.
-- **OpenBSD and NetBSD.** The Unix install rules are portable and the source
-  compiles for the macOS target, but no build has run on either.
+- **NetBSD.** The Unix install rules are portable, but no build has run there
+  yet. OpenBSD is verified in CI on OpenBSD 8.0 (configure, build, all tests,
+  benchmark and package).
 - **Interactive GUI.** There is no display in the verification environment,
   so no person has clicked through the window. Menus, tooltips and layout
   are checked by the `WindowUi` suite, by reading code and by off-screen
@@ -75,9 +76,11 @@ See also:
   upload) exists and mirrors the FTP/SFTP path, but `libsmbclient` is
   optional and no SMB server or credentials exist in the build environment,
   so it has never been run.
-- **macOS and Windows extended attributes.** xattrs are preserved on Linux
-  (`user.*` namespace). macOS keeps attributes in the system namespace and
-  Windows has none, so copies there preserve modes and timestamps only.
+- **OpenBSD, NetBSD, macOS and Windows extended attributes.** xattrs are
+  preserved on Linux and FreeBSD (`user.*` namespace). OpenBSD has no
+  user-attribute API the copy can use and reports that once per job. macOS
+  keeps attributes in the system namespace and Windows has none, so copies
+  there preserve modes and timestamps only.
 - **Per-panel shell is a command field, not a terminal.** Full-screen
   terminal programs are not supported because there is no pseudo-terminal.
 - **Preferences dialog edits one key per command.** A command with two
@@ -96,6 +99,15 @@ See also:
   `.Trashes/<uid>` bins are covered by Empty trash and Restore.
 
 ## Closed since the last roadmap update
+
+- **OpenBSD build verified (2 January 2027).** The CI workflow now boots an
+  OpenBSD 8.0 virtual machine, installs Qt 6, libarchive, libcurl and Python
+  from packages, configures, builds, runs all 79 test programs, records the
+  listing benchmark and produces the `listista-openbsd` `.tar.gz` artifact.
+  OpenBSD uses the freedesktop trash on every volume and watches files through
+  Qt's kqueue backend, including file vnode watches for writes in place. The
+  xattr support note is now selected at compile time, so Linux and FreeBSD no
+  longer add it while OpenBSD does.
 
 - **Native Windows and macOS trash (1 January 2027).** Windows Empty trash,
   Places Trash, listing and Restore now use the real `$Recycle.Bin/<sid>` on

@@ -1,6 +1,25 @@
 # Listista TODO
 
-Last updated: 2027-01-01.
+Last updated: 2027-01-02.
+
+## OpenBSD build and kqueue watch (2 January 2027)
+
+- Build: `.github/workflows/build.yml` now has an `openbsd` job. It boots an
+  OpenBSD 8.0 virtual machine, installs `cmake`, `ninja`, `qt6-qtbase`,
+  `libarchive`, `curl` and `python%3` with `pkg_add`, configures, builds, runs
+  all 79 CTest programs, records `bench_listing`, makes the `.tar.gz` package
+  and uploads it as `listista-openbsd`.
+- OpenBSD behaviour: `QtTreeWatch` now watches files in each watched folder on
+  OpenBSD as it already did on FreeBSD, because kqueue reports an in-place
+  write on the file vnode, not on the folder. OpenBSD uses the freedesktop
+  home and per-volume trash like FreeBSD.
+- Bug fix: `noteMissingXattrSupport()` tested the C++ constant
+  `kXattrsSupported` in a preprocessor `#if`, where it read as 0, so Linux and
+  FreeBSD also added the "Extended attributes are not copied" note. The check
+  is now a compile-time `if constexpr`, so only a Unix platform without the
+  user-attribute API adds the note (OpenBSD and NetBSD).
+- Docs: README, PORTING, ROADMAP, STABILIZATION, COMPETITION, BENCHMARKS and
+  this log mark OpenBSD as built and tested in CI; NetBSD stays untested.
 
 ## Native Windows and macOS trash (1 January 2027)
 

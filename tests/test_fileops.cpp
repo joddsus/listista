@@ -784,7 +784,7 @@ void TestFileOps::emptyTrashEmptiesVolumeTrashBases()
     QVERIFY2(!QFileInfo::exists(volumeStored), qPrintable(volumeStored));
     QVERIFY2(!QFileInfo::exists(volumeInfo), qPrintable(volumeInfo));
 #else
-    QSKIP("per-volume freedesktop trash exists only on Linux and FreeBSD");
+    QSKIP("per-volume freedesktop trash exists only on Linux, FreeBSD and OpenBSD");
 #endif
 }
 
@@ -3446,7 +3446,7 @@ void TestFileOps::trashKeepsItsCopyWhenTheSourceIsOnlyPartlyRemoved()
     ::chmod(QFile::encodeName(stored + QStringLiteral("/locked")).constData(), 0755);
     QVERIFY(QDir(stored).removeRecursively());
 #else
-    QSKIP("This case is specific to the freedesktop trash on Linux and FreeBSD.");
+    QSKIP("This case is specific to the freedesktop trash on Linux, FreeBSD and OpenBSD.");
 #endif
 }
 
@@ -3776,7 +3776,7 @@ void TestFileOps::trashUsesVolumeTrashOnAnotherFilesystem()
     QVERIFY(!QFileInfo::exists(stored));
     QVERIFY(!QFileInfo::exists(info));
 #else
-    QSKIP("per-volume freedesktop trash exists only on Linux and FreeBSD");
+    QSKIP("per-volume freedesktop trash exists only on Linux, FreeBSD and OpenBSD");
 #endif
 }
 
@@ -3820,7 +3820,7 @@ void TestFileOps::trashOnAnotherVolumeRestoresWithoutOverwriting()
     QVERIFY2(restored.open(QIODevice::ReadOnly), qPrintable(restoredPath));
     QCOMPARE(restored.readAll(), QByteArray("from the volume trash"));
 #else
-    QSKIP("per-volume freedesktop trash exists only on Linux and FreeBSD");
+    QSKIP("per-volume freedesktop trash exists only on Linux, FreeBSD and OpenBSD");
 #endif
 }
 

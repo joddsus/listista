@@ -11,8 +11,8 @@ development.
 The project began as **listilin**, a port of Listi to Linux; when it became a
 multi-platform Qt adaptation it took the name **Listista**.
 
-Listista for Linux, Listista for FreeBSD, Listista for Windows and Listista for
-macOS are editions of the same product. Every edition is a proud member of the
+Listista for Linux, Listista for FreeBSD, Listista for OpenBSD, Listista for
+Windows and Listista for macOS are editions of the same product. Every edition is a proud member of the
 Listi fan club.
 
 ## Pinned reference
@@ -110,19 +110,26 @@ working branch/tag, not the default branch.
    root, so two settings-safety cases ask to be skipped there: root writes a
    mode-000 file anyway, and the Linux job covers those refusals as an ordinary
    user.
-3. OpenBSD and NetBSD, Qt 6: portable source, no build run. Neither has the
-   attribute API the copy uses, so a copy there reports once per job that
-   extended attributes are not copied instead of losing them silently.
-4. macOS, Qt 6: portable source. The CMake project builds a `Listista.app`
-   bundle with `Info.plist`, `Listista.icns`, LICENSE and README; no macOS
-   build or CTest run has been verified, and a Darwin configure on a Linux
-   machine fails because there is no macOS compiler or SDK.
-5. Windows, Qt 6 (MinGW-w64): cross-built for x86_64-windows-gnu and started
+3. OpenBSD, Qt 6: verified. `.github/workflows/build.yml` runs an OpenBSD 8.0
+   virtual machine, installs Qt 6, libarchive, libcurl and Python from
+   packages, configures, builds, runs every CTest program and produces the
+   `.tar.gz`. OpenBSD uses the freedesktop trash, including per-volume
+   trashes, and Qt's kqueue watcher with file vnode watches for in-place
+   writes. It has no user-attribute API the copy uses, so a copy there reports
+   once per job that extended attributes are not copied instead of losing them
+   silently.
+4. NetBSD, Qt 6: portable source, no build run. It has no user-attribute API
+   the copy uses, so a copy there reports once per job that extended
+   attributes are not copied instead of losing them silently.
+5. macOS, Qt 6: verified in CI on macOS with Qt 6.9.0. The CMake project
+   builds a `Listista.app` bundle with `Info.plist`, `Listista.icns`, LICENSE
+   and README; configure, build, all tests and the package pass there.
+6. Windows, Qt 6 (MinGW-w64): cross-built for x86_64-windows-gnu and started
    under Wine, where it keeps running and creates a top-level `Listista`
    window. The `.zip` carries `bin/listista.exe` (with its icon resource),
-   `listista.ico`, LICENSE and README. The CTest suite has not been run on
-   Windows.
-6. Haiku: not a Listista target. Listi is the native Haiku application.
+   `listista.ico`, LICENSE and README. The Windows CI job runs configure,
+   build, all tests and the package on MSYS2/MinGW-w64.
+7. Haiku: not a Listista target. Listi is the native Haiku application.
 
 The shared product name does not imply that every platform edition is equally
 mature. State what has actually been built and checked.

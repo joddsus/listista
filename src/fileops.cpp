@@ -107,10 +107,12 @@ constexpr bool kXattrsSupported = false;
 // attributes are set with the permissions a copy already carries over.
 void noteMissingXattrSupport(FileOps::Result &result)
 {
-#if defined(Q_OS_UNIX) && !kXattrsSupported
-    const QString note = QObject::tr("Extended attributes are not copied on this system.");
-    if (!result.notes.contains(note))
-        result.notes.append(note);
+#if defined(Q_OS_UNIX)
+    if constexpr (!kXattrsSupported) {
+        const QString note = QObject::tr("Extended attributes are not copied on this system.");
+        if (!result.notes.contains(note))
+            result.notes.append(note);
+    }
 #else
     Q_UNUSED(result)
 #endif

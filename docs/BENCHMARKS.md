@@ -915,7 +915,7 @@ fail the 2,000 ms bounds.
 
 Measured: the headless offscreen timings above on this Linux machine. Not
 verified by hand: a real display, mouse or keyboard interaction, macOS,
-Windows or FreeBSD timings (CI runs the same test and its bounds, with no
+Windows, FreeBSD or OpenBSD timings (CI runs the same test and its bounds, with no
 recorded per-step numbers here), and a live remote server. The CI jobs check
 that the test passes on all four platforms; they do not prove the same
 millisecond figures on those platforms.

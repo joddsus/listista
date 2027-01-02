@@ -4775,8 +4775,8 @@ void MainWindow::registerCommands()
 
     registry.add({QStringLiteral("file.emptyTrash"), tr("Empty trash"), tr("Files"),
                   [this](CommandContext &) {
-                      // Linux and FreeBSD keep one trash per volume beside the
-                      // home trash, so Empty trash visits every trash folder
+                      // Linux, FreeBSD and OpenBSD keep one trash per volume
+                      // beside the home trash, so Empty trash visits every trash folder
                       // that exists for this user. The native macOS Trash has
                       // no .trashinfo records; each entry still moves to the
                       // recovery bin, where Undo puts it back into the Trash.

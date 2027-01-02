@@ -301,8 +301,8 @@ struct TrashResult
 };
 
 // One entry inside a trash folder: `base` is the trash directory (the home
-// trash or a per-volume trash on Linux and FreeBSD, the Trash folder on macOS,
-// the Recycle Bin folder on Windows) and `name` is its name inside it.
+// trash or a per-volume trash on Linux, FreeBSD and OpenBSD, the Trash folder
+// on macOS, the Recycle Bin folder on Windows) and `name` is its name inside it.
 struct TrashRef
 {
     QString base;
@@ -324,13 +324,13 @@ enum class TrashFormat
 TrashFormat currentTrashFormat();
 
 // The folder the window opens for Trash and the one Delete sends an item on the
-// home volume to. On Linux and FreeBSD this is the freedesktop home trash; on
-// macOS it is ~/.Trash; on Windows it is the current user's Recycle Bin folder
-// on the system drive.
+// home volume to. On Linux, FreeBSD and OpenBSD this is the freedesktop home
+// trash; on macOS it is ~/.Trash; on Windows it is the current user's Recycle
+// Bin folder on the system drive.
 QString trashFolderPath();
 // Every trash directory the Empty trash command, Restore and listing cover. On
-// Linux and FreeBSD this is the home trash plus each per-volume trash that
-// exists now; on macOS it is ~/.Trash plus every mounted volume's
+// Linux, FreeBSD and OpenBSD this is the home trash plus each per-volume trash
+// that exists now; on macOS it is ~/.Trash plus every mounted volume's
 // .Trashes/<uid>; on Windows it is every drive's $Recycle.Bin/<sid> that
 // exists.
 QStringList trashBases();
@@ -356,18 +356,19 @@ bool removeTrashEntryRecordFor(TrashFormat format, const QString &base,
 // Empties every given base in one layout, payload and record, for Empty trash
 // and for tests that drive a fake layout on another platform.
 bool emptyTrashBasesFor(TrashFormat format, const QStringList &bases, QString *error);
-// Chooses the trash a local path belongs in. On Linux and FreeBSD `topDir` is
-// set for a per-volume trash (the volume root its record is relative to); it
-// is empty for the home trash. The base is ready to use when this returns on a
+// Chooses the trash a local path belongs in. On Linux, FreeBSD and OpenBSD
+// `topDir` is set for a per-volume trash (the volume root its record is
+// relative to); it is empty for the home trash. The base is ready to use when this returns on a
 // per-volume trash; the home trash is created when an item is actually moved.
 QString trashBaseForPath(const QString &path, QString *topDir = nullptr);
 // True when `folder` is a trash folder shown as a listing (`<base>/files` on
-// Linux/FreeBSD, the Trash folder on macOS, the Recycle Bin folder on Windows),
+// Linux/FreeBSD/OpenBSD, the Trash folder on macOS, the Recycle Bin folder on
+// Windows),
 // and sets `base` to the trash directory that holds its entries.
 bool trashBaseForFolder(const QString &folder, QString *base);
 // Sends each path to the platform trash: the native Recycle Bin on Windows,
 // the native Trash on macOS, and the freedesktop home or per-volume trash on
-// Linux and FreeBSD. Every step reports through `progress`: the current name,
+// Linux, FreeBSD and OpenBSD. Every step reports through `progress`: the current name,
 // one item per path that is finished, the bytes copied when the trash is on
 // another filesystem, and cancellation, which stops before the next path and
 // never leaves a copy in the trash without a record. The caller must ask the
@@ -382,7 +383,7 @@ bool removePermanently(const QStringList &paths, QString *error,
 // the recorded name come back by their exact bytes, and an existing entry at
 // the original place is never replaced: the restored item gets the next free
 // "name (2)" spelling. A ref with an empty base means the home trash on Linux
-// and FreeBSD, or a search of the native trash on macOS and Windows.
+// FreeBSD and OpenBSD, or a search of the native trash on macOS and Windows.
 bool restoreTrash(const QVector<TrashRef> &entries, QString *error);
 // Restores items that live in the freedesktop home trash back to their original
 // location. `trashNames` are file names inside ~/.local/share/Trash/files. On

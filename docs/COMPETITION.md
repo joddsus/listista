@@ -151,7 +151,7 @@ day fixed invalid glob validation, inconsistent sorting of unknown sizes and
 dates, missing folder and remote metadata, a server-password leak in the
 Folder column, tooltip and Copy path, duplicate-Shelf messages and the
 per-search task leak; each fix has an automated test. The same day's trash
-pass fixed Empty trash ignoring per-volume trashes on Linux and FreeBSD (the
+pass fixed Empty trash ignoring per-volume trashes on Linux, FreeBSD and OpenBSD (the
 home trash and every per-volume trash now go through the recovery bin, and a
 raw name's relative volume record is resolved before Undo), and added the
 WebDAV/WebDAVS backend above with a local test server; covered by
@@ -291,7 +291,7 @@ N-row folder cost K lookups instead of K×N.
 ### The checked-in listing benchmark (10 December 2026)
 
 `tests/bench_listing.cpp` is part of the tree now, built by `tests/CMakeLists.txt`
-and run by every CI job (Linux, macOS, Windows, FreeBSD) after the suite, so each
+and run by every CI job (Linux, macOS, Windows, FreeBSD, OpenBSD) after the suite, so each
 platform records its own numbers in its job log. It builds its tree with the
 same fixtures the listing suite uses (`tests/listingfixtures.h`, moved out of
 `test_listingedge.cpp`), so the shapes are identical:

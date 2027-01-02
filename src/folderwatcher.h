@@ -52,8 +52,8 @@ private:
     bool m_paused = false;
     // The watcher of the whole tree below the folder: the handle form on
     // Windows for every folder, inotify on Linux, a watched folder (and on
-    // FreeBSD a watched file) per entry on macOS and FreeBSD. Null when Qt's
-    // own watcher is in use.
+    // FreeBSD and OpenBSD a watched file) per entry on macOS, FreeBSD and
+    // OpenBSD. Null when Qt's own watcher is in use.
     class QObject *m_platformWatch = nullptr;
     bool m_watchLost = false;
 };

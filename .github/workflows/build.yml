@@ -148,6 +148,55 @@ jobs:
           if-no-files-found: error
           path: build/*.tar.gz
 
+  openbsd:
+    name: OpenBSD (openbsd-vm)
+    runs-on: ubuntu-latest
+    # Same shape as the FreeBSD job: boot a real OpenBSD VM, install Qt 6 and
+    # the two libraries from packages, configure, build, run the full suite,
+    # record the listing benchmark and make the .tar.gz package. The VM runs as
+    # root, so the cases that need an unwritable file or folder skip as they do
+    # on FreeBSD; the Linux job covers those refusals as an ordinary user.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure, build, test and package in OpenBSD
+        uses: vmactions/openbsd-vm@v1
+        with:
+          release: '8.0'
+          usesh: true
+          prepare: |
+            set -e
+            pkg_add -I cmake ninja qt6-qtbase libarchive curl 'python%3'
+          run: |
+            set -e
+            export PATH=/usr/local/bin:$PATH
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DLISTISTA_BUILD_TESTS=ON
+            cmake --build build --parallel
+            env QT_QPA_PLATFORM=offscreen ctest --test-dir build \
+              --output-on-failure --timeout 120
+            # A skipped case must not pass for a check, so list the suites
+            # whose verdict matters for BSD case by case, as the FreeBSD job
+            # does. FileOps covers the freedesktop trash; FolderWatcher covers
+            # the kqueue file watches.
+            for suite in FileOps SettingsSafety FolderWatcher; do
+              env QT_QPA_PLATFORM=offscreen ctest --test-dir build -R "^$suite$" -V
+            done
+            # The measured listing times for this platform, in the log.
+            env QT_QPA_PLATFORM=offscreen ./build/tests/bench_listing
+            cmake --build build --target package
+            ls -l build/*.tar.gz
+      # The VM workspace is copied back to the runner after the step above, so
+      # the package made in the VM is here for the same upload step the other
+      # jobs use. if-no-files-found: error keeps a run that lost the tarball
+      # from passing as a good one.
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: listista-openbsd
+          if-no-files-found: error
+          path: build/*.tar.gz
+
   windows:
     name: Windows (windows-latest, MSYS2/MinGW-w64)
     runs-on: windows-latest

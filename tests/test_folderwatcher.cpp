@@ -425,7 +425,7 @@ void TestFolderWatcher::reportsAChangeInADeepSubfolder()
 
     // The same file written in place, not created: Windows asks for the last
     // write, Linux for IN_MODIFY, macOS for the event FSEvents raises, and
-    // FreeBSD for NOTE_WRITE on the file's own vnode.
+    // FreeBSD and OpenBSD for NOTE_WRITE on the file's own vnode.
     const QString inside = QDir(nested).filePath(QStringLiteral("inside.txt"));
     settle(changed);
     changed.clear();

@@ -56,6 +56,15 @@ No other code defects were found by inspection or by the sanitizer run.
 - The suite now has 78 test programs; CI run `52824399198` on `6f580a59`
   passed on Linux, macOS, Windows and FreeBSD. Native macOS and Windows runs
   are no longer unverified.
+
+## Update (2 January 2027)
+
+- The suite has 79 test programs. The CI workflow also builds, tests and
+  packages on OpenBSD 8.0 in a VM, next to Linux, macOS, Windows and FreeBSD.
+- OpenBSD uses the freedesktop trash on every volume and Qt's kqueue watcher
+  with file vnode watches for writes in place. The copy's extended-attribute
+  support note is selected at compile time, so supported platforms do not add
+  it.
 - Added `tests/test_foldersizes.cpp` and `tests/test_diskusage.cpp` cases for
   recursive folder sizes in the Size column, the Preferences setting, the
   work limit (1000 folders and 200000 entries per listing) and entry-budget

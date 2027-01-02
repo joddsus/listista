@@ -32,6 +32,13 @@
 #include <cerrno>
 #endif
 
+// FreeBSD and OpenBSD use Qt's kqueue backend. It reports a write on the file's
+// own vnode, not on the folder that holds it, so the files in each watched
+// folder are watched as well.
+#if defined(Q_OS_FREEBSD) || defined(Q_OS_OPENBSD)
+#define LISTISTA_KQUEUE_FILE_WATCH 1
+#endif
+
 #if defined(Q_OS_WIN)
 namespace {
 
@@ -542,8 +549,8 @@ private:
 
 #endif
 
-// Portable Qt, so it is compiled on every platform: on macOS and FreeBSD it is
-// the watcher, and on Linux and Windows this keeps it building.
+// Portable Qt, so it is compiled on every platform: on macOS, FreeBSD and
+// OpenBSD it is the watcher, and on Linux and Windows this keeps it building.
 namespace {
 
 // The same tree, built on Qt's watcher: one watched folder per folder in the
@@ -554,9 +561,9 @@ namespace {
 // The cost: one watched folder per folder in the tree (an open descriptor on
 // kqueue, a stream on FSEvents), a directory listing only for the folder that
 // reported a change, and one stat a second so a deleted or renamed folder is
-// noticed even when no event comes. FreeBSD additionally watches the files in
-// those folders, because kqueue reports a write on the vnode of the file that
-// was written and not on its folder; see watchFiles().
+// noticed even when no event comes. FreeBSD and OpenBSD additionally watch the
+// files in those folders, because kqueue reports a write on the vnode of the
+// file that was written and not on its folder; see watchFiles().
 class QtTreeWatch : public QObject
 {
 public:
@@ -565,7 +572,7 @@ public:
         m_watcher = new QFileSystemWatcher(this);
         QObject::connect(m_watcher, &QFileSystemWatcher::directoryChanged, this,
                          [this](const QString &path) { handleChange(path); });
-#if defined(Q_OS_FREEBSD)
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
         // kqueue raises EVFILT_VNODE NOTE_WRITE on the vnode of the file that was
         // written, so a file's content change is reported only when that file
         // itself is watched (Qt's kqueue engine, qfilesystemwatcher_kqueue.cpp:
@@ -616,7 +623,7 @@ public:
             m_watcher->removePaths(QStringList(m_paths.cbegin(), m_paths.cend()));
             m_paths.clear();
         }
-#if defined(Q_OS_FREEBSD)
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
         if (!m_files.isEmpty()) {
             m_watcher->removePaths(QStringList(m_files.cbegin(), m_files.cend()));
             m_files.clear();
@@ -630,7 +637,7 @@ private:
     // this keeps the folders nearest the top; the rest are not watched rather
     // than opening a descriptor for every folder of a huge tree.
     static constexpr int kMaxFolders = 1024;
-#if defined(Q_OS_FREEBSD)
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
     // File watches cost one open descriptor each on kqueue, so they are capped
     // and the oldest goes first. A folder that holds thousands of files keeps
     // the files looked at last; the folder watch still reports every entry
@@ -647,7 +654,7 @@ private:
                 return false;
             m_paths.insert(path);
         }
-#if defined(Q_OS_FREEBSD)
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
         watchFiles(path);
 #endif
         return true;
@@ -704,7 +711,7 @@ private:
             m_walk->stop();
     }
 
-#if defined(Q_OS_FREEBSD)
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
     // Every regular file directly in a watched folder, up to the cap. A symbolic
     // link is left out: opening it would watch the file it points at, which may
     // be anywhere, and a FIFO would block the open itself.
@@ -764,7 +771,7 @@ private:
                 if (!m_paths.contains(child.filePath()))
                     addTree(child.filePath());
             }
-#if defined(Q_OS_FREEBSD)
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
             watchFiles(path);
 #endif
         }
@@ -808,7 +815,7 @@ private:
     QTimer *m_walk = nullptr;
     QStringList m_pending;
     QSet<QString> m_paths;
-#if defined(Q_OS_FREEBSD)
+#if defined(LISTISTA_KQUEUE_FILE_WATCH)
     QSet<QString> m_files;
     QList<QString> m_fileOrder; // oldest watch first, for the eviction order
 #endif
